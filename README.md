@@ -57,7 +57,7 @@ It's probably not for you if:
 | [Claude Code](https://claude.com/claude-code) CLI on your PATH | Jarvis itself and most workers run on it. Jarvis can run on agy, Codex or OpenCode instead: see [Jarvis on another agent](#jarvis-on-another-agent) |
 | A git repository | Jarvis commits each handoff |
 | `jq` (and `python3` for `jarvis usage`) | `handoffs/bin/jarvis` reads JSON from the host and Claude Code |
-| *Optional:* Codex, OpenCode | Codex for images, computer-use testing and extra work at high usage; OpenCode's free models for small tasks. Without them those tasks go to Claude models. |
+| *Optional:* Codex, OpenCode, agy | Codex for images, computer-use testing and extra work at high usage; OpenCode's free models for small tasks; agy for human-facing writing and Google-quota overflow. Without them those tasks go to Claude models. |
 | *Optional:* a [TypeSafe](https://docs.typesafe.ai) API key in `TYPESAFE_API_KEY` | Brief lint and one-line worker polling. See [Optional: Jev](docs/jev.md#optional-jev). |
 
 ## Quick start (tmux)
@@ -153,7 +153,9 @@ marketplace), so don't run it twice. The others:
   [docs/install.md](docs/install.md).
 - **Option 4, without Claude Code:** clone the repo and run
   `plugins/jarvis/install.sh` from your repo's root, for a Jarvis on agy,
-  Codex or OpenCode. See [docs/install.md](docs/install.md#option-4-without-claude-code-installsh).
+  Codex or OpenCode; pass `--upgrade` (`plugins/jarvis/install.sh --upgrade`)
+  to upgrade an existing 0.3+ repo. See
+  [docs/install.md](docs/install.md#option-4-without-claude-code-installsh).
 
 [docs/install.md](docs/install.md) also covers checking that it installed and
 moving from `superset-jarvis`.
@@ -163,6 +165,7 @@ moving from `superset-jarvis`.
 - [Install](docs/install.md): all options, checking it, moving from superset-jarvis
 - [Hosts](docs/hosts.md): starting Jarvis on Superset, Ultron or tmux; Jarvis on another agent; agents and custom hosts
 - [How it works](docs/how-it-works.md): what it does, talking to Jarvis, what gets added to your repo, customizing
+- [Teams](docs/teams.md): several people, one Jarvis each, contributor branches
 - [Model routing](docs/routing.md): which agent and model gets which task
 - [Usage-aware spending](docs/usage.md): bands, caps and token efficiency
 - [Worker lifecycle and heavy checks](docs/lifecycle.md): budgets, `jarvis doctor`, `jarvis lock`
@@ -180,10 +183,12 @@ API-equivalent estimates at list prices, not subscription usage.
 | --- | --- | --- |
 | First measured | 1.13 | not recorded |
 | November 2026 baseline (v0.7.1, 187 merged handoffs) | 0.37 | $7.30 |
-| v1.0 | to be measured | to be measured |
 
 The target is ≤ 0.3. The baseline is in
 [docs/benchmarks/2026-11-baseline.md](docs/benchmarks/2026-11-baseline.md).
+Watcher wake latency and false-stall measurements are in
+[docs/benchmarks/2026-11-phase3.md](docs/benchmarks/2026-11-phase3.md);
+post-v1.0 multi-lead cost benchmarks are still being collected.
 
 ## License
 

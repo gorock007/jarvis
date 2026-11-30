@@ -128,15 +128,18 @@ Codex, the red band can't move heavy work anywhere, so you'll need to manage
 usage more carefully.
 
 **Does it work with other agents?**
-Yes. Workers can be any agent CLI that reads `AGENTS.md`: Claude Code, Codex
-and OpenCode are built in, and on Superset or Ultron every agent they list works. On tmux,
+Yes. Workers can be any agent CLI that reads `AGENTS.md`: Claude Code, Codex,
+OpenCode and agy are built in, and on Superset or Ultron every agent they list works. On tmux,
 add one line to `handoffs/jarvis.conf` for another agent (see
-[Hosts and agents](hosts.md#hosts-and-agents)). Jarvis itself is written for Claude
-Code.
+[Hosts and agents](hosts.md#hosts-and-agents)). Jarvis itself defaults to Claude
+Code and can also run on agy, Codex or OpenCode via `handoffs/bin/jarvis lead`
+(see [Jarvis on another agent](hosts.md#jarvis-on-another-agent)).
 
 **Should `handoffs/` be in `.gitignore`?**
-No. It's tracked on purpose as the project's memory. The one exception is
-`handoffs/.jev/`, Jev's local log, which setup adds to `.gitignore`.
+No. It's tracked on purpose as the project's memory. Setup and `install.sh`
+add three local paths to `.gitignore`: `handoffs/.jev/` (Jev's local log),
+`handoffs/.jarvis/` (local run state, watcher and logs) and
+`handoffs/jarvis.local.conf` (per-person settings for team mode).
 
 **`jev.sh` always says `skipped`**
 The reason is in the brackets: `TYPESAFE_API_KEY not set` (export it in the
