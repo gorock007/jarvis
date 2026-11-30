@@ -5,8 +5,60 @@ on:
   pull_request:
 
 jobs:
-  test:
-    name: ${{ matrix.os }}
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3 shellcheck
+      - name: shellcheck (warnings fail)
+        if: ${{ !cancelled() }}
+        run: |
+          shellcheck -S warning -e SC2034 \
+            plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis \
+            plugins/jarvis/skills/setup/templates/handoffs/bin/lib/*.sh \
+            plugins/jarvis/skills/setup/templates/handoffs/bin/jev.sh \
+            plugins/jarvis/install.sh
+      - name: shellcheck (errors only)
+        if: ${{ !cancelled() }}
+        run: shellcheck -S error eval/verifytest.sh eval/installtest.sh eval/models/test.sh eval/lessons/test.sh
+      - name: python helpers compile
+        if: ${{ !cancelled() }}
+        # -I ignores PYTHONPYCACHEPREFIX; -X pycache_prefix keeps __pycache__ out of the tree
+        run: |
+          python3 -I -X pycache_prefix="$RUNNER_TEMP/pycache" -m py_compile \
+            plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-verify.py \
+            plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-scope.py \
+            plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-lessons.py
+
+  selftest:
+    name: selftest (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: ubuntu, os: ubuntu-latest, bash: bash }
+          - { name: macos, os: macos-latest, bash: bash }
+          - { name: macos stock bash 3.2, os: macos-latest, bash: /bin/bash }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install packages (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends jq perl libio-pty-perl tmux python3 git procps curl shellcheck
+      - name: Install packages (macOS)
+        if: runner.os == 'macOS'
+        run: brew install jq tmux shellcheck
+      - name: selftest
+        run: ${{ matrix.bash }} eval/selftest.sh
+
+  suites:
+    name: suites (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -22,32 +74,12 @@ jobs:
       - name: Install packages (macOS)
         if: runner.os == 'macOS'
         run: brew install jq tmux shellcheck
-      - name: shellcheck (warnings fail)
-        if: ${{ !cancelled() }}
-        run: |
-          shellcheck -S warning -e SC2034 \
-            plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis \
-            plugins/jarvis/skills/setup/templates/handoffs/bin/lib/*.sh \
-            plugins/jarvis/skills/setup/templates/handoffs/bin/jev.sh \
-            plugins/jarvis/install.sh
-      - name: shellcheck (errors only)
-        if: ${{ !cancelled() }}
-        run: shellcheck -S error eval/verifytest.sh eval/installtest.sh
-      - name: python helpers compile
-        if: ${{ !cancelled() }}
-        # -I ignores PYTHONPYCACHEPREFIX; -X pycache_prefix keeps __pycache__ out of the tree
-        run: |
-          python3 -I -X pycache_prefix="$RUNNER_TEMP/pycache" -m py_compile \
-            plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-verify.py \
-            plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-scope.py
-      - name: selftest
-        if: ${{ !cancelled() }}
-        run: eval/selftest.sh
       - name: installtest
         if: ${{ !cancelled() }}
         run: eval/installtest.sh
-      - name: verifytest on stock bash 3.2 (macOS)
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
+      # verifytest.sh isn't executable, so run it through bash; /bin/bash is stock 3.2 on macOS
+      - name: verifytest
+        if: ${{ !cancelled() }}
         run: /bin/bash eval/verifytest.sh
       - name: locktest
         if: ${{ !cancelled() }}
@@ -64,3 +96,9 @@ jobs:
       - name: usagetest
         if: ${{ !cancelled() }}
         run: eval/usagetest.sh
+      - name: lessons test
+        if: ${{ !cancelled() }}
+        run: eval/lessons/test.sh
+      - name: models test
+        if: ${{ !cancelled() }}
+        run: eval/models/test.sh
