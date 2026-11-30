@@ -39,10 +39,12 @@ on Ultron, `$TMUX_PANE` (`%12`) on tmux.
 
 ### Superset
 
-Workers start with `superset agents create --agent <worker>` in this
-workspace (shared checkout). Superset knows each agent's launch command, so
-any of its presets works as `worker:`. Run `superset agents list --local` to
-see them. `--attach` becomes Superset's `--attachment` (an upload). Start
+Most workers start with `superset agents create --agent <worker>` in this
+workspace (shared checkout). Run `superset agents list --local` to see its
+presets. For agy, Jarvis runs `superset terminals create` with a launch script
+using `JARVIS_AGENT_agy`; no Superset agent config is needed. For those other
+agents, `--attach` becomes Superset's `--attachment` (an upload). For agy,
+`--attach` adds the file path to the prompt for agy to read. Start
 Jarvis in the project's **local** workspace (`--checkout local`). The default
 worktree workspace is a different model, `superset:orchestrate`.
 
@@ -76,9 +78,9 @@ worker. `--attach` adds the file's path to the prompt, for the agent to read
 itself.
 
 tmux doesn't know how to launch agents, so `jarvis.conf` tells it, one line
-per agent: `JARVIS_AGENT_<name>`. The line is a `sh` command reading
-`$JARVIS_MODEL`, `$JARVIS_EFFORT` and `$JARVIS_PROMPT`. Built in, with the
-flags Superset's presets launch with:
+per agent: `JARVIS_AGENT_<name>`. Superset uses that line for agy too.
+The line is a `sh` command reading
+`$JARVIS_MODEL`, `$JARVIS_EFFORT` and `$JARVIS_PROMPT`. The built-in lines are:
 
 ```sh
 JARVIS_AGENT_claude='claude --dangerously-skip-permissions ${JARVIS_MODEL:+--model "$JARVIS_MODEL"} ${JARVIS_EFFORT:+--effort "$JARVIS_EFFORT"} "$JARVIS_PROMPT"'
@@ -87,8 +89,8 @@ JARVIS_AGENT_opencode='opencode ${JARVIS_MODEL:+-m "$JARVIS_MODEL"} --prompt "$J
 JARVIS_AGENT_agy='agy --dangerously-skip-permissions ${JARVIS_MODEL:+--model "$JARVIS_MODEL"} ${JARVIS_EFFORT:+--effort "$JARVIS_EFFORT"} -i "$JARVIS_PROMPT"'
 ```
 
-These skip permission prompts (Claude) and the approval sandbox (Codex), as
-Superset's presets do: a worker runs any command as the user, unattended.
+These skip permission prompts (Claude and agy) and the approval sandbox
+(Codex): a worker runs any command as the user, unattended.
 That's what lets workers never wait. On a machine where that's too much
 trust, such as a shared server, override the lines in `jarvis.conf`, or run
 Jarvis in a container. Workers will then stop at approval prompts, and the
@@ -104,20 +106,21 @@ The launch script for each worker is written to
 `handoffs/.jarvis/launch/<slug>.sh`. Read it when a worker won't start.
 
 It also gives the worker its turn events (`references/lifecycle.md`, "Worker
-events"): `JARVIS_ROLE=worker`, `JARVIS_BRIEF` and `JARVIS_RUN` (the pane id)
+events"): `JARVIS_ROLE=worker`, `JARVIS_BRIEF` and `JARVIS_RUN` (the pane id on tmux,
+or the terminal id for Superset agy)
 for Claude, Codex, OpenCode and agy, a `codex()` function that adds per-run hooks,
 an `agy()` function (below), and for OpenCode a plugin (`OPENCODE_CONFIG_CONTENT`, unless you set it) and
 an `ended` event after it exits (agy too). The Codex hooks need
 `--dangerously-bypass-hook-trust` in the Codex line, as the built-in one has,
 and `codex` called by name, not through `exec` or an absolute path. Superset
 and Ultron launch Codex and OpenCode themselves, so those workers write no
-events there. The same goes for agy on Superset.
+events there. Superset agy uses the launch script and emits its events.
 
 ### agy (Antigravity CLI)
 
 The `-i` in the line keeps the session open: agy's own `--prompt` is print
 mode, one turn and exit. agy reads both `AGENTS.md` and `GEMINI.md` itself.
-On tmux the launch script defines an `agy()` function that adds two things
+On tmux and Superset the launch script defines an `agy()` function that adds two things
 for that run only, and writes nothing to the user's agy config:
 
 - **Hooks.** `--add-dir handoffs/.jarvis/launch/agy`, a folder holding
@@ -132,12 +135,13 @@ for that run only, and writes nothing to the user's agy config:
   project?" (it asks even with `--dangerously-skip-permissions`). It lasts
   for the session; the user's settings file isn't changed.
 
-**Superset needs an agent config.** Superset's own `agy` preset runs
-`--mode accept-edits`, which auto-denies shell commands in unattended
-mode. So spawn refuses `worker: agy` on Superset until you add an agent
-config that runs agy with `--dangerously-skip-permissions` (or add the flag
-to the preset) and set `JARVIS_AGY_SUPERSET_AGENT=<its id, or agy>` in
-`jarvis.conf`. tmux needs none of this.
+**Superset agy workers** run in plain terminals through `superset terminals
+create`. Jarvis writes `handoffs/.jarvis/launch/<slug>.sh`, sets
+`JARVIS_AGENT`, `JARVIS_MODEL`, `JARVIS_EFFORT` and `JARVIS_PROMPT`, then runs
+`JARVIS_AGENT_agy` with the same hooks and folder trust as tmux. The built-in
+line uses `--dangerously-skip-permissions`. No Superset agent config is
+needed, and any model from `agy models`, including `gemini-4-neon-high`, can
+be used without Superset's preset model allowlist.
 
 **Effort.** agy refuses `--effort` beside a model id that already names one.
 A model id ending in `-low`, `-medium`, `-high`, `-xhigh` or `-max`

@@ -53,7 +53,7 @@ url_path() { # a file path as a URL's path: % first; # and ? would end it, \ rea
     -e "s/$(printf '\t')/%09/g" -e "s/$(printf '\r')/%0D/g"
 }
 
-# Turn events for a tmux Codex or OpenCode worker, per run, never in the user's config:
+# Turn events for tmux workers and Superset agy workers, per run, never in the user's config:
 # - codex: a codex() wrapper adds -c hooks (UserPromptSubmit, Stop, PermissionRequest,
 #   SessionEnd; Claude's stdin shapes) to the user's own hooks and notify. Codex runs
 #   session-flag hooks only under --dangerously-bypass-hook-trust, which
@@ -64,7 +64,7 @@ url_path() { # a file path as a URL's path: % first; # and ? would end it, \ rea
 #   .agents/hooks.json agy loads beside the user's own hooks (PreInvocation of a turn's
 #   first model call → working, Stop → stop), and --settings trusting the checkout for
 #   this session only, so its "Do you trust this folder?" screen never comes up.
-# Superset and Ultron launch these agents themselves: the screen path stays.
+# Superset's other agents and Ultron launch their agents themselves: the screen path stays.
 tmux_event_lines() { # $1 = agent
   local j e c v d
   [ -n "${SPAWN_BRIEF:-}" ] || return 0
@@ -193,4 +193,3 @@ tmux_close() {
   [ -n "$(tmux display-message -p -t "$1" '#{@jarvis}' 2>/dev/null)" ] || { echo "$1 is not a window jarvis spawn opened" >&2; return 1; }
   tmux kill-pane -t "$1"
 }
-

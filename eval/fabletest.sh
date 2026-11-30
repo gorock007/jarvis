@@ -76,7 +76,7 @@ open(my $f, '>', "$out.rc"); print $f "$rc\n"; close $f;
 EOT
 agent_free() { # the environment minus every agent variable under_agent looks for
   local v
-  set -- env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_PID -u OPENCODE
+  set -- env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_PID -u OPENCODE -u ANTIGRAVITY_AGENT
   for v in $(env | sed -n 's/^\(CODEX_[A-Z0-9_]*\)=.*/\1/p' | grep -vx CODEX_HOME); do set -- "$@" -u "$v"; done
   printf '%s\n' "$@"
 }

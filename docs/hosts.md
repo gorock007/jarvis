@@ -99,7 +99,7 @@ and the **agent**, which is the CLI inside each one.
 
 | Host | Picked when | Workers run as |
 | --- | --- | --- |
-| Superset | `$SUPERSET_WORKSPACE_ID` is set (a Superset terminal) | Superset terminals, via `superset agents create` |
+| Superset | `$SUPERSET_WORKSPACE_ID` is set (a Superset terminal) | Superset terminals: `superset terminals create` for agy, `superset agents create` for other agents |
 | Ultron | `$ULTRON_SESSION_ID` is set (an Ultron session) | Ultron sessions, via `ultron agent spawn`; a chat Jarvis is read and woken through `ultron chat` |
 | tmux | `$TMUX` is set (inside tmux) | windows in Jarvis's tmux session, tagged so Jarvis only closes its own |
 | your own | `JARVIS_HOST=<name>` in `handoffs/jarvis.conf` | whatever `handoffs/bin/hosts/<name>.sh` does: seven functions (`self`, `spawn`, `run`, `list`, `read`, `send`, `close`) |
@@ -107,10 +107,13 @@ and the **agent**, which is the CLI inside each one.
 Every command works the same on each host: `jarvis spawn | read | send |
 close | watch --start`. The skills only use those, never a host's own CLI.
 
-Agents: Superset and Ultron launch their own agents, so any agent they list
-works as `worker:` in a brief. On tmux, `handoffs/jarvis.conf` holds one launch line
-per agent. `claude`, `codex` and `opencode` are built in with the same flags
-Superset uses. Another agent is one more line:
+Agents: Superset launches agy from `JARVIS_AGENT_agy` in a plain terminal,
+using the same launch script, hooks and session folder trust as tmux. This
+needs no Superset agent config and accepts any model from `agy models`,
+including `gemini-4-neon-high`. Superset launches other agents from its
+presets; Ultron launches its own agents. On tmux, `handoffs/jarvis.conf`
+holds one launch line per agent. `claude`, `codex`, `opencode` and `agy`
+are built in. Another tmux agent is one more line:
 
 ```sh
 JARVIS_AGENT_gemini='gemini --approval-mode=auto_edit ${JARVIS_MODEL:+-m "$JARVIS_MODEL"} "$JARVIS_PROMPT"'

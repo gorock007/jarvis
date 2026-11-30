@@ -92,6 +92,8 @@ case "$1 $2" in
     [ -z "${FAKE_SPAWN_BG:-}" ] || { sleep 20 </dev/null >/dev/null 2>&1 & echo $! > "$FAKE_SPAWN_BG"; }  # a host's daemon
     n=$(( $(cat "$FAKE_LOG.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_LOG.n"
     printf '{"kind":"terminal","sessionId":"term-%s"}\n' "$n" ;;
+  "terminals create") n=$(( $(cat "$FAKE_LOG.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_LOG.n"
+    printf '{"terminalId":"term-%s","status":"active"}\n' "$n" ;;
   "terminals close") [ -z "${FAKE_CLOSE_FAIL:-}" ] || { echo "Error: terminal $6 not found" >&2; exit 1; } ;;
   "terminals read") s=${FAKE_SCREEN:-Working… esc to interrupt}; p=   # the last --max-lines N lines, as Superset returns
     [ -z "${FAKE_SCREEN_FILE:-}" ] || [ ! -f "$FAKE_SCREEN_FILE" ] || s=$(cat "$FAKE_SCREEN_FILE")   # a screen sends land on
@@ -872,22 +874,43 @@ $trust"
       check "…and files an all-ignored handoff, updates OPEN, closes its run and leaves HEAD unchanged" $?
     )
 
-    # agy on Superset: the stock preset asks before every command, so spawn needs a config;
-    # a model id that names its effort takes no --effort (agy refuses a different one)
+    # agy on Superset uses a plain terminal and a launch script, bypassing the preset's
+    # model allowlist; a model id that names its effort takes no --effort.
     (
       mkdir -p "$tmp/agy-ss" && cd "$tmp/agy-ss" || exit 1
       export FAKE_LOG="$tmp/agy-ss.log"
       git init -q; cp -R "$tpl/handoffs" .; sed -e 's/{{MAX_CLAUDE}}/3/' -e 's/{{AMBER}}/50/' -e 's/{{RED}}/75/' "$tpl/handoffs/jarvis.conf" > handoffs/jarvis.conf
       echo a > a.txt; git add -A; git commit -qm init; $J start >/dev/null
       mk g1 agy gemini-4-neon-high high; mk g2 agy gemini-4-neon medium
-      out=$($J spawn handoffs/briefs/g1.md 2>&1); [ $? != 0 ] && printf '%s' "$out" | grep -q 'no agy worker on Superset: its Antigravity preset' \
-        && ! grep -q 'agents create' "$FAKE_LOG"; check "agy on Superset: refused without JARVIS_AGY_SUPERSET_AGENT, nothing launched" $?
-      echo 'JARVIS_AGY_SUPERSET_AGENT=agy-skip' >> handoffs/jarvis.conf
-      $J spawn handoffs/briefs/g1.md >/dev/null 2>&1 && grep 'agents create' "$FAKE_LOG" | grep -q -- '--agent agy-skip .*--model gemini-4-neon-high' \
-        && ! grep 'agents create' "$FAKE_LOG" | grep -q -- '--effort'; check "…with it: that config, the model, and no --effort beside a model id that names one" $?
-      grep 'agents create' "$FAKE_LOG" | grep -q 'Touch only the files it lists. Never run git commands that change state.'; check "…and agy's prompt carries the contract line" $?
-      : > "$FAKE_LOG"; $J spawn handoffs/briefs/g2.md >/dev/null 2>&1 && grep 'agents create' "$FAKE_LOG" | grep -q -- '--model gemini-4-neon --effort medium'
-      check "…a model id without one gets the brief's effort" $?
+      $J spawn handoffs/briefs/g1.md >/dev/null 2>&1 && grep -q 'terminals create --workspace ws --command sh ' "$FAKE_LOG" \
+        && ! grep -q 'agents create' "$FAKE_LOG" && [ -f handoffs/.jarvis/launch/g1.sh ] \
+        && grep -q "JARVIS_MODEL='gemini-4-neon-high' JARVIS_EFFORT=''" handoffs/.jarvis/launch/g1.sh \
+        && grep -q 'JARVIS_RUN="${SUPERSET_TERMINAL_ID:-}"' handoffs/.jarvis/launch/g1.sh \
+        && grep -q 'Touch only the files it lists. Never run git commands that change state.' handoffs/.jarvis/launch/g1.sh \
+        && grep -q '^agy() { command agy --add-dir ' handoffs/.jarvis/launch/g1.sh \
+        && grep -q 'trustedWorkspaces' handoffs/.jarvis/launch/g1.sh \
+        && grep -q 'hook event ended </dev/null' handoffs/.jarvis/launch/g1.sh \
+        && jq -e '."jarvis-events" | has("PreInvocation") and has("Stop")' handoffs/.jarvis/launch/agy/.agents/hooks.json >/dev/null
+      check "agy on Superset: terminal launch without a config, with model, prompt, hooks, trust and ended event" $?
+      : > "$FAKE_LOG"; $J spawn handoffs/briefs/g2.md >/dev/null 2>&1 \
+        && grep -q "JARVIS_MODEL='gemini-4-neon' JARVIS_EFFORT='medium'" handoffs/.jarvis/launch/g2.sh \
+        && grep -q 'terminals create' "$FAKE_LOG" && ! grep -q 'agents create' "$FAKE_LOG"
+      check "…a bare model id keeps the brief's effort" $?
+      mkdir -p bin
+      cat > bin/agy <<'EOT'
+#!/bin/sh
+printf 'agy %s\n' "$*" >> "$FAKE_LOG"
+EOT
+      cat > bin/tail <<'EOT'
+#!/bin/sh
+exit 0
+EOT
+      chmod +x bin/agy bin/tail
+      PATH="$(pwd)/bin:$PATH" SUPERSET_TERMINAL_ID=term-1 sh handoffs/.jarvis/launch/g1.sh >/dev/null 2>&1
+      grep '^agy ' "$FAKE_LOG" | grep -q -- '--add-dir .* --settings .*trustedWorkspaces.* --dangerously-skip-permissions --model gemini-4-neon-high -i ' \
+        && ! grep '^agy ' "$FAKE_LOG" | grep -q -- '--effort' \
+        && grep -q '"kind":"ended","run":"term-1"' handoffs/.jarvis/events/g1.jsonl
+      check "…the launch runs agy with hooks, trust, permissions, model and prompt, then writes ended" $?
       echo g > g.txt; printf '# G\nstatus: done\nagent: agy gemini-4-neon-high\nbrief: handoffs/briefs/g1.md\n## Files\n- g.txt — created\n' > handoffs/hg.md
       $J merge handoffs/hg.md --no-push >/dev/null 2>&1 && git log -1 --format=%B | grep -qx 'Co-Authored-By: Antigravity <gemini-4-neon-high> worker'
       check "merge: an agy handoff gets the Antigravity worker trailer" $?

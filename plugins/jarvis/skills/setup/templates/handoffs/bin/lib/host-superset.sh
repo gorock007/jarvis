@@ -2,11 +2,38 @@
 # Sourced by bin/jarvis; not run on its own.
 superset_self() { printf '%s' "${SUPERSET_TERMINAL_ID:-}"; }
 
-AGY_SUPERSET_MSG="no agy worker on Superset: its Antigravity preset (--mode accept-edits) asks before every shell command. Add an agy agent config with --dangerously-skip-permissions in Superset's agent settings (or add the flag to the preset), then set JARVIS_AGY_SUPERSET_AGENT=<its id, or agy> in $H/jarvis.conf — or spawn it on tmux"
-
 superset_spawn() {
-  local agent=$1 model=$2 effort=$3 prompt=$4 a out
+  local agent=$1 model=$2 effort=$3 prompt=$4 name=$5 a out cmd launch
   shift 5
+  if [ "$agent" = agy ]; then
+    cmd=$(agent_cmd agy) || { echo "no launch command for agent 'agy': add JARVIS_AGENT_agy to $H/jarvis.conf" >&2; return 1; }
+    for a in "$@"; do prompt="$prompt Read this attached file first: $a"; done
+    mkdir -p "$STATE/launch" || return 1
+    launch="$STATE/launch/$name.sh"
+    {
+      echo "# written by jarvis spawn; Superset runs it in the worker's terminal"
+      echo "unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN"
+      echo "cd $(tmux_sq "$ROOT") || exit 1"
+      echo "export JARVIS_AGENT=agy JARVIS_MODEL=$(tmux_sq "$model") JARVIS_EFFORT=$(tmux_sq "$effort") JARVIS_PROMPT=$(tmux_sq "$prompt")"
+      if [ -n "${SPAWN_BRIEF:-}" ]; then
+        echo "export JARVIS_ROLE=worker JARVIS_BRIEF=$(tmux_sq "$SPAWN_BRIEF")"
+        # shellcheck disable=SC2016
+        echo 'export JARVIS_RUN="${SUPERSET_TERMINAL_ID:-}"'
+      fi
+      tmux_event_lines agy
+      tmux_fable_lines "$model"
+      echo "$cmd"
+      # shellcheck disable=SC2016
+      echo 's=$?; printf "\n[jarvis] %s exited (%s). Its terminal stays open until jarvis merge or close.\n" "$JARVIS_AGENT" "$s"'
+      [ -n "${SPAWN_BRIEF:-}" ] && echo "$(tmux_sq "$ROOT/$BIN/jarvis") hook event ended </dev/null"
+      echo "exec tail -f /dev/null"
+    } > "$launch" || return 1
+    out=$(superset terminals create --workspace "$WS" --command "sh $(tmux_sq "$ROOT/$launch")" --json 2>&1) \
+      || { echo "$out" >&2; return 1; }
+    printf '%s' "$out" | jq -r '.terminalId // .sessionId // empty' 2>/dev/null | grep . \
+      || { echo "no terminalId in: $out" >&2; return 1; }
+    return 0
+  fi
   # each attachment becomes "--attachment <path>" at the end of the list, the original dropped
   for a in "$@"; do set -- "$@" --attachment "$a"; shift; done
   # a launch can't carry --settings here; an agent config can (JARVIS_FABLE_SUPERSET_AGENT).
@@ -14,12 +41,6 @@ superset_spawn() {
   if [ "${FABLE_LIFT:-0}" = 1 ] && [ "$agent" = claude ]; then
     [ -n "$JARVIS_FABLE_SUPERSET_AGENT" ] || { echo "$FABLE_SUPERSET_MSG" >&2; return 1; }
     agent=$JARVIS_FABLE_SUPERSET_AGENT
-  fi
-  # Superset's agy preset runs --mode accept-edits, which stops at every shell command for
-  # approval: an agy worker needs an agent config that skips permissions
-  if [ "$agent" = agy ]; then
-    [ -n "$JARVIS_AGY_SUPERSET_AGENT" ] || { echo "$AGY_SUPERSET_MSG" >&2; return 1; }
-    agent=$JARVIS_AGY_SUPERSET_AGENT
   fi
   set -- "$@" --workspace "$WS" --agent "$agent" --prompt "$prompt" --json
   case "$model" in ""|\<*) ;; *) set -- "$@" --model "$model" ;; esac
