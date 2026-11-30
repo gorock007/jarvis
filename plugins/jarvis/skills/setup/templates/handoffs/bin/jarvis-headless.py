@@ -1376,6 +1376,19 @@ def interrupt(a):
     res = signal_verified(cli["pid"], cli["start"], cli["uid"], signal.SIGINT, ancestors())
     left = wait_gone(procs, a.wait)
     if res == "sent" and not left:
+        # the CLI is gone; let the supervisor record the end and exit, so a send right after finds no running phase
+        o = read_json(os.path.join(run.inv_dir(n), "owner.json"), {})
+        end = time.monotonic() + min(max(a.wait, 2.0), 5.0)
+        while time.monotonic() < end:
+            try:
+                recorded = run.current()["phase"] in ("interrupted", "exited")
+            except Fail:
+                break
+            if recorded and not same_process(o.get("supervisor_pid"), o.get("supervisor_start"), o.get("uid")):
+                break
+            if not o.get("supervisor_pid"):
+                break
+            time.sleep(0.05)
         out({"ok": True, "run": run.id, "invocation": n, "result": "paused"})
         return EX_OK
     out({"ok": False, "error": "failed", "run": run.id, "invocation": n, "result": "pause_failed", "signal": res,

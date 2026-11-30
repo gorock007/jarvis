@@ -696,6 +696,15 @@ class Live(unittest.TestCase):
         self.cli("interrupt", "--run", p["run"], code=5)
         self.assertTrue(d["resume"]["available"])
 
+    def test_interrupt_waits_for_recorded_phase(self):
+        p, _ = self.spawn("claude", mode="child")
+        wait_until(lambda: self.describe(p["run"])["descendants"], 10, "child enrolled")
+        self.assertEqual(self.cli("interrupt", "--run", p["run"])["result"], "paused")
+        d = self.describe(p["run"])                      # no polling: interrupt already waited
+        self.assertEqual(d["phase"], "interrupted")
+        self.assertFalse(d["supervisor"]["alive"])
+        self.cli("prepare", "--run", p["run"], "--prompt", "again")      # not busy (exit 3)
+
     def test_interrupt_ignored_is_pause_failed(self):
         p, _ = self.spawn("codex", mode="ignore-int")
         wait_until(lambda: self.describe(p["run"])["phase"] == "running", 10, "running")
