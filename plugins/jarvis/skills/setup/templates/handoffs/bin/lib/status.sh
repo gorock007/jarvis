@@ -67,6 +67,7 @@ cmd_status() {
   cap_counts
   printf 'claude sessions: %s\n' "$(cap_summary)"
   lead_status
+  status_jarvis_terminal
   fable_status
   while IFS= read -r line; do
     [ -n "$line" ] || continue
@@ -151,6 +152,23 @@ status_inbox() { # the watcher's alerts waiting for an external Jarvis, with the
   [ -n "$ev" ] || return 0
   echo "alerts waiting for Jarvis (handled? handoffs/bin/jarvis watch --ack $(pending_token)):"
   printf '%s\n' "$ev" | tr ';' '\n' | sed -e 's/^[[:space:]]*//' -e '/^$/d' -e 's/^/  /'
+}
+
+# Quiet when healthy: the terminal OPEN.md records for Jarvis is open and is this one.
+# A host restart gives Jarvis a new terminal id while OPEN.md keeps the dead one, and the
+# watcher then wakes a terminal that no longer exists.
+status_jarvis_terminal() {
+  local rec me terms
+  { [ -z "$HOST" ] || [ "$HOST" = headless ] || jarvis_external || [ "${JARVIS_ROLE:-}" = worker ]; } && return 0
+  rec=$(jarvis_terminal)
+  [ -n "$rec" ] || return 0
+  me=$(host self 2>/dev/null || true)
+  terms=$(host list 2>/dev/null || true)
+  if [ -n "$terms" ] && ! printf '%s\n' "$terms" | grep -qxF "$rec"; then
+    echo "jarvis: recorded terminal $(short "$rec") in ${OPEN##*/} is no longer open — watcher wakes won't reach you; run handoffs/bin/jarvis start"
+  elif [ -n "$me" ] && [ "$me" != "$rec" ]; then
+    echo "jarvis: ${OPEN##*/} points at terminal $(short "$rec"), not this terminal ($(short "$me")) — watcher wakes go there; run handoffs/bin/jarvis start if this is Jarvis"
+  fi
 }
 
 # A non-Claude Jarvis: its model and idle time, whether the watcher can clear it, and

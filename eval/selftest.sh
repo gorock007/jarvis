@@ -215,6 +215,16 @@ EOT
     printf '# Log merge\nstatus: done\nagent: codex gpt-5.6-sol\n## Files\n- log-merge.txt — created\n' > handoffs/h-log.md
     $J merge handoffs/h-log.md >/dev/null && git show --name-only --format= HEAD | grep -qxF "$lf"; check "merge commits this month's log file" $?
     st() { $J status 2>/dev/null; }
+    # jarvis status: the terminal OPEN.md records for Jarvis is open and is this one
+    cp handoffs/OPEN.md "$tmp/OPEN.term"
+    out=$(FAKE_OPEN='jarvis-t' st); printf '%s' "$out" | grep -q 'no longer open\|not this terminal'; [ $? != 0 ]; check "status: no terminal warning when the recorded terminal is live and is this one" $?
+    out=$(FAKE_OPEN='other-t' st); printf '%s' "$out" | grep -q 'no longer open' && printf '%s' "$out" | grep -q 'handoffs/bin/jarvis start'; check "status: warns when the recorded terminal is no longer open" $?
+    sed -i.bak 's/^Jarvis session: .*/Jarvis session: other-t · claude\/claude-opus-5-5/' handoffs/OPEN.md; rm -f handoffs/OPEN.md.bak
+    out=$(FAKE_OPEN='jarvis-t other-t' st); printf '%s' "$out" | grep -q 'not this terminal' && printf '%s' "$out" | grep -q 'handoffs/bin/jarvis start'; check "status: warns when the recorded terminal is live but not this one" $?
+    out=$(JARVIS_ROLE=worker FAKE_OPEN='jarvis-t' st); printf '%s' "$out" | grep -q 'not this terminal\|no longer open'; [ $? != 0 ]; check "status: no terminal warning for a worker" $?
+    sed -i.bak 's/^Jarvis session: .*/Jarvis session: external · codex\/gpt-6-astra/' handoffs/OPEN.md; rm -f handoffs/OPEN.md.bak
+    out=$(FAKE_OPEN='x-t' st); printf '%s' "$out" | grep -q 'not this terminal\|no longer open'; [ $? != 0 ]; check "status: no terminal warning for an external Jarvis" $?
+    cp "$tmp/OPEN.term" handoffs/OPEN.md
     out=$(st); printf '%s' "$out" | grep -Eq '^OPEN.md: .* to-do · [0-9]+ KB$' \
       && ! printf '%s' "$out" | grep -Eq 'OPEN.md is [0-9]+ KB|belongs in the log|over 300 characters|already merged'; check "status: a clean OPEN.md shows its size and none of the hygiene lines" $?
     cp handoffs/OPEN.md "$tmp/OPEN.hyg"
