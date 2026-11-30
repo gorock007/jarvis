@@ -40,6 +40,18 @@ never gives it top- or workhorse-tier work. Free models are run by third
 parties, so it never sees real credentials or user data. If OpenCode gets a
 task wrong, Jarvis gives it one correction, then moves the task to `sonnet`.
 
+**agy (Gemini 4 Neon) runs on Google quota** and never counts toward the Claude
+caps, even when running a `claude-*` model. It is a good fit for human-facing
+writing (`README`s, docs, release notes, copy) on `gemini-4-neon-high`, and for
+amber/red overflow alongside Codex. Keep agent-facing text (`SKILL.md`,
+`AGENTS.md`, brief templates), security work (`gpt-5.6-sol`), and sole merge
+review off agy workers (an agy Jarvis lead may still be sole reviewer). Suffixes
+(`-low`, `-medium`, `-high`, `-xhigh`, `-max`) carry the effort in the model ID,
+so spawn omits `--effort`; `agy -p /quota` checks remaining Gemini quota, and a
+429 `RESOURCE_EXHAUSTED` reply is a capacity error, not a crash. It works on
+both Superset (launched in a plain terminal, with no Superset agent config
+needed) and tmux.
+
 Three caps apply to Claude sessions: **4 machine-wide** (every repo and your
 own sessions included, Jarvis sessions not counted), **3 in this project**
 (Jarvis included) and **2 Opus workers** (Jarvis doesn't count). Past any of them, `jarvis spawn` refuses and names who holds each
@@ -47,6 +59,8 @@ slot (`jarvis sessions` shows them any time). The brief then waits under
 To-do in `OPEN.md`, or goes to OpenCode or Codex if it fits them. Idle
 sessions don't count, and Jarvis never stops a session it didn't start.
 
-> Model IDs change over time. `jarvis:setup` checks which IDs your Superset
-> host accepts and updates the table. The full reasoning is in
+> Model IDs change over time. Run `handoffs/bin/jarvis models` to list what
+> each installed CLI offers for free, and `jarvis models check` to see new IDs
+> with suggested tiers; nothing changes until you run
+> `jarvis models accept <cli> <model> --tier <tier>`. The full reasoning is in
 > [`model-routing.md`](../plugins/jarvis/skills/run/references/model-routing.md).
