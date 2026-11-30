@@ -212,6 +212,10 @@ their defaults: `JARVIS_MAX_CLAUDE_GLOBAL`, `JARVIS_MAX_OPUS`,
 `JARVIS_OVERLAP` and `JARVIS_VERIFY_MAX_SEC`. When upgrading an existing
 `jarvis.conf`, append the ones it lacks.
 
+Set `JARVIS_PLUGIN_VERSION=<"version" in .claude-plugin/plugin.json>`
+(uncommented) in `jarvis.conf`. It marks which plugin set the repo up;
+`install.sh --upgrade` reads it.
+
 Then:
 
 - Copy `templates/handoffs/` to `<repo>/handoffs/`, keeping the `.gitkeep`s
@@ -530,12 +534,23 @@ This release lets Jarvis itself run on agy, Codex or OpenCode
    Keep the project's own rules.
 4. Run `handoffs/bin/jarvis status`. With a non-Claude lead set, its
    `jarvis: <agent>/<model>` line must show no config error.
+5. Set `JARVIS_PLUGIN_VERSION` in `handoffs/jarvis.conf` to the plugin's
+   current version (section 3), replacing any older value.
+
+**Mechanical route:** from the repo root, `plugins/jarvis/install.sh --upgrade
+[--lead claude|agy|codex|opencode] [--lead-model <id>] [--yes]` does steps
+1–5 and the `.claude/` merge. It needs `handoffs/JARVIS.md` (0.3 or later),
+finds what to change by content rather than by version, and commits nothing.
+It refuses, writing nothing, on dirty files it would write, running workers,
+a `JARVIS_PLUGIN_VERSION` newer than the plugin, or bad lead flags. It ends
+with the changed files and a "do by hand" list.
 
 ## Notes
 
 - **Without Claude Code**, a clone of this repo can set up a repo with
   `plugins/jarvis/install.sh` (the plugin's `docs/install.md`), which fills
-  the same templates.
+  the same templates, and upgrade a set-up one with `install.sh --upgrade`
+  (section 11).
 - One checkout, many terminals. Workers share it, which is why the git
   rules in `AGENTS.md` are absolute. If the user wants isolated
   worktrees per worker instead, that is Superset's built-in
