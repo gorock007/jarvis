@@ -336,7 +336,8 @@ mk r-conf codex gpt-5.6-sol high; mode r-conf conflict
 cf=$(spawn r-conf) && hwait "$cf" exited && ! J send "$cf" "hello" >/dev/null 2>&1 && [ "$(ncalls r-conf)" = 1 ]
 check "two contradictory session ids: never resumed" $?
 mk r-desc codex gpt-5.6-sol high; mode r-desc.1 child-hold
-desc=$(spawn r-desc) && until_ 100 kid_seen "$desc" r-desc.child && release r-desc && hwait "$desc" exited
+desc=$(spawn r-desc) && until_ 100 kid_seen "$desc" r-desc.child && release r-desc && hwait "$desc" exited \
+  && until_ 100 eval '[ "$(hdesc "$desc" .supervisor.alive)" = false ]'   # phase exited comes first: a live supervisor is "busy", not "owned processes"
 out=$(J send "$desc" "hello" 2>&1); rc=$?
 [ $rc != 0 ] && printf '%s' "$out" | grep -q "owned processes still run: $(kid_of r-desc.child)" && [ "$(ncalls r-desc)" = 1 ]
 check "a descendant of the last turn still runs: refused until it's dealt with" $?

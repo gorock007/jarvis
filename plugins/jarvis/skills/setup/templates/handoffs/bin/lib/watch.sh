@@ -462,7 +462,7 @@ watch_once() { # $1 dedup key, $2 kind, $3 the event's text: added to watch_tick
 # - a limit, a permission denial or question: from the errors the CLI reported, never
 #   from its prose
 watch_headless() { # $1 = run
-  local id=$1 d ph eff inv st en ex q t brief nudged out
+  local id=$1 d ph eff inv st en ex q t brief nudged out nudged_inv
   d=$(headless_status "$id") || { watch_once "hlstate $id" unknown "worker $(short "$id")'s headless state can't be read — jarvis doctor"; return 0; }
   ph=$(hl_val "$d" .phase); eff=$(hl_val "$d" .effective_phase); inv=$(hl_val "$d" .invocation)
   st=$(hl_val "$d" .started); en=$(hl_val "$d" .ended); ex=$(hl_val "$d" .exit_code)
@@ -492,7 +492,8 @@ watch_headless() { # $1 = run
   case "$ph" in exited|interrupted) ;; *) return 0 ;; esac
   handoff_since "$brief" "$st" && return 0
   nudged=$(run_get "$id" nudged)
-  if [ -n "$nudged" ] && [ "$st" -ge "$nudged" ]; then
+  nudged_inv=$(run_get "$id" nudged_inv)   # the invocation the nudge was sent after; older records have only nudged (a second count)
+  if [ -n "$nudged" ] && { { [ -n "$nudged_inv" ] && [ "$inv" -gt "$nudged_inv" ] 2>/dev/null; } || { [ -z "$nudged_inv" ] && [ "$st" -ge "$nudged" ]; }; }; then
     watch_once "ended $id $inv" ended "worker $(short "$id") exited again ($ex) without a handoff after its nudge — no more nudges; read its log"
     return 0
   fi
@@ -502,7 +503,7 @@ watch_headless() { # $1 = run
   case "$en" in ""|*[!0-9]*) return 0 ;; esac
   [ $(( $(now) - en )) -ge $(( JARVIS_STALL_MIN * 60 )) ] || return 0
   if out=$(host send "$id" "Finish the phase or write your handoff now." 2>&1); then
-    run_set "$id" nudged "$(now)"
+    run_set "$id" nudged "$(now)" nudged_inv "$inv"
     watch_log source "nudge:headless"
     watch_log auto nudge
     audit auto-nudge "$id" "$brief" "prompt=exit resume" sent
