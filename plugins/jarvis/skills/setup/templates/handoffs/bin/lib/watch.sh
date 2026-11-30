@@ -360,7 +360,7 @@ handoff_since() { # $1 = brief, $2 = epoch: a handoff for the brief in handoffs/
   [ -n "$1" ] || return 1
   for ho in "$H"/*.md; do
     [ -f "$ho" ] || continue
-    case "${ho##*/}" in OPEN.md|OPEN.*.md|OPEN-*.md|TEMPLATE.md|JARVIS.md|LESSONS.md) continue ;; esac
+    case "${ho##*/}" in OPEN.md|OPEN.*.md|OPEN-*.md|TEMPLATE.md|JARVIS.md|LESSONS.md|NOTES.md) continue ;; esac
     # the brief's path on its brief: line as merge finds it, with ./, quotes or a note
     # around it; it must end there (x.md.old isn't x.md)
     # an absolute path counts when it is this checkout's (as git or pwd -P names it) plus the brief
@@ -403,7 +403,7 @@ watch_tick() {
   touch "$seen"
   for ho in "$H"/*.md; do
     [ -f "$ho" ] || continue
-    case "$(basename "$ho")" in OPEN.md|OPEN.*.md|OPEN-*.md|TEMPLATE.md|JARVIS.md|LESSONS.md) continue ;; esac
+    case "$(basename "$ho")" in OPEN.md|OPEN.*.md|OPEN-*.md|TEMPLATE.md|JARVIS.md|LESSONS.md|NOTES.md) continue ;; esac
     key="$ho $(mtime "$ho") $(field status "$ho")"
     grep -qxF "$key" "$seen" && continue
     echo "$key" >> "$seen"
@@ -552,7 +552,9 @@ cmd_watch() {
   echo $$ > "$STATE/watch.pid"
   # first pass only learns what's already there
   for ho in "$H"/*.md; do
-    [ -f "$ho" ] && echo "$ho $(mtime "$ho") $(field status "$ho")" >> "$STATE/watch.seen"
+    [ -f "$ho" ] || continue
+    case "${ho##*/}" in OPEN.md|OPEN.*.md|OPEN-*.md|TEMPLATE.md|JARVIS.md|LESSONS.md|NOTES.md) continue ;; esac
+    echo "$ho $(mtime "$ho") $(field status "$ho")" >> "$STATE/watch.seen"
   done
   echo "jarvis watch: every ${JARVIS_WATCH_SEC}s (handoffs, limits, prompts, workers frozen ${JARVIS_STALL_MIN}+ min); $( [ "$JARVIS_BATCH_SEC" -gt 0 ] 2>/dev/null && echo "batches events for ${JARVIS_BATCH_SEC}s, then wakes Jarvis once" || echo "wakes Jarvis at once"); clears Jarvis first after ${JARVIS_IDLE_MIN} min idle. Ctrl-C to stop."
   while :; do sleep "$JARVIS_WATCH_SEC"; watch_tick; done

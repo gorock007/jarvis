@@ -77,7 +77,7 @@ EOF
   # handoffs on disk that no running worker accounts for
   for ho in "$H"/*.md; do
     [ -f "$ho" ] || continue
-    case "$(basename "$ho")" in OPEN.md|OPEN.*.md|OPEN-*.md|TEMPLATE.md|JARVIS.md|LESSONS.md) continue ;; esac
+    case "$(basename "$ho")" in OPEN.md|OPEN.*.md|OPEN-*.md|TEMPLATE.md|JARVIS.md|LESSONS.md|NOTES.md) continue ;; esac
     brief=$(field brief "$ho")
     running_lines | grep -q "${brief:-@@none@@}" && continue
     echo "handoff not tied to a running worker: $ho ($(field status "$ho"))"
@@ -85,7 +85,11 @@ EOF
 
   changed=$(git status --porcelain -uall 2>/dev/null | grep -v " $H/" | wc -l | tr -d ' ')
   claimed=0
-  for ho in "$H"/*.md; do [ -f "$ho" ] && claimed=$((claimed + $(listed_files "$ho" | wc -l))); done
+  for ho in "$H"/*.md; do
+    [ -f "$ho" ] || continue
+    case "$(basename "$ho")" in OPEN.md|OPEN.*.md|OPEN-*.md|TEMPLATE.md|JARVIS.md|LESSONS.md|NOTES.md) continue ;; esac
+    claimed=$((claimed + $(listed_files "$ho" | wc -l)))
+  done
   unclaimed=$((changed - claimed)); [ $unclaimed -lt 0 ] && unclaimed=0
   printf 'git: %s changed outside handoffs/ · about %s not in any handoff yet · %s\n' \
     "$changed" "$unclaimed" "$(git log -1 --format='last commit %h %ar' 2>/dev/null)"

@@ -33,6 +33,7 @@ LESSON_ID = re.compile(r"L[0-9]{6}\Z")
 # Twelve hex digits: the model has to copy up to three of these exactly.
 SOURCE_ID = re.compile(r"S[0-9a-f]{12}\Z")
 HASH = re.compile(r"[0-9a-f]{64}\Z")
+HASH_PREFIX = re.compile(r"[0-9a-f]{4,64}\Z")
 REDACTED = "[REDACTED]"
 # Output contract passed as --json-schema; the strict validator still runs on the result.
 _STRING = {"type": "string"}
@@ -667,8 +668,20 @@ class Lessons:
         atomic(self.root, directory + "/changes.diff", diff)
         print(dump({"proposal": ident, "path": directory, "next_id": "L%06d" % next_number, **manifest["run"]}))
 
+    def proposal_id(self, ident):
+        require(bool(HASH_PREFIX.fullmatch(ident)), "invalid proposal ID (give 4-64 lowercase hex characters)")
+        if HASH.fullmatch(ident):
+            return ident
+        path = checked_path(self.root, self.base + "/proposals")
+        matches = [] if not path.exists() else sorted(
+            p.name for p in path.iterdir()
+            if not p.is_symlink() and p.is_dir() and HASH.fullmatch(p.name) and p.name.startswith(ident))
+        require(matches, "unknown proposal ID prefix")
+        require(len(matches) == 1, "ambiguous proposal ID prefix (%d matches)" % len(matches))
+        return matches[0]
+
     def proposal(self, ident):
-        require(bool(HASH.fullmatch(ident)), "invalid proposal ID")
+        ident = self.proposal_id(ident)
         directory = self.base + "/proposals/" + ident
         manifest = loads(read(self.root, directory + "/manifest.json"))
         response = loads(read(self.root, directory + "/response.json"))
@@ -676,10 +689,10 @@ class Lessons:
         validate(response, manifest["bundle"])
         rendered = render(response, ident)
         require(read(self.root, directory + "/LESSONS.md") == rendered, "proposal rendered file changed")
-        return directory, manifest, response, rendered
+        return ident, directory, manifest, response, rendered
 
     def apply(self, ident):
-        directory, manifest, response, rendered = self.proposal(ident)
+        ident, directory, manifest, response, rendered = self.proposal(ident)
         require(read(self.root, directory + "/rejected.json") is None, "proposal was rejected")
         require((sha(self.text) if self.text is not None else None) == manifest["base_lessons_sha256"], "LESSONS.md changed since proposal; apply refused")
         state = manifest["cursor"]
@@ -696,7 +709,7 @@ class Lessons:
         print("applied " + ident)
 
     def reject(self, ident, reason):
-        directory, _, _, _ = self.proposal(ident)
+        ident, directory, _, _, _ = self.proposal(ident)
         require(self.state["accepted"] != ident, "cannot reject accepted proposal; retire an entry instead")
         reason = scrub(reason)
         line(reason, 400)
@@ -735,7 +748,7 @@ class Lessons:
             print(dump({"expired_ids": [r["id"] for r in self.rows if expired(r, self.as_of)],
                         "scope_changes": self.scope_changes()}), file=sys.stderr)
             return
-        directory, manifest, response, rendered = self.proposal(ident)
+        ident, directory, manifest, response, rendered = self.proposal(ident)
         print(dump({"proposal": ident, "run": manifest["run"], "retired": response["retired"],
                     "review_notes": response["review_notes"],
                     "rejected": read(self.root, directory + "/rejected.json") is not None}))

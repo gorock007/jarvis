@@ -54,6 +54,7 @@ verify_exec() { # $1 = handoff, $2 = 1 for --reuse: its brief's verify blocks on
 cmd_merge() {
   local ho="" check=0 msg="" outcome="" reason="" push="$JARVIS_PUSH" keep=0 force=0 verify=0 reuse=0 copt=""
   local status brief agent files f b cur bad=0 skipped other title dest trailer sha runs r frag note old_tracked=0 closed line rec
+  local commit=1 stop_detail
   while [ $# -gt 0 ]; do
     case "$1" in
       --check) check=1; shift ;;
@@ -139,39 +140,46 @@ cmd_merge() {
     shift
     if git check-ignore -q -- "$f" 2>/dev/null; then skipped="$skipped $f"; else set -- "$@" "$f"; fi
   done
-  [ $# -gt 0 ] || die "nothing to commit: every path is git-ignored and untracked:$skipped (nothing merged)"
+  [ $# -gt 0 ] || commit=0
   runs=""; [ -n "$brief" ] && runs=$(brief_runs "$brief")
   [ -n "$brief" ] && open_drop "$brief"
   open_drop "$(basename "$ho")"
   mv "$ho" "$dest"
-  [ -z "$skipped" ] || echo "merge: not committed (git-ignored):$skipped"
-  git add -A -- "$@" || die "git add failed"
+  if [ $commit = 1 ]; then
+    [ -z "$skipped" ] || echo "merge: not committed (git-ignored):$skipped"
+    git add -A -- "$@" || die "git add failed"
 
-  title=$(sed -n '1s/^#[[:space:]]*//p' "$dest")
-  [ -n "$msg" ] || msg="$title"
-  trailer=""
-  case "$agent" in
-    claude*) trailer="Co-Authored-By: Claude Code <$(printf '%s' "$agent" | awk '{print $2}')> worker" ;;
-    codex*) trailer="Co-Authored-By: Codex <$(printf '%s' "$agent" | awk '{print $2}')> worker" ;;
-    opencode*) trailer="Co-Authored-By: OpenCode <$(printf '%s' "$agent" | awk '{print $2}')> worker" ;;
-    agy*) trailer="Co-Authored-By: Antigravity <$(printf '%s' "$agent" | awk '{print $2}')> worker" ;;
-  esac
-  if [ -n "$trailer" ]; then
-    git commit -q -m "$msg" -m "$trailer" -- "$@" || die "commit failed"
-  else
-    git commit -q -m "$msg" -- "$@" || die "commit failed"
-  fi
-  sha=$(git rev-parse --short HEAD)
-  line="merged $sha · $(printf '%s\n' $files | wc -l | tr -d ' ') files"
+    title=$(sed -n '1s/^#[[:space:]]*//p' "$dest")
+    [ -n "$msg" ] || msg="$title"
+    trailer=""
+    case "$agent" in
+      claude*) trailer="Co-Authored-By: Claude Code <$(printf '%s' "$agent" | awk '{print $2}')> worker" ;;
+      codex*) trailer="Co-Authored-By: Codex <$(printf '%s' "$agent" | awk '{print $2}')> worker" ;;
+      opencode*) trailer="Co-Authored-By: OpenCode <$(printf '%s' "$agent" | awk '{print $2}')> worker" ;;
+      agy*) trailer="Co-Authored-By: Antigravity <$(printf '%s' "$agent" | awk '{print $2}')> worker" ;;
+    esac
+    if [ -n "$trailer" ]; then
+      git commit -q -m "$msg" -m "$trailer" -- "$@" || die "commit failed"
+    else
+      git commit -q -m "$msg" -- "$@" || die "commit failed"
+    fi
+    sha=$(git rev-parse --short HEAD)
+    line="merged $sha · $(printf '%s\n' $files | wc -l | tr -d ' ') files"
+    stop_detail="merged $sha"
 
-  if [ "$push" = 1 ]; then
-    if [ -z "$(git remote)" ]; then line="$line · not pushed (no remote)"
-    elif [ "$TEAM_ROLE" = contributor ]; then
-      if git push -q -u origin HEAD 2>/dev/null; then line="$line · pushed $(git symbolic-ref -q --short HEAD)"
-      else line="$line · push FAILED (run git push -u origin HEAD)"; fi
-    elif git push -q 2>/dev/null; then line="$line · pushed"; else line="$line · push FAILED (run git push)"; fi
+    if [ "$push" = 1 ]; then
+      if [ -z "$(git remote)" ]; then line="$line · not pushed (no remote)"
+      elif [ "$TEAM_ROLE" = contributor ]; then
+        if git push -q -u origin HEAD 2>/dev/null; then line="$line · pushed $(git symbolic-ref -q --short HEAD)"
+        else line="$line · push FAILED (run git push -u origin HEAD)"; fi
+      elif git push -q 2>/dev/null; then line="$line · pushed"; else line="$line · push FAILED (run git push)"; fi
+    else
+      line="$line · not pushed"
+    fi
   else
-    line="$line · not pushed"
+    sha=""
+    line="merge: filed $dest with no commit (every path is git-ignored):$skipped"
+    stop_detail="filed with no commit"
   fi
   closed=0; note=""
   if [ -z "$runs" ]; then
@@ -185,7 +193,7 @@ cmd_merge() {
     for r in $runs; do
       # a terminal from before the registry gets a record, so the close is verified and kept
       [ -f "$RUNS/$r" ] || run_set "$r" run "$r" brief "$brief" host "$HOST" state running
-      frag=$(stop_run "$r" merged "merged $sha") || closed=0
+      frag=$(stop_run "$r" merged "$stop_detail") || closed=0
       line="$line · $frag"
     done
   fi
@@ -197,12 +205,13 @@ cmd_merge() {
       else run_set "$r" merge_outcome "$outcome"; fi
       rec="$rec${rec:+,}$r"
     done
-    audit merge-outcome "${rec:--}" "$brief" "outcome=$outcome reason=${reason:--}" "$sha"
+    audit merge-outcome "${rec:--}" "$brief" "outcome=$outcome reason=${reason:--}" "${sha:--}"
     if [ -x "$BIN/jev.sh" ] && [ -n "$brief" ]; then
       "$BIN/jev.sh" outcome "$brief" "$outcome" ${reason:+"$reason"} >/dev/null 2>&1
     fi
   fi
-  echo "$line · ${OPEN##*/} updated in the same commit"
+  if [ $commit = 1 ]; then echo "$line · ${OPEN##*/} updated in the same commit"
+  else echo "$line · ${OPEN##*/} updated without a commit"; fi
   [ -n "$note" ] && echo "$note"
   [ -n "$brief" ] && [ -f "$brief" ] && merge_leftovers "$brief" "$dest" "$closed"
   return 0

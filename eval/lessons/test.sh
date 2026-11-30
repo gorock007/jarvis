@@ -11,3 +11,73 @@ export PATH="$scratch/bin:$PATH"
 test "$(command -v claude)" = "$scratch/bin/claude"
 export LESSONS_TEST_SCRATCH="$scratch"
 "${LESSONS_TEST_PYTHON:-python3}" -I "$here/fixtures/test_core.py" "$here/../../plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-lessons.py"
+"${LESSONS_TEST_PYTHON:-python3}" -I - "$here/../../plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-lessons.py" "$scratch" <<'PY'
+import itertools
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+script = Path(sys.argv[1]).resolve()
+scratch = Path(sys.argv[2]).resolve()
+
+
+def repository(name):
+    root = scratch / name
+    for directory in ("handoffs/merged", "handoffs/bin", "handoffs/log", "handoffs/.jarvis", "src"):
+        (root / directory).mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    (root / "src/file.py").write_text("original\n")
+    (root / "handoffs/merged/001-task.md").write_text(
+        "# Task\nstatus: done\nbrief: handoffs/briefs/task.md\n\nIndependent evidence.\n")
+    runner = root / "handoffs/bin/jarvis"
+    runner.write_text('#!/bin/sh\n[ "$1" = band ] || exit 9\necho green\n')
+    runner.chmod(0o700)
+    calls = root / "calls.jsonl"
+    env = {**os.environ, "LESSONS_TEST_REPO": str(root), "LESSONS_FAKE_CALLS": str(calls),
+           "LESSONS_FAKE_MODE": "valid", "LESSONS_FAKE_BAND": "green"}
+    return root, env
+
+
+def run(root, env, *args, ok=True):
+    result = subprocess.run([sys.executable, "-I", str(script), *args], cwd=root, env=env,
+                            capture_output=True, text=True, timeout=30)
+    assert (result.returncode == 0) == ok, (args, result.stdout, result.stderr)
+    return result
+
+
+def propose(root, env):
+    return json.loads(run(root, env, "propose").stdout)["proposal"]
+
+
+root, env = repository("prefix-show")
+ident = propose(root, env)
+shown = run(root, env, "show", ident[:4])
+assert json.loads(shown.stdout.splitlines()[0])["proposal"] == ident
+
+root, env = repository("prefix-apply")
+ident = propose(root, env)
+assert run(root, env, "apply", ident[:4]).stdout.strip() == "applied " + ident
+state = json.loads((root / "handoffs/.jarvis/lessons/state.json").read_text())
+assert state["accepted"] == ident
+
+root, env = repository("prefix-reject")
+ident = propose(root, env)
+assert run(root, env, "reject", ident[:4], "--reason", "Fixture rejection").stdout.strip() == "rejected " + ident
+
+proposal = root / "handoffs/.jarvis/lessons/proposals" / ident
+other = ident[:4] + ("0" if ident[4] != "0" else "1") + ident[5:]
+shutil.copytree(proposal, proposal.parent / other)
+ambiguous = run(root, env, "show", ident[:4], ok=False)
+assert "ambiguous proposal ID prefix (2 matches)" in ambiguous.stderr
+
+prefixes = {path.name[:4] for path in proposal.parent.iterdir()}
+unknown = next("".join(chars) for chars in itertools.product("0123456789abcdef", repeat=4)
+               if "".join(chars) not in prefixes)
+assert "unknown proposal ID prefix" in run(root, env, "show", unknown, ok=False).stderr
+assert "invalid proposal ID" in run(root, env, "show", "12xz", ok=False).stderr
+assert "invalid proposal ID" in run(root, env, "show", "abc", ok=False).stderr
+print("proposal ID prefixes: ok")
+PY

@@ -126,6 +126,11 @@ EOT
     mk b1 claude claude-opus-5-5 high; mk b2 claude sonnet medium; mk b3 claude claude-opus-5-5 medium; mk b4 opencode "" ""; mk b5 claude fable high
 
     $J start >/dev/null; grep -q '^Jarvis session: jarvis-t' handoffs/OPEN.md; check "start records this terminal in OPEN.md" $?
+    chmod 0644 handoffs/OPEN.md
+    $J status >/dev/null && $J start >/dev/null
+    mode=$(stat -c %a handoffs/OPEN.md 2>/dev/null || stat -f %Lp handoffs/OPEN.md 2>/dev/null)
+    if [ "$mode" = 644 ] && [ -z "$(find handoffs -maxdepth 1 -name 'OPEN.md.tmp.*' -print)" ]; then test_rc=0; else test_rc=1; fi
+    check "OPEN.md rewrites preserve 0644 and leave no adjacent temp files" "$test_rc"
     $J spawn handoffs/briefs/b1.md >/dev/null 2>&1 && $J spawn handoffs/briefs/b2.md >/dev/null 2>&1; check "spawns two Claude workers under the cap" $?
     grep -q 'terminal: term-1' handoffs/briefs/b1.md; check "spawn writes the terminal into the brief" $?
     grep -q -- '--model claude-opus-5-5 --effort high' "$FAKE_LOG"; check "spawn passes model and effort from the header" $?
@@ -234,7 +239,7 @@ EOT
     st | grep -qx 'lessons: 10 handoffs since the last pass — jarvis lessons propose'; check "status: the lessons hint at 10 merged handoffs" $?
     rm -f handoffs/merged/zz-lessons-*.md; rm -rf handoffs/.jarvis/lessons
 
-    # handoffs/LESSONS.md is not a handoff: status doesn't name it, watch raises no event for it
+    # handoffs/LESSONS.md and Ultron's NOTES.md are not handoffs: status doesn't name them, watch raises no event
     printf '# lessons\n- one\n' > handoffs/LESSONS.md
     st | grep -q 'LESSONS.md'; [ $? != 0 ]; check "status: handoffs/LESSONS.md isn't listed as a handoff" $?
     $J watch --once >/dev/null; : > "$FAKE_LOG"
@@ -242,6 +247,12 @@ EOT
     $J watch --once >/dev/null
     ! grep -q 'LESSONS.md' "$FAKE_LOG" && ! grep -q 'LESSONS.md' handoffs/.jarvis/watch.log 2>/dev/null; check "watch: a changed handoffs/LESSONS.md raises no handoff event" $?
     rm -f handoffs/LESSONS.md
+    printf '# notes\n- one\n' > handoffs/NOTES.md
+    if st | grep -q 'NOTES.md'; then test_rc=1; else test_rc=0; fi
+    check "status: handoffs/NOTES.md isn't listed as a handoff" "$test_rc"
+    : > "$FAKE_LOG"; $J watch --once >/dev/null
+    ! grep -q 'NOTES.md' "$FAKE_LOG" && ! grep -q 'NOTES.md' handoffs/.jarvis/watch.log 2>/dev/null; check "watch: handoffs/NOTES.md raises no handoff event" $?
+    rm -f handoffs/NOTES.md
 
     old=$(date -u -r $((now - 70 * 60)) +%Y-%m-%dT%H:%M:%S.000Z 2>/dev/null || date -u -d "@$((now - 70 * 60))" +%Y-%m-%dT%H:%M:%S.000Z)
     printf '{"type":"assistant","timestamp":"%s","message":{"model":"claude-fable-5-1","usage":{"input_tokens":5,"cache_read_input_tokens":240000,"cache_creation_input_tokens":3000}}}\n' "$old" > "$tmp/t.jsonl"
@@ -848,9 +859,17 @@ $trust"
         && printf '%s' "$out" | grep -q '^merge: not committed (git-ignored): .*handoffs/merged/hi.md'
       check "merge skips git-ignored untracked paths, commits the rest and names what it skipped" $?
       echo x > handoffs/note.txt; head=$(git rev-parse HEAD)
-      printf '# Only ignored\nstatus: done\nagent: codex x\n## Files\n- handoffs/note.txt — created\n' > handoffs/hj.md
-      $J merge handoffs/hj.md --no-push >/dev/null 2>&1; [ $? != 0 ] && [ "$(git rev-parse HEAD)" = "$head" ] && [ -f handoffs/hj.md ]
-      check "…and dies without committing (or moving the handoff) when every path is ignored" $?
+      printf '# Ignored brief\nworker: codex\nmodel: x\neffort: high\nstarted: <x> · terminal: ignored-run\n\n## Goal\nx\n' > handoffs/briefs/ignored.md
+      mkdir -p handoffs/.jarvis/runs
+      printf 'run: ignored-run\nbrief: handoffs/briefs/ignored.md\nagent: codex\nhost: superset\nstate: running\n' > handoffs/.jarvis/runs/ignored-run
+      printf '%s\n' '- now · codex/x high · term ignored-run · handoffs/briefs/ignored.md · ignored' >> handoffs/OPEN.md
+      printf '# Only ignored\nstatus: done\nagent: codex x\nbrief: handoffs/briefs/ignored.md\n## Files\n- handoffs/note.txt — created\n' > handoffs/hj.md
+      : > "$FAKE_LOG"; out=$($J merge handoffs/hj.md --no-push 2>&1); rc=$?
+      [ $rc = 0 ] && [ "$(git rev-parse HEAD)" = "$head" ] && [ ! -f handoffs/hj.md ] && [ -f handoffs/merged/hj.md ] \
+        && ! grep -q 'ignored.md\|hj.md' handoffs/OPEN.md && grep -qx 'state: merged' handoffs/.jarvis/runs/ignored-run \
+        && grep -q 'terminals close --workspace ws --terminal ignored-run' "$FAKE_LOG" \
+        && printf '%s' "$out" | grep -q '^merge: filed handoffs/merged/hj.md with no commit (every path is git-ignored):'
+      check "…and files an all-ignored handoff, updates OPEN, closes its run and leaves HEAD unchanged" $?
     )
 
     # agy on Superset: the stock preset asks before every command, so spawn needs a config;

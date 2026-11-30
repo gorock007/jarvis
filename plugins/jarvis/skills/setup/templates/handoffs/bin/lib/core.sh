@@ -24,22 +24,40 @@ claude_sessions() { # Jarvis (on Claude) plus every running Claude worker
 
 # lead_n, lead_who and the rest of the agent Jarvis runs on: lib/lead.sh
 
+open_finish_rewrite() { # $1 = temp file beside OPEN; replace its contents without replacing its mode
+  local tmp=$1 rc=0
+  cat "$tmp" > "$OPEN" || rc=$?
+  rm -f "$tmp"
+  return "$rc"
+}
+
 open_add_running() { # $1 = line
-  local tmp; tmp=$(mktemp) || return 1
-  awk -v line="$1" '{print} /^## Running workers/ && !done {print line; done=1}' "$OPEN" > "$tmp" && mv "$tmp" "$OPEN"
+  local tmp; tmp=$(mktemp "${OPEN}.tmp.XXXXXX") || return 1
+  if awk -v line="$1" '{print} /^## Running workers/ && !done {print line; done=1}' "$OPEN" > "$tmp"; then
+    open_finish_rewrite "$tmp"
+  else
+    rm -f "$tmp"; return 1
+  fi
 }
 
 open_drop() { # drop list items that mention $1
-  local tmp; tmp=$(mktemp) || return 1
-  awk -v k="$1" '!(/^- / && index($0, k))' "$OPEN" > "$tmp" && mv "$tmp" "$OPEN"
+  local tmp; tmp=$(mktemp "${OPEN}.tmp.XXXXXX") || return 1
+  if awk -v k="$1" '!(/^- / && index($0, k))' "$OPEN" > "$tmp"; then
+    open_finish_rewrite "$tmp"
+  else
+    rm -f "$tmp"; return 1
+  fi
 }
 
 open_set() { # $1 = "Jarvis session" | "Usage band", $2 = value
-  local tmp; tmp=$(mktemp) || return 1
-  awk -v k="$1" -v v="$2" 'index($0, k ":") == 1 {print k ": " v; next} {print}' "$OPEN" > "$tmp" && mv "$tmp" "$OPEN"
+  local tmp; tmp=$(mktemp "${OPEN}.tmp.XXXXXX") || return 1
+  if awk -v k="$1" -v v="$2" 'index($0, k ":") == 1 {print k ": " v; next} {print}' "$OPEN" > "$tmp"; then
+    open_finish_rewrite "$tmp"
+  else
+    rm -f "$tmp"; return 1
+  fi
 }
 
 field() { # $1 = key, $2 = file: "key: value" from a brief header or handoff
   sed -n "s/^$1:[[:space:]]*//p" "$2" 2>/dev/null | head -n 1
 }
-
