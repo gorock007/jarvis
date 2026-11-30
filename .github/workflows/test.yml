@@ -24,7 +24,7 @@ jobs:
             plugins/jarvis/install.sh
       - name: shellcheck (errors only)
         if: ${{ !cancelled() }}
-        run: shellcheck -S error eval/verifytest.sh eval/installtest.sh eval/models/test.sh eval/lessons/test.sh
+        run: shellcheck -S error eval/verifytest.sh eval/installtest.sh eval/headlesstest.sh eval/models/test.sh eval/lessons/test.sh
       - name: python helpers compile
         if: ${{ !cancelled() }}
         # -I ignores PYTHONPYCACHEPREFIX; -X pycache_prefix keeps __pycache__ out of the tree
@@ -33,7 +33,8 @@ jobs:
             plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-verify.py \
             plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-scope.py \
             plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-lessons.py \
-            plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-headless.py
+            plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-headless.py \
+            eval/headless_fakes.py
 
   selftest:
     name: selftest (${{ matrix.name }})
@@ -106,3 +107,6 @@ jobs:
       - name: headless helper test
         if: ${{ !cancelled() }}
         run: python3 -I -B eval/headless_py_test.py
+      - name: headlesstest
+        if: ${{ !cancelled() }}
+        run: eval/headlesstest.sh

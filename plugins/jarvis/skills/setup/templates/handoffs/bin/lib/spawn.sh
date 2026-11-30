@@ -271,14 +271,15 @@ spawn_claim() { # $@ = cap_claim's arguments: run it under the spawn lease, one 
 
 # Record the terminal in the brief: rewrite its started: line, or add one after the
 # header (worker/model/effort), else after the title.
-brief_set_started() { # $1 = brief, $2 = the line
-  local tmp
+brief_set_started() { # $1 = brief, $2 = the line; fails if the brief can't be rewritten
+  local tmp rc=0
   if grep -q '^started:' "$1"; then
-    tmp=$(mktemp) && awk -v s="$2" '/^started:/ {print s; next} {print}' "$1" > "$tmp" && cat "$tmp" > "$1"
+    tmp=$(mktemp) && awk -v s="$2" '/^started:/ {print s; next} {print}' "$1" > "$tmp" && cat "$tmp" > "$1" || rc=1
   else
     tmp=$(mktemp) && awk -v s="$2" '
       NR == FNR { if (/^## /) stop = 1; if (!stop && /^(worker|model|effort):/) at = FNR; next }
-      {print} FNR == (at ? at : 1) {print s}' "$1" "$1" > "$tmp" && cat "$tmp" > "$1"
+      {print} FNR == (at ? at : 1) {print s}' "$1" "$1" > "$tmp" && cat "$tmp" > "$1" || rc=1
   fi
   rm -f "${tmp:-}"
+  return $rc
 }

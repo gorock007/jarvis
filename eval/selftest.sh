@@ -2171,6 +2171,8 @@ echo "fable gate (eval/fabletest.sh)"; "$BASH" "$here/fabletest.sh" 2>&1 | tee "
 echo "claude caps and band (eval/captest.sh)"; "$BASH" "$here/captest.sh" 2>&1 | tee "$tmp/cap.out"; grep -q '^captest: all passed' "$tmp/cap.out" || { n=$(grep -c '^  FAIL' "$tmp/cap.out"); fails=$((fails + (n > 0 ? n : 1))); }
 echo "worker budgets (eval/budgettest.sh)"; "$BASH" "$here/budgettest.sh" 2>&1 | tee "$tmp/budget.out"; grep -q '^budgettest: all passed' "$tmp/budget.out" || { n=$(grep -c '^  FAIL' "$tmp/budget.out"); fails=$((fails + (n > 0 ? n : 1))); }
 echo "jarvis usage (eval/usagetest.sh)"; "$BASH" "$here/usagetest.sh" 2>&1 | tee "$tmp/usage.out"; grep -q '^usagetest: all passed' "$tmp/usage.out" || { n=$(grep -c '^  FAIL' "$tmp/usage.out"); fails=$((fails + (n > 0 ? n : 1))); }
+echo "installer (eval/installtest.sh)"; "$BASH" "$here/installtest.sh" 2>&1 | tee "$tmp/install.out"; grep -q '^installtest: all passed' "$tmp/install.out" || { n=$(grep -c '^  FAIL' "$tmp/install.out"); fails=$((fails + (n > 0 ? n : 1))); }
+echo "headless host (eval/headlesstest.sh)"; "$BASH" "$here/headlesstest.sh" 2>&1 | tee "$tmp/headless.out"; grep -q '^headlesstest: all passed' "$tmp/headless.out" || { n=$(grep -c '^  FAIL' "$tmp/headless.out"); fails=$((fails + (n > 0 ? n : 1))); }
 
 # Keep setup's no-prompt surface equal to the security-reviewed command set.
 echo "setup permission allowlist"
