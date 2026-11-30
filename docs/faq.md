@@ -1,13 +1,13 @@
 # FAQ and troubleshooting
 
 **`jarvis: no host`**
-When you're outside Superset, Ultron and tmux (and `JARVIS_HOST` is unset),
+When you're outside Superset, Araniko and tmux (and `JARVIS_HOST` is unset),
 `jarvis` now defaults to the built-in `headless` host. A host error now happens
 only if an explicit `JARVIS_HOST` in `handoffs/jarvis.conf` fails (configured
 hosts never fall back to another) or if the `headless` prerequisites
 (`python3`, `perl`, `jq`) are missing on `PATH` — including `install.sh: no
 host for the workers` when no terminal host is present either. Start Jarvis in
-Superset, Ultron or tmux, fix `JARVIS_HOST`, or install `python3`, `perl` and
+Superset, Araniko or tmux, fix `JARVIS_HOST`, or install `python3`, `perl` and
 `jq` for headless (see [Start Jarvis](hosts.md#start-jarvis)).
 
 **A worker won't start: "unknown model"**
@@ -17,7 +17,7 @@ accept. Use one of the IDs in [Model routing](routing.md) (`claude-opus-5-5`,
 `handoffs/briefs/TEMPLATE.md` lists them too.
 
 **Codex or OpenCode rows don't work**
-On Superset, check `superset agents list --local`; on Ultron, `ultron agent list`. On tmux, check that
+On Superset, check `superset agents list --local`; on Araniko, `ultron agent list`. On tmux, check that
 `codex` / `opencode` are on your PATH. Until an agent is available, Jarvis
 sends those tasks to Claude models.
 
@@ -127,7 +127,7 @@ hand. It refuses while that worker's terminal is open. Codex and OpenCode
 workers have no such folder, so they stop their own processes by PID, as
 `AGENTS.md` asks.
 
-**Can I run Jarvis without Superset, Ultron or tmux?**
+**Can I run Jarvis without Superset, Araniko or tmux?**
 Yes, with the built-in `headless` host (the default when none of those terminal
 hosts is active, or set `JARVIS_HOST=headless`). It needs `python3`, `perl` and
 `jq` on `PATH` and runs `claude`, `codex`, `opencode` and `agy` workers as
@@ -149,7 +149,7 @@ usage more carefully.
 
 **Does it work with other agents?**
 Yes. Workers can be any agent CLI that reads `AGENTS.md`: Claude Code, Codex,
-OpenCode and agy are built in, and on Superset or Ultron every agent they list works. On tmux,
+OpenCode and agy are built in, and on Superset or Araniko every agent they list works. On tmux,
 add one line to `handoffs/jarvis.conf` for another agent (see
 [Hosts and agents](hosts.md#hosts-and-agents)). Jarvis itself defaults to Claude
 Code and can also run on agy, Codex or OpenCode via `handoffs/bin/jarvis lead`

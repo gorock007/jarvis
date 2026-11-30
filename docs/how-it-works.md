@@ -5,7 +5,7 @@
 | | |
 | --- | --- |
 | 🧠 **One lead agent** | You talk only to Jarvis. It plans, decides, and briefs, and it does no editing in its own terminal. |
-| 🛠️ **Parallel workers** | Each task runs in its own terminal (a Superset terminal, an Ultron session or a tmux window) on the same checkout. Jarvis starts independent tasks at the same time. |
+| 🛠️ **Parallel workers** | Each task runs in its own terminal (a Superset terminal, an Araniko session or a tmux window) on the same checkout. Jarvis starts independent tasks at the same time. |
 | 🎯 **Model routing** | Each task goes to the cheapest agent and model that can do it well: Claude Code (`claude-opus-5-5` / `sonnet` / `haiku`), Codex, or OpenCode's free models. `fable` is off unless you authorize one brief yourself. |
 | 📉 **Usage bands** | Jarvis reads Claude Code's own 5-hour usage numbers and the burn rate. Past 50%, on pace to run out, or with no fresh reading, the session caps drop. Past 75%, new heavy work goes to Codex. `jarvis spawn` enforces both. |
 | 🚦 **Caps on Claude sessions** | At most 4 Claude sessions run at once on the machine (every repo, your own sessions included, Jarvis sessions not counted), 3 per project (Jarvis included) and 2 Opus workers. Codex and OpenCode don't count. Extra briefs wait in a queue or go to the free tier, so parallel work doesn't use up your 5-hour window in two hours. |
