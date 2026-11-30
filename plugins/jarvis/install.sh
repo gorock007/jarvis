@@ -12,7 +12,9 @@
 #     --lead claude|agy|codex|opencode   the agent Jarvis runs on
 #     --lead-model <id>                  its model (opencode: provider/model, required)
 #     --workers a,b                      the agents workers may run on
-#     --host superset|ultron|tmux        where workers run
+#     --host superset|ultron|tmux|headless
+#                                        where workers run (headless: no terminal, needs
+#                                        python3, perl and jq)
 #     --checks "<cmd>"                   what workers run before handing off
 #     --yes                              accept the defaults, never prompt
 #     --upgrade [--lead …] [--lead-model …] [--yes]
@@ -26,13 +28,14 @@ PLUGIN=$(cd "$(dirname "$0")" && pwd -P)
 T="$PLUGIN/skills/setup/templates"
 RUN="$PLUGIN/skills/run"
 AGENTS="claude codex agy opencode"    # also the lead's default order
-HOSTS="superset ultron tmux"          # also the host's default order
+HOSTS="superset ultron tmux headless" # also the host's default order
+HEADLESS_NEEDS="python3 perl jq"     # what the headless host runs on
 MODEL_RE='^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$'
 IGNORES="handoffs/.jev/ handoffs/.jarvis/ handoffs/jarvis.local.conf"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
-bad() { printf 'install.sh: %s\n' "$*" >&2; printf 'usage: install.sh [--lead claude|agy|codex|opencode] [--lead-model <id>] [--workers a,b] [--host superset|ultron|tmux] [--checks "<cmd>"] [--yes]\n       install.sh --upgrade [--lead claude|agy|codex|opencode] [--lead-model <id>] [--yes]\n' >&2; exit 2; }
+bad() { printf 'install.sh: %s\n' "$*" >&2; printf 'usage: install.sh [--lead claude|agy|codex|opencode] [--lead-model <id>] [--workers a,b] [--host superset|ultron|tmux|headless] [--checks "<cmd>"] [--yes]\n       install.sh --upgrade [--lead claude|agy|codex|opencode] [--lead-model <id>] [--yes]\n' >&2; exit 2; }
 have() { command -v "$1" >/dev/null 2>&1; }
 in_list() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; }
 comma() { printf '%s' "$*" | sed 's/ /, /g'; }
@@ -58,7 +61,7 @@ while [ $# -gt 0 ]; do
     --lead=*|--lead-model=*|--workers=*|--host=*|--checks=*) opt "${1%%=*}" "${1#*=}"; shift ;;
     --yes|-y) YES=1; shift ;;
     --upgrade) UPGRADE=1; shift ;;
-    -h|--help) sed -n '2,21s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,23s/^# \{0,1\}//p' "$0"; exit 0 ;;
     *) bad "unknown argument: $1" ;;
   esac
 done
@@ -66,7 +69,7 @@ if [ $UPGRADE = 1 ] && [ $((G_WORKERS + G_HOST + G_CHECKS)) -gt 0 ]; then
   bad "--upgrade takes only --lead, --lead-model and --yes: the workers, host and checks stay as the repo has them"
 fi
 if [ $G_LEAD = 1 ] && ! in_list "$O_LEAD" "$AGENTS"; then bad "--lead $O_LEAD: give claude, agy, codex or opencode"; fi
-if [ $G_HOST = 1 ] && ! in_list "$O_HOST" "$HOSTS"; then bad "--host $O_HOST: give superset, ultron or tmux"; fi
+if [ $G_HOST = 1 ] && ! in_list "$O_HOST" "$HOSTS"; then bad "--host $O_HOST: give superset, ultron, tmux or headless"; fi
 INTERACTIVE=0
 [ $YES = 0 ] && [ -t 0 ] && INTERACTIVE=1
 
@@ -96,17 +99,23 @@ for a in $AGENTS; do have "$a" && found_agents="$found_agents${found_agents:+ }$
 found_hosts=""
 have superset && found_hosts="superset"
 have ultron && found_hosts="$found_hosts${found_hosts:+ }ultron"
-old_tmux=""
+host_notes=""
 if have tmux; then
   v=$(tmux -V 2>/dev/null); v=${v#tmux }; v=${v#next-}; major=${v%%.*}
   case "$major" in ''|*[!0-9]*) major=0 ;; esac
-  if [ "$major" -ge 3 ]; then found_hosts="$found_hosts${found_hosts:+ }tmux"; else old_tmux=" (tmux $v is too old: 3.0 or later)"; fi
+  if [ "$major" -ge 3 ]; then found_hosts="$found_hosts${found_hosts:+ }tmux"; else host_notes=" (tmux $v is too old: 3.0 or later)"; fi
 fi
+# headless needs no terminal, only what its helper and spawn run on
+hl_missing=""
+for c in $HEADLESS_NEEDS; do have "$c" || hl_missing="$hl_missing${hl_missing:+ }$c"; done
+if [ -z "$hl_missing" ]; then found_hosts="$found_hosts${found_hosts:+ }headless"; else host_notes="$host_notes (headless needs $(comma "$hl_missing"))"; fi
 say "agents: ${found_agents:-none}"
-say "hosts:  ${found_hosts:-none}$old_tmux"
+say "hosts:  ${found_hosts:-none}$host_notes"
 if [ $UPGRADE = 0 ]; then
   [ -n "$found_agents" ] || die "no agent CLI on PATH: install one of Claude Code (claude), Codex (codex), Antigravity (agy) or OpenCode (opencode), then run this again"
-  [ -n "$found_hosts" ] || die "no host for the workers: install Superset (https://docs.superset.sh/install), Ultron, or tmux 3.0 or later from your package manager, then run this again"
+  [ -n "$found_hosts" ] || die "no host for the workers: install $(comma "$hl_missing") for the headless host (workers with no terminal), or Superset (https://docs.superset.sh/install), Ultron, or tmux 3.0 or later, then run this again"
+  [ $G_HOST = 0 ] || [ "$O_HOST" != headless ] || [ -z "$hl_missing" ] \
+    || die "--host headless needs $(comma "$HEADLESS_NEEDS") on PATH (missing: $(comma "$hl_missing")): install them, then run this again"
 fi
 
 # ---------------------------------------------------------------- the choices
@@ -374,7 +383,7 @@ $running"
     if [ "${f##*/}" = jev.sh ] && [ ! -e handoffs/bin/jev.sh ]; then u_note "handoffs/bin/jev.sh isn't there (Jev was left out at setup), so it wasn't added"; continue; fi
     cp -p "$f" "$UN/handoffs/bin/${f##*/}" || die "can't stage handoffs/bin/${f##*/}"
   done
-  chmod +x "$UN/handoffs/bin/jarvis" "$UN/handoffs/bin/jarvis-lock.pl" || die "can't chmod the staged handoffs/bin"
+  chmod +x "$UN/handoffs/bin/jarvis" "$UN/handoffs/bin/jarvis-lock.pl" "$UN/handoffs/bin/jarvis-headless.py" || die "can't chmod the staged handoffs/bin"
   [ ! -f "$UN/handoffs/bin/jev.sh" ] || chmod +x "$UN/handoffs/bin/jev.sh" || die "can't chmod the staged jev.sh"
 
   # 2. the other template files under handoffs/: the ones missing added, the rest kept
@@ -712,7 +721,7 @@ say "checks:  $checks"
 
 say ""
 copy_tree "$T/handoffs" handoffs
-chmod +x handoffs/bin/jarvis handoffs/bin/jarvis-lock.pl handoffs/bin/jev.sh || die "can't chmod handoffs/bin"
+chmod +x handoffs/bin/jarvis handoffs/bin/jarvis-lock.pl handoffs/bin/jarvis-headless.py handoffs/bin/jev.sh || die "can't chmod handoffs/bin"
 fill handoffs/JARVIS.md
 fill handoffs/jarvis.conf
 conf_put handoffs/jarvis.conf JARVIS_HOST "$host"
@@ -784,6 +793,7 @@ case "$lead" in
       tmux) say "  From a plain terminal: tmux new-session -s jarvis \"claude --model $model --effort high 'You are Jarvis.'\"" ;;
       superset) say "  In Superset: this project's shared-checkout workspace, Claude Code on $model / high." ;;
       ultron) say "  On Ultron: ultron project add . then ultron agent spawn --role jarvis --agent claude --model $model --effort high --permission-mode bypassPermissions --title jarvis --prompt \"You are Jarvis.\"" ;;
+      headless) say "  Any plain terminal or ADE in this repo's root will do: workers run in the background, with no terminal of their own." ;;
     esac
     say "  Claude Code needs the jarvis plugin: claude plugin marketplace add gorock007/jarvis && claude plugin install jarvis@jarvis" ;;
   *)
@@ -795,10 +805,16 @@ case "$lead" in
       tmux) where="inside tmux (tmux new-session -s jarvis), in this repo's root" ;;
       superset) where="in a Superset terminal of this project's shared-checkout workspace" ;;
       ultron) where="in an Ultron session in this repo (ultron project add . first)" ;;
+      headless) where="in a plain terminal in this repo's root" ;;
     esac
     say "Next: $where, run handoffs/bin/jarvis lead"
     say "  It starts Jarvis on $lead/$model in that terminal."
+    [ "$host" != headless ] || say "  Or, in an ADE already running $lead in this repo, tell it to follow handoffs/JARVIS.md and the jarvis:run skill."
     [ "$lead" != codex ] || say "  Codex may ask once to trust this folder." ;;
 esac
+if [ "$host" = headless ]; then
+  say "Headless workers run in the background; nothing can type into Jarvis's own session, so Jarvis isn't woken"
+  say "  when one finishes: handoffs/bin/jarvis status shows the watcher's alerts, and jarvis watch --ack <token> clears them."
+fi
 say "Nothing is committed: look it over (git status), then commit it, e.g. \"chore: add Jarvis workflow\"."
 exit 0

@@ -290,7 +290,8 @@ count these lines.
 A worker that has gone wrong costs the most when nobody notices. Every
 running Claude worker has five limits, and `jarvis watch` checks them on its
 ticks. Codex and OpenCode workers have no transcript here, so only the first
-and last apply to them.
+and last apply to them. A headless worker counts its minutes differently:
+see "Headless workers".
 
 | Limit | Default | Counts |
 | --- | --- | --- |
@@ -349,6 +350,78 @@ authorization is used, so a refusal costs neither.
 An item over its limit says `(over)`, followed by `asked for a partial
 handoff HH:MM` or `paused HH:MM`. `jarvis usage` counts these runs under
 "over budget".
+
+## Headless workers
+
+A headless worker has no terminal to close and no screen to read, so a few
+rules above change. `references/hosts.md`, "headless", has the commands.
+
+**Run and invocation.** The run id is `hl-<16 hex>`. The run record keeps
+its usual `state` (`running` until merge or close) and adds four summary
+keys: `headless_invocation`, `headless_phase`, `headless_exit` and
+`headless_log`. Whether a process is alive is separate. A run whose CLI
+exited is still `running`, readable and listed, waiting for review or a
+reply, just as a tmux window stays open; it isn't lost. Each `jarvis send`
+starts the next invocation in the same run. The detailed state lives under
+`handoffs/.jarvis/headless/<run>/`: `current.json` (phase `starting`,
+`running`, `exited`, `interrupted`, `closing` or `closed`), and one folder
+per invocation with its request, output, result and owned processes.
+Every file there is private (0700/0600) and git-ignored. `jarvis status`
+shows the invocation, `running pid` or `exited (code)`, the handoff,
+whether a reply can resume it, the log path and the log's last four lines.
+
+**Budgets.** `min` counts the seconds the worker's CLI was actually
+running, silent thinking included, summed over its invocations. Time spent
+exited, waiting for answers, adds nothing. The watcher stores what it last
+counted and adds only the difference, so a restart or a second status
+never counts twice. Time while the supervisor was gone is unknown and isn't
+charged. For a Claude worker `usd`, `ctx` and `tests` come from its
+transcript as before, kept across replies; the cost the CLI prints itself
+is only a diagnostic and is never added. For Codex, OpenCode and agy the
+budget line says `USD/context/test budgets unavailable for this CLI`: their
+tokens aren't dollars, and a free model isn't $0. A Claude transcript that
+can't be found reads unknown, with a warning, never $0.
+
+**The ask and the pause.** The ask is a `jarvis send`. While the CLI is
+still running, that is refused as busy; Jarvis is woken and told it
+couldn't be delivered. After the grace, the pause is one SIGINT to the CLI
+(its pid and start time checked first). It counts as `paused` only once
+the CLI and every process it started are seen to exit within five seconds;
+otherwise it is `pause_failed`, naming what is still alive. There is no
+TERM or KILL over budget. A run that is `paused`, `pause_failed` or over a
+limit isn't resumed by `send` or by the watcher's nudge until `jarvis
+budget` raises it. A headless pause can't promise a partial handoff.
+
+**Caps.** A headless Claude worker counts against the Claude caps like any
+other, from launch until its CLI exits, even past `JARVIS_PENDING_SEC`, and
+across repos. A reply that resumes it takes its own slot back; it isn't a
+cap exemption. Codex, OpenCode and agy workers stay outside the Claude caps.
+
+**Ownership and close.** While the CLI runs, its supervisor records every
+process it starts (pid, start time, user, parent) every 250 ms, and keeps
+them when they are reparented. Before every signal it checks the pid's
+start time and user again, skips a pid that changed, and never signals a
+group or a negative pid. `jarvis close` (and merge) marks the run
+`closing`, TERMs the recorded processes deepest first, then the CLI, then
+the supervisor; after `JARVIS_STOP_GRACE` it KILLs the survivors when
+`JARVIS_REAP=1`, or names them when it's 0. If any is still alive the run
+stays `closing` and close can be run again. Logs, requests and the CLI's
+own conversation are kept.
+
+`jarvis leftovers` adds a finished headless worker's recorded processes to
+what it finds, and `--mine` inside a headless worker covers only what that
+worker started, not its CLI or supervisor. Doctor tells apart an exited
+invocation waiting for review (not lost), an orphaned one (supervisor gone,
+CLI alive: still counted, Jarvis is told) and one that vanished with no
+result. `--apply` never stops a running invocation just because its handoff
+exists.
+
+**What can escape.** A process that detaches into a new session before the
+supervisor's first 250 ms look is never recorded. Jarvis doesn't signal it:
+doctor and leftovers may report an `unverified possible leftover` (the
+worker's scratch folder in its command line can help find it), and a person
+stops it.
+Headless is not a container.
 
 ## jarvis doctor
 
@@ -727,8 +800,9 @@ set them.
 
 - Tested on macOS. Linux should behave the same (`flock` semantics, `ps`)
   but hasn't been run.
-- Identity checks for Codex and OpenCode workers stop at the terminal: they
-  leave no per-process record. Their close is verified with the host's list.
+- Identity checks for Codex and OpenCode workers on a terminal host stop at
+  the terminal: they leave no per-process record. Their close is verified
+  with the host's list. On headless every agent's processes are recorded.
 - Claude Code's session records (`~/.claude/sessions/`) are undocumented.
   Doctor uses them when present and never depends on them.
 - A lease is per user (`$HOME`). Two users on one machine don't queue for

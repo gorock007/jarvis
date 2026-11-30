@@ -32,7 +32,8 @@ jobs:
           python3 -I -X pycache_prefix="$RUNNER_TEMP/pycache" -m py_compile \
             plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-verify.py \
             plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-scope.py \
-            plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-lessons.py
+            plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-lessons.py \
+            plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-headless.py
 
   selftest:
     name: selftest (${{ matrix.name }})
@@ -102,3 +103,6 @@ jobs:
       - name: models test
         if: ${{ !cancelled() }}
         run: eval/models/test.sh
+      - name: headless helper test
+        if: ${{ !cancelled() }}
+        run: python3 -I -B eval/headless_py_test.py

@@ -1,6 +1,6 @@
 ---
 name: setup
-description: Install or upgrade the Jarvis workflow in the current repo — a main agent ("Jarvis") the user talks to, which delegates building to worker agents (Claude Code, Codex, OpenCode, agy or any agent CLI) on separate terminals — in Superset, Ultron or tmux — with usage-aware model routing (Claude Code opus/sonnet/haiku, Codex astra/sol/terra/luna, OpenCode free models; Fable only when the user authorizes one brief), machine-wide caps on concurrent Claude sessions, worker budgets, a shared-checkout worker contract, a handoff/OPEN.md system, and handoffs/bin/jarvis (spawn, status, merge, a model-free watcher, an idle-reload guard, usage reporting). Writes CLAUDE.md, AGENTS.md, handoffs/ and .claude/. Asks three questions (`advanced` asks all). Use whenever the user says "set up Jarvis", "add the Jarvis workflow", "update Jarvis in this repo", "make this repo use workers", "orchestrate with Superset terminals", "run workers in tmux", or wants one coordinating agent plus parallel workers. Needs a host for the workers: Superset, Ultron, or tmux anywhere else.
+description: Install or upgrade the Jarvis workflow in the current repo — a main agent ("Jarvis") the user talks to, which delegates building to worker agents (Claude Code, Codex, OpenCode, agy or any agent CLI) on separate terminals — in Superset, Ultron or tmux — or as background processes with no terminal (the headless host), with usage-aware model routing (Claude Code opus/sonnet/haiku, Codex astra/sol/terra/luna, OpenCode free models; Fable only when the user authorizes one brief), machine-wide caps on concurrent Claude sessions, worker budgets, a shared-checkout worker contract, a handoff/OPEN.md system, and handoffs/bin/jarvis (spawn, status, merge, a model-free watcher, an idle-reload guard, usage reporting). Writes CLAUDE.md, AGENTS.md, handoffs/ and .claude/. Asks three questions (`advanced` asks all). Use whenever the user says "set up Jarvis", "add the Jarvis workflow", "update Jarvis in this repo", "make this repo use workers", "orchestrate with Superset terminals", "run workers in tmux", or wants one coordinating agent plus parallel workers. Needs a host for the workers: Superset, Ultron, tmux, or headless (python3, perl and jq) anywhere else.
 ---
 
 # jarvis:setup — install the Jarvis workflow into a repo
@@ -37,6 +37,10 @@ file:
   folder whole and never edit one file of it alone.
 - `handoffs/bin/jarvis-lock.pl`: the lease behind `jarvis lock` and
   `jarvis resources`. It needs `perl`, which macOS ships.
+- `handoffs/bin/jarvis-headless.py`: the headless host's supervisor. It
+  starts each worker turn as a background process, logs it and stops it.
+  It needs `python3` (3.8+), and the headless host also needs `perl` and
+  `jq`.
 - `handoffs/bin/jarvis-verify.py`: the engine behind `jarvis merge --check
   --verify` and doctor's verification block. It needs `python3`.
 - `handoffs/bin/jarvis-scope.py`: spawn's May-touch overlap check. It needs
@@ -82,16 +86,21 @@ placeholders mean.
 
 ## 1. Check the ground
 
-- **The host.** Workers need terminals Jarvis can start, read and type
-  into. In a Superset terminal (`$SUPERSET_WORKSPACE_ID` set, `superset
+- **The host.** Workers need somewhere Jarvis can start, read and stop
+  them. In a Superset terminal (`$SUPERSET_WORKSPACE_ID` set, `superset
   --version` works), that's Superset. In an Ultron session
   (`$ULTRON_SESSION_ID` set, `ultron daemon status` answers), it's Ultron;
   register the checkout with `ultron project add .` if `ultron project get`
-  fails. Anywhere else it's tmux: `tmux -V` must work, version 3.0 or
-  later. If none is available, stop and say what to install
-  (https://docs.superset.sh/install, Ultron, or tmux from the package
-  manager). The host is detected each time `jarvis` runs, so a repo set up
-  under one works under the others. See the `jarvis:run` skill's
+  fails. Inside tmux (`$TMUX` set) it's tmux: `tmux -V` must be 3.0 or
+  later. Anywhere else it's **headless**: each worker turn runs as a
+  background process with no terminal, and Jarvis runs in a plain terminal
+  or any ADE. Headless needs `python3`, `perl` and `jq`
+  (`command -v python3 perl jq`). If no terminal host is there and one of
+  those is missing, stop and say what to install (the missing ones, or
+  https://docs.superset.sh/install, Ultron, or tmux 3.0 or later). The host
+  is detected each time `jarvis` runs, so a repo set up under one works
+  under the others; `JARVIS_HOST=headless` in `jarvis.conf` picks headless
+  even inside a terminal host. See the `jarvis:run` skill's
   `references/hosts.md`.
 - `command -v jq python3 perl`. `jq` is needed for `jarvis spawn`, the hooks, the
   band and the statusline tap. Without it spawn refuses, the band reads amber
@@ -101,7 +110,7 @@ placeholders mean.
   `perl` is needed for `jarvis lock`: without it a wrapped heavy script
   refuses to run (exit 2), except on CI. Say what's missing.
 - Which agents exist: on Superset, `superset agents list --local`; on
-  Ultron, `ultron agent list`; on tmux, `command -v claude codex opencode agy`. The routing table sends media
+  Ultron, `ultron agent list`; on tmux and headless, `command -v claude codex opencode agy`. The routing table sends media
   and computer-use work to Codex, and small fenced work to OpenCode's free
   models. If either is missing, keep the table, but say those rows won't
   work until it is installed, and that `sonnet`/`haiku` cover the OpenCode
@@ -222,7 +231,7 @@ Then:
   (this includes `handoffs/bin/lib/`, which `bin/jarvis` sources and which
   needs no `chmod`, and `handoffs/bin/jarvis-verify.py` and
   `handoffs/bin/jarvis-scope.py`, which run through `python3` and need no
-  `chmod`, and so do `jarvis-lessons.py` and `lessons-prompt.txt`), and `chmod +x handoffs/bin/jarvis handoffs/bin/jarvis-lock.pl handoffs/bin/jev.sh`.
+  `chmod`, and so do `jarvis-lessons.py` and `lessons-prompt.txt`), and `chmod +x handoffs/bin/jarvis handoffs/bin/jarvis-lock.pl handoffs/bin/jarvis-headless.py handoffs/bin/jev.sh`.
   Skip `jev.sh` if the user said no to Jev. This also brings
   `handoffs/bin/lead-opencode.mjs`, the OpenCode lead's plugin.
 - Copy this plugin's `skills/run/SKILL.md` and `skills/run/references/` to
@@ -329,10 +338,24 @@ ultron agent spawn --role jarvis --agent claude --model claude-opus-5-5 --effort
   (`handoffs/bin/jarvis watch --start`) when `jarvis status` says it isn't
   running.
 
+  On **headless**, Jarvis runs wherever the user already works: a plain
+  terminal or an ADE, in the repo root, with no tmux:
+
+```bash
+claude --model claude-opus-5-5 --effort high 'You are Jarvis. Use the jarvis:run skill: read handoffs/JARVIS.md and handoffs/OPEN.md, run handoffs/bin/jarvis start, then tell me what is open.'
+```
+
+  Workers run in the background and nothing can type into Jarvis's
+  session, so the watcher can't wake it. Tell the user once: when they
+  come back, Jarvis runs `handoffs/bin/jarvis status`, which shows the
+  watcher's alerts, and clears them with `jarvis watch --ack <token>`.
+
   **A non-Claude lead** (`JARVIS_LEAD_AGENT` set): no start command above.
   The user runs `handoffs/bin/jarvis lead` from the repo root in the tmux
-  pane or Superset terminal Jarvis is to run in (`--print` shows the launch
-  first). For agy, give them the one-time `agy plugin import claude` or
+  pane, Superset terminal or (headless) plain terminal Jarvis is to run in
+  (`--print` shows the launch first). On headless, an ADE that already runs
+  that agent can instead be told to follow `handoffs/JARVIS.md` and the
+  `jarvis:run` skill. For agy, give them the one-time `agy plugin import claude` or
   `agy plugin install <this plugin's folder>` line; don't run it. Codex may
   ask once for folder trust. Never edit their agy, Codex or OpenCode config.
 
@@ -545,12 +568,32 @@ It refuses, writing nothing, on dirty files it would write, running workers,
 a `JARVIS_PLUGIN_VERSION` newer than the plugin, or bad lead flags. It ends
 with the changed files and a "do by hand" list.
 
+## 12. Upgrading a repo set up with jarvis 1.2
+
+This release adds the **headless** host: workers as background processes
+with no terminal, resumed in the same conversation by `jarvis send`. It is
+the last default, after Superset, Ultron and tmux, so a repo whose Jarvis
+runs in one of those changes nothing.
+
+1. Replace `handoffs/bin/lib/` whole, as in section 9 step 1, then copy
+   `handoffs/bin/jarvis` and the new `handoffs/bin/jarvis-headless.py`, and
+   `chmod +x handoffs/bin/jarvis-headless.py`.
+2. Keep `JARVIS_HOST` as the repo has it. Change it to `headless` only if
+   the user asks. The template's new `JARVIS_HOST` comment can replace the
+   old one.
+3. Copy `skills/run/SKILL.md` and `skills/run/references/` to
+   `handoffs/skills/jarvis-run/` when the repo has that copy.
+4. Set `JARVIS_PLUGIN_VERSION` (section 3).
+
+`install.sh --upgrade` does steps 1, 3 and 4 and leaves `JARVIS_HOST`
+alone. It moves no worker to headless.
+
 ## Notes
 
 - **Without Claude Code**, a clone of this repo can set up a repo with
   `plugins/jarvis/install.sh` (the plugin's `docs/install.md`), which fills
   the same templates, and upgrade a set-up one with `install.sh --upgrade`
-  (section 11).
+  (sections 11 and 12).
 - One checkout, many terminals. Workers share it, which is why the git
   rules in `AGENTS.md` are absolute. If the user wants isolated
   worktrees per worker instead, that is Superset's built-in

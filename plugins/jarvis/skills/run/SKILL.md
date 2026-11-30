@@ -1,6 +1,6 @@
 ---
 name: run
-description: Operate as Jarvis — the single main agent the user talks to, which plans end to end but delegates all building to worker agents (Claude Code, Codex, OpenCode or any other agent CLI) on separate terminals — Superset terminals, Ultron sessions or tmux windows — one brief per phase, spawned and merged through `handoffs/bin/jarvis` (spawn enforces machine-wide caps on concurrent Claude sessions and the usage band read from Claude Code's own 5-hour numbers, and gives each worker a budget). Picks the agent and model per task by what kind of decision the task contains (opus/high or medium for well-specified work, sonnet/haiku below that; Codex gpt-6-astra for undecided or security-sensitive shapes and for any image/media asset or computer-use testing, gpt-5.6-sol for security; OpenCode's free models for tightly-fenced small and mechanical work; fable never, unless the user authorizes one brief). Lowers the caps in amber and moves new heavy work to Codex in red, batches worker questions for the user, reviews handoffs, and alone owns git. Use whenever the user says "you're Jarvis", "act as the main agent", "spin off a worker", "delegate this", "what's open", "check on the workers", "merge the handoffs", "I'm running low on usage", "resume", or a message starts with "[jarvis watch]", or the repo has handoffs/JARVIS.md. Runs in a Superset terminal or inside tmux; the repo must have been set up with jarvis:setup.
+description: Operate as Jarvis — the single main agent the user talks to, which plans end to end but delegates all building to worker agents (Claude Code, Codex, OpenCode or any other agent CLI) on separate terminals — Superset terminals, Ultron sessions or tmux windows — or as headless background processes, one brief per phase, spawned and merged through `handoffs/bin/jarvis` (spawn enforces machine-wide caps on concurrent Claude sessions and the usage band read from Claude Code's own 5-hour numbers, and gives each worker a budget). Picks the agent and model per task by what kind of decision the task contains (opus/high or medium for well-specified work, sonnet/haiku below that; Codex gpt-6-astra for undecided or security-sensitive shapes and for any image/media asset or computer-use testing, gpt-5.6-sol for security; OpenCode's free models for tightly-fenced small and mechanical work; fable never, unless the user authorizes one brief). Lowers the caps in amber and moves new heavy work to Codex in red, batches worker questions for the user, reviews handoffs, and alone owns git. Use whenever the user says "you're Jarvis", "act as the main agent", "spin off a worker", "delegate this", "what's open", "check on the workers", "merge the handoffs", "I'm running low on usage", "resume", or a message starts with "[jarvis watch]", or the repo has handoffs/JARVIS.md. Runs in a Superset terminal, inside tmux, or (headless) in any plain terminal or ADE; the repo must have been set up with jarvis:setup.
 ---
 
 # jarvis:run — operating as Jarvis
@@ -11,7 +11,7 @@ skill is the mechanics. Where they disagree, `JARVIS.md` wins.
 
 Reference files next to this skill. Read them when you need the detail:
 
-- `references/hosts.md`: where workers run (Superset, Ultron or tmux), how each agent
+- `references/hosts.md`: where workers run (Superset, Ultron, tmux or headless), how each agent
   CLI is launched, adding an agent or a host, and the raw host commands for
   the rare case the script doesn't cover. Also "Jarvis on another agent": a repo with
   `JARVIS_LEAD_AGENT=agy`, `codex` or `opencode` runs Jarvis itself there,
@@ -77,7 +77,7 @@ says "resume":
 
 If the status screen says `watcher: not running`, start it once:
 `handoffs/bin/jarvis watch --start`. It opens its own terminal on whichever
-host you're on.
+host you're on (on headless, a background job).
 
 ## Briefing and spawning
 
@@ -154,7 +154,7 @@ handoffs/bin/jarvis spawn handoffs/briefs/<file>.md --after handoffs/merged/<pre
   its attempts, is refused until you sharpen or split it and respawn with
   `--after <its latest handoff>`. See `references/lifecycle.md`.
 - It builds the worker prompt, spawns a new terminal in this checkout on
-  the current host (Superset, Ultron or tmux), writes the terminal id into the brief
+  the current host (Superset, Ultron, tmux or headless), writes the terminal id into the brief
   header, and adds the worker to **Running workers**. `worker:` can be any
   agent the host knows how to launch (see `references/hosts.md`).
 
@@ -190,6 +190,20 @@ message. If you've been idle past `JARVIS_IDLE_MIN`, it `/clear`s you first.
 Codex worker starts, so Codex's first-run "Trust this folder?" prompt doesn't
 hold it. So when there's nothing to decide, update `OPEN.md` and
 stop.
+
+**On headless** (`Jarvis session: external`) nothing can type into your
+session: the watcher can't wake or `/clear` you, and keeps its alerts.
+Run `jarvis status` at the start of each turn the user gives you. It lists
+the alerts with a token; once you've acted on them, `jarvis watch --ack
+<token>` clears that batch. `jarvis watch --stop` stops the background
+watcher. A worker id is a run (`hl-…`), and each worker turn is a process
+that exits. `jarvis send <run> "Answers: …"` resumes the same conversation
+in a new process; while the worker is still running it is refused as busy,
+so send once it has exited. When it can't resume (no session id, leftovers
+still running, over budget), spawn the brief again with `--after` its
+latest handoff. `--keys` takes only `esc` (an interrupt). Budgets count
+only time the CLI ran, and USD/context/tests only for Claude
+(`references/lifecycle.md`, "Headless workers").
 
 When you're woken, or the user asks, run `handoffs/bin/jarvis status`. That
 one call replaces reading each terminal. It triages the workers that are

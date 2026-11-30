@@ -4,6 +4,8 @@ Jarvis needs two things from wherever it runs: terminals it can start an
 agent in, and a way to read and type into them. That's the **host**. What
 runs inside each terminal is the **agent**: Claude Code, Codex, OpenCode, agy, or
 any other agent CLI. The two are independent, so any agent runs on any host.
+The **headless** host has no terminals: each worker turn is a background
+process, and `<terminal>` below is its run id (`hl-…`).
 
 You never call a host directly. These commands work the same on every host:
 
@@ -32,10 +34,14 @@ means the host took the text; `jarvis read` shows whether it's queued.
 2. **superset**, when `$SUPERSET_WORKSPACE_ID` is set (a Superset terminal).
 3. **ultron**, when `$ULTRON_SESSION_ID` is set (an Ultron session).
 4. **tmux**, when `$TMUX` is set (inside a tmux session).
+5. **headless** otherwise. tmux installed but not entered doesn't count.
 
-Otherwise it stops and says so. Jarvis's own terminal id comes from the
-host: `$SUPERSET_TERMINAL_ID` on Superset, `$ULTRON_SESSION_ID` (`s_1a2b3c4d`)
-on Ultron, `$TMUX_PANE` (`%12`) on tmux.
+A host set in `JARVIS_HOST` that fails is an error; Jarvis never falls back
+to another host, which could start a worker twice. A command on an `hl-`
+id goes to headless even when this terminal's host is another one.
+Jarvis's own terminal id comes from the host: `$SUPERSET_TERMINAL_ID` on
+Superset, `$ULTRON_SESSION_ID` (`s_1a2b3c4d`) on Ultron, `$TMUX_PANE` (`%12`)
+on tmux. On headless it has none.
 
 ### Superset
 
@@ -159,6 +165,108 @@ idle at its prompt, and `jarvis status` reads that screen as crashed. Treat
 it as a capacity problem, not a crash: retry later, or route the brief to
 another agent.
 
+### headless
+
+No terminal at all. Each worker **turn** is one noninteractive CLI process,
+started in the background by `handoffs/bin/jarvis-headless.py`, which
+supervises it, logs it and stops it. It needs `python3` (3.8+), `perl` and
+`jq`; with no terminal host and those three present, it is the default.
+Use it where Jarvis can't open terminals: a plain terminal with no tmux, or
+an ADE.
+
+**Ids.** A worker's id is its run, `hl-<16 hex>` (never a PID or the CLI's
+own session id), and it goes in the brief's `started:` line where a
+terminal id would. A run outlives its processes: after the CLI exits the
+run stays open and readable, as a tmux window does, until merge or close.
+Each process within it is an **invocation**, numbered from 1.
+
+**The commands.** Each placeholder is one argument, never shell text; a
+model or effort that's empty is left out. The worker runs in the checkout
+root with stdin `/dev/null`:
+
+```text
+claude --dangerously-skip-permissions --permission-prompts none --model <m> --effort <e>
+  -p --output-format stream-json --verbose --session-id <new UUID> -- <prompt>
+claude … same … --resume <saved UUID> -- <reply>
+
+codex --no-daemon exec --json --dangerously-bypass-approvals-and-sandbox
+  --dangerously-bypass-hook-trust -m <m> -c model_reasoning_effort=<e> -- <prompt>
+codex --no-daemon exec resume --json … same flags … -- <saved thread id> <reply>
+
+opencode run --format json --agent build --auto -m <provider/model> -- <prompt>
+opencode run --format json --agent build --auto -m <provider/model> --session <saved id> -- <reply>
+
+agy --dangerously-skip-permissions --model <m> --effort <e> --output-format stream-json -p <prompt>
+agy … same … --conversation <saved id> -p <reply>
+```
+
+OpenCode gets no effort, and agy drops `--effort` when the model id ends in
+one, as on tmux. An authorized Fable Claude worker also gets
+`--settings <grant>` (before `-p`); a resume needs a fresh grant. These
+commands are fixed: the `JARVIS_AGENT_*` lines don't apply to headless. A
+user who needs another executable or permission profile writes a host of
+their own. Only these four agents run headless; any other `worker:` is
+refused before anything starts. The prompt gets tmux's "Read this attached
+file first: <path>" line per `--attach`, and a closing line naming the
+worker's scratch folder and telling it to write its handoff and exit.
+
+**Replies resume the same conversation.** `jarvis send <run> "<text>"`
+waits for nothing: it starts the next invocation with the saved session
+id, the same model and effort, the same run and budget. It refuses, and
+starts nothing, when:
+
+- the CLI is still running (`busy`): nothing is queued and nothing is
+  typed. Send again once it exits;
+- no session id was seen, or the CLI reported two that disagree;
+- processes the last invocation started are still alive (stop them with
+  `jarvis leftovers` first);
+- the run is closed, merged, over budget, `paused` or `pause_failed`;
+- the band, a cap or the Fable gate refuses, as for a spawn.
+
+When resume isn't possible, start a fresh worker with `jarvis spawn
+<brief> --after <its latest handoff>`. It loses the conversation, not the
+work: the handoff carries that. If there is no handoff, write the
+findings into one first. A CLI that fails after it started is that
+invocation's failure; nothing is retried by itself.
+
+**Keys.** Only one `esc`, `escape` or `ctrl+c` works: it sends SIGINT to
+the running CLI, and succeeds only once that CLI and the processes it
+started have exited. Every other key is refused. There is no screen to
+answer prompts on, which is why the commands skip permission prompts.
+
+**read, list, close.** `jarvis read <run>` shows the tail of a rendered log
+(assistant text, `[tool]` lines, stderr, errors, and a line at each
+invocation's start and end with its exit code); the raw output is kept
+beside it under `handoffs/.jarvis/headless/<run>/`. `jarvis close` stops
+the run's verified processes (TERM, then KILL after `JARVIS_STOP_GRACE`
+when `JARVIS_REAP=1`) and keeps every log.
+
+**Events.** The supervisor writes `working` when the CLI starts, `stop`
+when a turn's result arrives (Claude `result`, Codex `turn.completed`, agy
+`result`; OpenCode has none, its `step_finish` isn't a turn end) and
+`ended` when the process exits, with no hooks needed. Jarvis's own event
+hook stays silent in a headless worker so nothing counts twice; the user's
+other hooks still run.
+
+**Limits.** None of this has run against a real CLI yet: the tests use
+fakes that follow each CLI's documented output. The flags come from Claude
+Code 2.1.311, codex-cli 0.157.1, OpenCode 1.18.31 and agy 1.5.18; a CLI
+that drops one fails that invocation visibly, and Jarvis never falls back
+to a paid launch. OpenCode's newer background-service mode isn't used.
+Workers skip permission prompts as on tmux: they run any command as you,
+unattended.
+
+**Jarvis on headless** runs outside any host terminal, so:
+
+- `jarvis start` writes `Jarvis session: external · <agent>/<model>` and
+  says that automatic wakes and clears are off. A worker can't claim it.
+- The watcher (`jarvis watch --start`) runs as a background job. It can't
+  type into Jarvis's session, so it keeps its alerts. `jarvis status` shows
+  them with a token; after acting on them, `jarvis watch --ack <token>`
+  clears exactly that batch (a batch that grew since is kept). `jarvis watch
+  --stop` stops that background watcher.
+- No idle `/clear`: start a fresh session yourself when the context is long.
+
 ## Adding a host
 
 A host is seven shell functions, `<name>_self`, `_spawn`, `_run`, `_list`,
@@ -206,6 +314,13 @@ tmux list-windows -F '#{window_index} #{window_name} #{pane_id} #{@jarvis}'   # 
 tmux select-window -t <pane id>                                              # show one worker
 ```
 
+headless (each prints one JSON line; it only reads):
+
+```bash
+python3 -I handoffs/bin/jarvis-headless.py list --root .                   # open runs and background jobs
+python3 -I handoffs/bin/jarvis-headless.py describe --root . --run <hl-…>  # phase, PIDs, session, resume, last result
+```
+
 ## Starting Jarvis (the user does this, or the setup skill prints it)
 
 On Superset:
@@ -234,6 +349,13 @@ ultron agent spawn --role jarvis --agent claude --model claude-opus-5-5 --effort
 
 A chat Jarvis needs `bypassPermissions`: nobody can answer a permission
 prompt in chat mode.
+
+On headless, from a plain terminal in the repo root, or in an ADE told the
+same words:
+
+```bash
+claude --model claude-opus-5-5 --effort high 'You are Jarvis. Use the jarvis:run skill: read handoffs/JARVIS.md and handoffs/OPEN.md, run handoffs/bin/jarvis start, then tell me what is open.'
+```
 
 On any host, Jarvis then runs `handoffs/bin/jarvis watch --start` once.
 
@@ -269,8 +391,10 @@ copies `run/SKILL.md` and `references/` to `handoffs/skills/jarvis-run/`.
 empty, `--force` included.
 
 **Starting it.** From the repo root, in the terminal Jarvis is to run in (a
-tmux pane, or a plain Superset terminal; no Superset agent config is
-needed):
+tmux pane, a plain Superset terminal, or on headless any plain terminal; no
+Superset agent config is needed). On headless, an ADE already running that
+agent can instead be told to follow `handoffs/JARVIS.md` and the
+`jarvis:run` skill; it then has no lead hooks:
 
 ```bash
 handoffs/bin/jarvis lead            # --print shows the launch instead, and starts nothing

@@ -41,6 +41,9 @@ done
 ln -s "$BASH" "$sys/bash"
 nojq="$tmp/sys-nojq"; cp -R "$sys" "$nojq"
 p=$(command -v jq) && ln -s "$p" "$sys/jq"
+# the same tools less python3 or perl: the headless host can't run on either
+nopy="$tmp/sys-nopy"; cp -R "$sys" "$nopy"; rm -f "$nopy/python3"
+noperl="$tmp/sys-noperl"; cp -R "$sys" "$noperl"; rm -f "$noperl/perl"
 
 # fakes <names…>: a folder of fake CLIs, printed. Each logs "<name> <args>" and answers
 # what install.sh and jarvis lead --print may ask; anything else just exits 0.
@@ -79,6 +82,12 @@ inst() {
   : > "$FAKE_LOG"
   OUT=$(cd "$R" && PATH="$f:$sys" "$BASH" "$INST" "$@" </dev/null 2>&1); RC=$?
 }
+# inst_on <system tools dir> <fakes dir> <args…>: inst with other system tools
+inst_on() {
+  local s=$1 f=$2; shift 2
+  : > "$FAKE_LOG"
+  OUT=$(cd "$R" && PATH="$f:$s" "$BASH" "$INST" "$@" </dev/null 2>&1); RC=$?
+}
 said() { printf '%s' "$OUT" | grep -qF -- "$1"; }
 conf() { grep -qx -- "$1" "$R/handoffs/jarvis.conf"; }   # a whole line of jarvis.conf
 # jarvis <args…>: the installed handoffs/bin/jarvis in $R, with its own home
@@ -91,10 +100,16 @@ no_paths() { ! grep -rlF -e "$tmp" -e "$root" "$R" --exclude-dir=.git --exclude-
 echo "refusals (nothing written)"
 F=$(fakes tmux); newrepo; before=$(snap); inst "$F" --yes
 [ $RC = 1 ] && said "no agent CLI on PATH" && said "claude" && said "opencode" && [ "$(snap)" = "$before" ]; check "no agent CLI: refused, says what to install" $?
-F=$(fakes claude codex); newrepo; before=$(snap); inst "$F" --yes
-[ $RC = 1 ] && said "no host" && said "tmux 3.0" && said "superset" && [ "$(snap)" = "$before" ]; check "no host: refused, says what to install" $?
-F=$(fakes claude tmux); newrepo; before=$(snap); FAKE_TMUX_V=2.9 inst "$F" --yes
-[ $RC = 1 ] && said "tmux 2.9 is too old" && [ "$(snap)" = "$before" ]; check "tmux older than 3.0 isn't a host" $?
+F=$(fakes claude codex); newrepo; before=$(snap); inst_on "$nojq" "$F" --yes
+[ $RC = 1 ] && said "no host" && said "install jq for the headless host" && said "tmux 3.0" && said "superset" && [ "$(snap)" = "$before" ]; check "no terminal host and no jq: refused, says what to install" $?
+inst_on "$nopy" "$F" --yes
+[ $RC = 1 ] && said "no host" && said "install python3 for the headless host" && [ "$(snap)" = "$before" ]; check "…no python3: the same, naming python3" $?
+F=$(fakes claude tmux); FAKE_TMUX_V=2.9 inst_on "$noperl" "$F" --yes
+[ $RC = 1 ] && said "tmux 2.9 is too old" && said "install perl for the headless host" && [ "$(snap)" = "$before" ]; check "tmux older than 3.0 and no perl: refused, naming both" $?
+F=$(fakes $ALL); inst_on "$nojq" "$F" --yes --host headless
+[ $RC = 1 ] && said "--host headless needs python3, perl, jq" && said "(missing: jq)" && [ "$(snap)" = "$before" ]; check "--host headless without jq: refused before writing, inside a terminal host too" $?
+inst_on "$nopy" "$F" --yes --host headless
+[ $RC = 1 ] && said "(missing: python3)" && [ "$(snap)" = "$before" ]; check "--host headless without python3: refused before writing" $?
 F=$(fakes $ALL); newrepo "handoffs/JARVIS.md=# old"; before=$(snap); inst "$F" --yes
 [ $RC = 1 ] && said "already set up; upgrade with install.sh --upgrade" && [ "$(snap)" = "$before" ]; check "handoffs/JARVIS.md exists: already set up" $?
 newrepo "handoffs/OPEN.md=# old"; before=$(snap); inst "$F" --yes
@@ -137,7 +152,7 @@ echo "defaults: every agent and host, stdin not a terminal, no --yes"
 F=$(fakes $ALL); newrepo 'package.json={"scripts":{"test":"vitest run","dev":"vite"}}' "package-lock.json={}"
 inst "$F"
 check "exit 0" $RC
-said "agents: claude codex agy opencode" && said "hosts:  superset ultron tmux"; check "prints the agents and hosts it found" $?
+said "agents: claude codex agy opencode" && said "hosts:  superset ultron tmux headless"; check "prints the agents and hosts it found" $?
 conf JARVIS_LEAD_AGENT=claude && grep -q '^JARVIS_LEAD_MODEL=claude-opus-5-5 ' "$R/handoffs/jarvis.conf" && conf JARVIS_HOST=superset; check "jarvis.conf: lead claude/claude-opus-5-5, host superset" $?
 said "claude-opus-5-5 (recommended)"; check "the model is shown as recommended" $?
 conf JARVIS_MAX_CLAUDE=3 && conf JARVIS_AMBER=50 && conf JARVIS_RED=75; check "jarvis.conf: the setup skill's defaults for the caps and bands" $?
@@ -147,7 +162,7 @@ grep -q '^# Working in repo [0-9]* as a worker' "$R/AGENTS.md" && grep -q '^# Ja
 grep -qF '`package-lock.json`' "$R/handoffs/JARVIS.md" && grep -qF '`package.json`' "$R/AGENTS.md"; check "the lockfile is Jarvis-only, package.json is a shared file" $?
 grep -q 'in a browser' "$R/handoffs/JARVIS.md"; check "a dev script means the user verifies in a browser" $?
 grep -q '^install.sh set this repo up for workers on claude, codex, agy, opencode\.' "$R/handoffs/JARVIS.md"; check "JARVIS.md names every detected agent as a worker" $?
-for f in jarvis jarvis-lock.pl jev.sh; do [ -x "$R/handoffs/bin/$f" ] || false; done; check "handoffs/bin/jarvis, jarvis-lock.pl and jev.sh are executable" $?
+for f in jarvis jarvis-lock.pl jarvis-headless.py jev.sh; do [ -x "$R/handoffs/bin/$f" ] || false; done; check "handoffs/bin/jarvis, jarvis-lock.pl, jarvis-headless.py and jev.sh are executable" $?
 (cd "$TPL/handoffs" && find . -type f ! -name .DS_Store) | while IFS= read -r f; do [ -f "$R/handoffs/$f" ] || exit 1; done; check "every template file under handoffs/ is there, lib/ and the .gitkeeps included" $?
 cmp -s "$TPL/handoffs/bin/lib/lead.sh" "$R/handoffs/bin/lib/lead.sh" && cmp -s "$TPL/handoffs/bin/jarvis" "$R/handoffs/bin/jarvis"; check "…copied unchanged" $?
 [ ! -e "$R/handoffs/skills" ]; check "a Claude lead gets no handoffs/skills/ copy" $?
@@ -167,6 +182,21 @@ echo "--yes takes the same defaults"
 newrepo; inst "$F" --yes
 [ $RC = 0 ] && conf JARVIS_LEAD_AGENT=claude && conf JARVIS_HOST=superset && grep -qF '`true`' "$R/CLAUDE.md" && said 'checks are `true`'; check "--yes: claude, superset; no test command, so checks true with a note" $?
 grep -q 'the checks only' "$R/handoffs/JARVIS.md"; check "an empty repo: verification by the checks only" $?
+
+echo "headless host"
+F=$(fakes claude codex); newrepo; inst "$F" --yes
+[ $RC = 0 ] && conf JARVIS_HOST=headless && said "hosts:  headless"; check "no terminal host: headless, when python3, perl and jq are there" $?
+[ -x "$R/handoffs/bin/jarvis-headless.py" ] && cmp -s "$TPL/handoffs/bin/jarvis-headless.py" "$R/handoffs/bin/jarvis-headless.py"; check "…jarvis-headless.py copied unchanged, executable" $?
+said "Any plain terminal or ADE" && said "jarvis watch --ack <token>" && said "you're Jarvis"; check "…next step: Claude Code anywhere; the alerts wait in jarvis status" $?
+only_listings && home_clean && no_paths; check "…no model called, home untouched, no local paths" $?
+F=$(fakes claude tmux); newrepo; FAKE_TMUX_V=2.9 inst "$F" --yes
+[ $RC = 0 ] && said "tmux 2.9 is too old" && conf JARVIS_HOST=headless; check "tmux older than 3.0: headless instead" $?
+F=$(fakes $ALL); newrepo; inst "$F" --yes --host headless
+[ $RC = 0 ] && conf JARVIS_HOST=headless && conf JARVIS_LEAD_AGENT=claude; check "--host headless wins inside a terminal host; claude stays the lead" $?
+F=$(fakes codex tmux); newrepo; inst "$F" --yes --host headless
+[ $RC = 0 ] && conf JARVIS_HOST=headless && said "in a plain terminal in this repo's root, run handoffs/bin/jarvis lead" \
+  && said "follow handoffs/JARVIS.md and the jarvis:run skill"; check "codex lead on headless: jarvis lead in a plain terminal, or an ADE" $?
+only_listings && home_clean && no_paths; check "…no model called, home untouched, no local paths" $?
 
 echo "codex lead (no claude)"
 F=$(fakes codex agy opencode ultron tmux); newrepo "go.mod=module x"
@@ -297,7 +327,7 @@ skill'"'"'s `references/hosts.md`, "Jarvis on agy".'
 # 11's lines, an older brief template, a lib file the plugin dropped, a host of its own
 oldrepo() {
   newrepo "Makefile=test:"; inst "$1" --yes --host tmux || return 1
-  rm -f "$R/handoffs/bin/lib/lead.sh" "$R/handoffs/bin/lib/models.sh" "$R/handoffs/bin/lead-opencode.mjs"
+  rm -f "$R/handoffs/bin/lib/lead.sh" "$R/handoffs/bin/lib/models.sh" "$R/handoffs/bin/lead-opencode.mjs" "$R/handoffs/bin/jarvis-headless.py"
   echo '# a module 1.0 had' > "$R/handoffs/bin/lib/retired.sh"
   printf '#!/usr/bin/env bash\necho jarvis 1.0\n' > "$R/handoffs/bin/jarvis"
   mkdir -p "$R/handoffs/bin/hosts" && echo '# my host' > "$R/handoffs/bin/hosts/mine.sh"
@@ -338,6 +368,8 @@ inst "$F" --upgrade --lead agy
 diff -r "$TPL/handoffs/bin/lib" "$R/handoffs/bin/lib" >/dev/null; check "handoffs/bin/lib/ replaced whole (lead.sh, models.sh back; the retired module gone)" $?
 cmp -s "$TPL/handoffs/bin/jarvis" "$R/handoffs/bin/jarvis" && [ -x "$R/handoffs/bin/jarvis" ] && cmp -s "$TPL/handoffs/bin/lead-opencode.mjs" "$R/handoffs/bin/lead-opencode.mjs" \
   && [ -x "$R/handoffs/bin/jarvis-lock.pl" ] && [ -x "$R/handoffs/bin/jev.sh" ]; check "bin/jarvis and lead-opencode.mjs copied, modes kept" $?
+cmp -s "$TPL/handoffs/bin/jarvis-headless.py" "$R/handoffs/bin/jarvis-headless.py" && [ -x "$R/handoffs/bin/jarvis-headless.py" ] \
+  && said 'handoffs/bin/jarvis-headless.py — created'; check "jarvis-headless.py added, executable; the host stays tmux" $?
 [ "$(cat "$R/handoffs/bin/hosts/mine.sh")" = '# my host' ]; check "handoffs/bin/hosts/ left alone" $?
 conf JARVIS_MAX_CLAUDE=5 && conf JARVIS_MAX_OPUS=1 && conf JARVIS_AMBER=40 && conf JARVIS_RED=70 && conf JARVIS_IDLE_MIN=30 && conf JARVIS_HOST=tmux \
   && conf 'JARVIS_LOCK_e2e="host 2"   # our own suite' && conf '# JARVIS_PENDING_SEC=180       # a spawn holds its slot this long'; check "jarvis.conf: every value of its own kept, as it was" $?
@@ -381,6 +413,10 @@ commit "codex"; echo '# stale' > "$R/handoffs/skills/jarvis-run/references/gone.
 inst "$F" --upgrade; [ $RC = 0 ] && [ ! -e "$R/handoffs/skills/jarvis-run/references/gone.md" ] && said 'gone.md — deleted'; check "a later upgrade keeps the skill copy matching the plugin" $?
 commit "x"; inst "$F" --upgrade --lead opencode --lead-model opencode/big-pickle
 [ $RC = 0 ] && conf JARVIS_LEAD_AGENT=opencode && grep -q '^JARVIS_LEAD_MODEL=opencode/big-pickle ' "$R/handoffs/jarvis.conf"; check "--lead opencode --lead-model provider/model" $?
+
+newrepo "Makefile=test:"; inst "$F" --yes --host headless; chmod -x "$R/handoffs/bin/jarvis-headless.py"; commit "headless, mode lost"
+inst "$F" --upgrade
+[ $RC = 0 ] && conf JARVIS_HOST=headless && [ -x "$R/handoffs/bin/jarvis-headless.py" ] && said 'handoffs/bin/jarvis-headless.py — modified'; check "a headless repo: the host kept, jarvis-headless.py made executable again" $?
 
 oldrepo "$F"; rm "$R/handoffs/bin/jev.sh"; commit "no Jev"; inst "$F" --upgrade
 [ $RC = 0 ] && [ ! -e "$R/handoffs/bin/jev.sh" ] && said "jev.sh isn't there"; check "a repo set up without Jev doesn't get jev.sh" $?
