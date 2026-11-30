@@ -297,6 +297,7 @@ EOF
     done
   fi
   run_set "$run" state "$2" ended "$(now)" reason "$3" outcome "$out"
+  rm -f "$STATE/screen-$run"   # the watcher's frozen-screen record; the run is over
   echo "$out"
   [ $ok = 1 ]
 }

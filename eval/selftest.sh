@@ -322,6 +322,39 @@ EOT
     b4t=$(sed -n 's/.*terminal: //p' handoffs/briefs/b4.md)
     [ -n "$b4t" ] && ! grep -q "$b4t's screen" "$FAKE_LOG"; check "…but not for one that already handed off" $?
 
+    # a done handoff whose ## Checks run is still a placeholder waits for the rewrite
+    hseen() { grep -q "$1" handoffs/.jarvis/watch.seen; }
+    hwake() { : > "$FAKE_LOG"; FAKE_SCREEN="$2" $J watch --once >/dev/null; grep -q "send .*$1" "$FAKE_LOG"; }
+    printf '# p\nstatus: done\n## Checks run\n- selftest: RESULTS PENDING\n## Files\n- x\n' > handoffs/hpend.md
+    ! hwake hpend.md p1 && ! hseen hpend.md; check "watch: a done handoff with RESULTS PENDING checks neither wakes nor is marked seen" $?
+    printf '# p\nstatus: done\n## Checks run\nselftest: 300 passed, 0 failed\n## Files\n- x\n' > handoffs/hpend.md
+    hwake hpend.md p2; check "…and wakes once it is rewritten with real results" $?
+    printf '# p\nstatus: done\n## Checks run\n/bin/bash selftest: FULL_BREW2\n' > handoffs/hpend2.md
+    ! hwake hpend2.md p3; check "…FULL_BREW2 waits too" $?
+    printf '# p\nstatus: done\n## Checks run\n\n   \n## Files\n- x\n' > handoffs/hpend3.md
+    ! hwake hpend3.md p4; check "…an empty ## Checks run waits too" $?
+    printf '# p\nstatus: done\n## Checks run\n- TBD\n## Files\n- x\n' > handoffs/hpend4.md
+    ! hwake hpend4.md p5; check "…a lone - TBD line waits too" $?
+    printf '# p\nstatus: blocked\n## Checks run\nRESULTS PENDING\n## Files\n- x\n' > handoffs/hpend5.md
+    hwake hpend5.md p6; check "…but a blocked handoff with placeholder checks wakes at once" $?
+    printf '# p\nstatus: done\n## Checks run\nnone\n## Files\n- x\n' > handoffs/hpend6.md
+    hwake hpend6.md p7; check "…and a done handoff with checks 'none' wakes at once" $?
+    printf '# p\nstatus: done\n## Files\n- x\n' > handoffs/hpend7.md
+    hwake hpend7.md p8; check "…and a done handoff with no ## Checks run wakes at once" $?
+    # the frozen-screen path doesn't count a placeholder handoff as the worker's handoff
+    printf '# p\nstatus: done\nbrief: handoffs/briefs/b4.md\n## Checks run\nRESULTS PENDING\n' > "$tmp/h4p"
+    mv handoffs/h4.md "$tmp/h4.keep"; cp "$tmp/h4p" handoffs/h4.md
+    FAKE_SCREEN="frozen pend" $J watch --once >/dev/null; : > "$FAKE_LOG"; FAKE_SCREEN="frozen pend" $J watch --once >/dev/null
+    grep -q "send .*$(printf '%s' "$b4t" | cut -c1-8)'s screen hasn't changed" "$FAKE_LOG"; check "…and a frozen worker whose only handoff has placeholder checks still raises a stall" $?
+    mv "$tmp/h4.keep" handoffs/h4.md
+    rm -f handoffs/hpend*.md
+
+    # screen-<id> records of workers no longer running are pruned each tick
+    act=$(awk '/^## /{on = ($0 ~ /^## Running workers/); next} on && /^- /' handoffs/OPEN.md | sed -n 's/.*term \([^ ]*\).*/\1/p' | head -n 1)
+    touch handoffs/.jarvis/screen-term-gone; [ -n "$act" ] && touch "handoffs/.jarvis/screen-$act"
+    FAKE_SCREEN="prune" $J watch --once >/dev/null
+    [ -n "$act" ] && [ ! -e handoffs/.jarvis/screen-term-gone ] && [ -f "handoffs/.jarvis/screen-$act" ]; check "watch prunes an orphaned screen-<id> and keeps a running worker's" $?
+
     # Fast paths use a separate throwaway checkout and the fake host above. No
     # real terminal is read or sent anything; each case has one synthetic run.
     (
@@ -1400,8 +1433,9 @@ EOF
     r6b=$(tid r6); hof r6; out=$($J merge handoffs/hr6.md --no-push)
     [ "$r6a" != "$r6b" ] && printf '%s' "$out" | grep -q "closed $r6a" && printf '%s' "$out" | grep -q "closed $r6b"; check "…and merge closes both runs" $?
 
-    nb r7; $J spawn handoffs/briefs/r7.md --force >/dev/null 2>&1; r7=$(tid r7)
+    nb r7; $J spawn handoffs/briefs/r7.md --force >/dev/null 2>&1; r7=$(tid r7); touch "handoffs/.jarvis/screen-$r7"
     $J close "$r7" | grep -q "closed $r7 · dropped it" && grep -qx 'state: closed' "$runs/$r7" && ! grep -q 'r7\.md' handoffs/OPEN.md; check "jarvis close closes the run and marks it closed" $?
+    [ ! -e "handoffs/.jarvis/screen-$r7" ]; check "…and removes its screen-<id> record" $?
     $J close term-zz >/dev/null && grep -q 'terminal term-zz$' "$FAKE_LOG" && grep -qx 'state: closed' "$runs/term-zz"; check "…a terminal with no record too" $?
     $J close jarvis-t >/dev/null 2>&1; [ $? = 1 ]; check "…but never Jarvis's own" $?
     kill "$pn" "$pw" "$p5" 2>/dev/null

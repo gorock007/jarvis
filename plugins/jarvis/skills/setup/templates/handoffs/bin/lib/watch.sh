@@ -369,6 +369,8 @@ handoff_since() { # $1 = brief, $2 = epoch: a handoff for the brief in handoffs/
       "$ROOT/${1#./}"|"$ROOT/${1#./}"[!A-Za-z0-9_.-]*|"$ROOTP/${1#./}"|"$ROOTP/${1#./}"[!A-Za-z0-9_.-]*) ;;
       *) b=${b#"${b%%[!/]*}"}; case "$b" in "${1#./}"|"${1#./}"[!A-Za-z0-9_.-]*) ;; *) continue ;; esac ;;
     esac
+    # one still waiting on its checks isn't the handoff yet (see handoff_checks_pending)
+    case "$(field status "$ho")" in done|"done "*) handoff_checks_pending "$ho" && continue ;; esac
     [ "$(mtime "$ho")" -ge "$2" ] && return 0
   done
   return 1
@@ -397,21 +399,41 @@ watch_stall() { # $1 run, $2 event | screen, $3 dedup key, $4 the event's text
   watch_log source "stall:$2"
 }
 
+# A done handoff whose ## Checks run still holds a placeholder (RESULTS PENDING, a lone
+# TBD, an empty body) is a worker that wrote it before its checks finished: the wake
+# waits for the rewrite. No ## Checks run heading at all is not pending.
+handoff_checks_pending() { # $1 = handoff
+  awk '
+    /^## / { if (on) exit; if ($0 ~ /^## Checks run[[:space:]]*$/) { on = 1; found = 1 }; next }
+    on {
+      l = tolower($0)
+      if (l ~ /results pending|full_brew2|check_pending|checks pending/) p = 1
+      t = l; sub(/^[[:space:]]*([-*+][[:space:]]*)?/, "", t); sub(/[[:space:]]*$/, "", t)
+      if (t ~ /^(pending|tbd|todo|running\.\.\.|in progress(\.\.\.)?)$/) p = 1
+      if (t != "") body = 1
+    }
+    END { exit !(found && (p || !body)) }' "$1" 2>/dev/null
+}
+
 watch_tick() {
   local seen="$STATE/watch.seen" events="" kinds="" ho key id tail_ idle term line brief sum scr stale b opened new t
-  local ev et ek eturn en pe src
+  local ev et ek eturn en pe src f active=" "
   touch "$seen"
   for ho in "$H"/*.md; do
     [ -f "$ho" ] || continue
     case "$(basename "$ho")" in OPEN.md|OPEN.*.md|OPEN-*.md|TEMPLATE.md|JARVIS.md|LESSONS.md|NOTES.md) continue ;; esac
     key="$ho $(mtime "$ho") $(field status "$ho")"
     grep -qxF "$key" "$seen" && continue
+    # not seen, so the rewrite with real results (a new mtime) wakes Jarvis; a worker that
+    # never rewrites it is caught by the ended and stall paths
+    case "$(field status "$ho")" in done|"done "*) handoff_checks_pending "$ho" && continue ;; esac
     echo "$key" >> "$seen"
     events="$events handoff $ho ($(field status "$ho"));"; kinds="$kinds handoff"
   done
   while IFS= read -r line; do
     id=$(printf '%s' "$line" | sed -n 's/.*term \([^ ]*\).*/\1/p')
     [ -n "$id" ] || continue
+    active="$active$id "
     tail_=$(host read "$id" "$WATCH_READ_LINES" 2>/dev/null | sed -e 's/[[:space:]]*$//')
     b=$(budget_tick "$id" "$tail_" </dev/null)
     [ -n "$b" ] && { events="$events$b"; kinds="$kinds budget"; }
@@ -491,6 +513,12 @@ EOF
   done <<EOF
 $(running_lines)
 EOF
+  # a frozen-screen record whose worker is no longer running is stale (stop_run removes
+  # its own; this catches the rest)
+  for f in "$STATE"/screen-*; do
+    [ -f "$f" ] || continue
+    case "$active" in *" ${f##*/screen-} "*) ;; *) rm -f "$f" ;; esac
+  done
   lead_is_claude || { term=$(jarvis_terminal); [ -z "$term" ] || watch_lead "$term"; }
   # this tick's events join the pending batch; the batch goes out as one message on the
   # first tick JARVIS_BATCH_SEC after it opened, so a burst costs Jarvis one turn
