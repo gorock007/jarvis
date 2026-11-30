@@ -28,10 +28,11 @@ jobs:
           shellcheck -S warning -e SC2034 \
             plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis \
             plugins/jarvis/skills/setup/templates/handoffs/bin/lib/*.sh \
-            plugins/jarvis/skills/setup/templates/handoffs/bin/jev.sh
+            plugins/jarvis/skills/setup/templates/handoffs/bin/jev.sh \
+            plugins/jarvis/install.sh
       - name: shellcheck (errors only)
         if: ${{ !cancelled() }}
-        run: shellcheck -S error eval/verifytest.sh
+        run: shellcheck -S error eval/verifytest.sh eval/installtest.sh
       - name: python helpers compile
         if: ${{ !cancelled() }}
         # -I ignores PYTHONPYCACHEPREFIX; -X pycache_prefix keeps __pycache__ out of the tree
@@ -42,6 +43,9 @@ jobs:
       - name: selftest
         if: ${{ !cancelled() }}
         run: eval/selftest.sh
+      - name: installtest
+        if: ${{ !cancelled() }}
+        run: eval/installtest.sh
       - name: verifytest on stock bash 3.2 (macOS)
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: /bin/bash eval/verifytest.sh

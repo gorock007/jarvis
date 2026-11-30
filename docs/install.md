@@ -69,8 +69,40 @@ uses, copies the run skill a Codex or OpenCode Jarvis reads to
 | `--yes` | Take the defaults without asking. |
 
 It refuses any Fable model, and a repo that already has `handoffs/JARVIS.md`
-(upgrade that one with `jarvis:setup`). For an agy lead it prints the
-`agy plugin install …` line for you to run; it doesn't run it.
+(upgrade that one with `install.sh --upgrade` or `jarvis:setup`). For an agy
+lead it prints the `agy plugin install …` line for you to run; it doesn't run it.
+
+### Upgrade an existing install
+
+From the root of a repo set up with Jarvis 0.3 or later, run:
+
+```bash
+~/src/jarvis/plugins/jarvis/install.sh --upgrade [--lead claude|agy|codex|opencode] [--lead-model <id>] [--yes]
+```
+
+`--workers`, `--host`, and `--checks` are refused with `--upgrade` (exit 2):
+the existing values stay in place. On a terminal it shows the proposed changes
+and asks before writing; `--yes` skips that question. It commits nothing.
+
+An upgrade requires `handoffs/JARVIS.md`; a 0.2 layout must still go through
+`jarvis:setup`. It writes nothing if a file it would change has uncommitted
+changes (and names it), `OPEN.md` lists running workers,
+`JARVIS_PLUGIN_VERSION` is newer than this clone, or a lead option is invalid:
+Fable models, an OpenCode lead without `provider/model`, and a lead CLI absent
+from `PATH` are all refused.
+
+It replaces `handoffs/bin/lib/` as a whole, the other bin helpers, an existing
+run-skill copy, the Jarvis role paragraph in `AGENTS.md`, and the older agy
+paragraph in `handoffs/JARVIS.md`. It adds missing `jarvis.conf` blocks and
+keys (including `JARVIS_PLUGIN_VERSION`), the applicable `CLAUDE.md` and
+`JARVIS.md` paragraphs, missing template files, `.gitignore` lines, and
+`.claude/` when `claude` is installed. It keeps every existing `jarvis.conf`
+value, project rules, existing `TEMPLATE.md` files, `handoffs/bin/hosts/`, and
+your agents; it does not add `jev.sh` when it is absent.
+
+At the end it prints the changed-file list, any "do by hand" items, and the
+`jarvis:` line from `jarvis status`. For an agy lead, it also prints (but does
+not run) `agy plugin install <plugin>`.
 
 Recommended leads: Claude Opus 5.5, or Gemini Neon on agy. Neon as Jarvis
 is experimental until a live trial passes. How each lead starts, and what
