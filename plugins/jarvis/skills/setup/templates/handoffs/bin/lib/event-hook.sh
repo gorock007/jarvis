@@ -20,7 +20,10 @@
 #   ended         the session ended (detail: its reason); clear and resume aren't an end:
 #                 the terminal goes on in a new session, so they write nothing
 #   permission, waiting   as written
+# A headless worker (JARVIS_HEADLESS_EVENTS=1) writes none: its supervisor writes its
+# working, stop and ended from the CLI's own output; other hooks still run.
 if [ "${1:-} ${2:-}" = "hook event" ]; then
+  [ "${JARVIS_HEADLESS_EVENTS:-}" = 1 ] && exit 0
   (
     # stdin closed: a pipe would take fd 0, and cat would wait on its own output
     true 3<&0 || exec </dev/null

@@ -5,12 +5,19 @@
 # UserPromptSubmit, Jarvis's terminal only: after a long idle the prompt cache has
 # expired, and the next turn would write the whole context again. Stop the prompt
 # once and suggest /clear; sending it again goes through.
+# A headless worker is its run (JARVIS_RUN, hl-…, with its invocation's variables), on
+# whatever host this runs: its sessions are recorded as a terminal's are, and it is never
+# the lead. An external lead (Jarvis session: external) has no terminal: its Claude
+# session is the one bound in lead.external.json (jarvis start binds the session it runs
+# in), and only that one's prompts count as Jarvis's.
 hook_prompt() {
   local in sid tp prompt me last gap ctx model price usd marker
   have jq || exit 0
   in=$(cat)
   me=""
-  [ -n "$HOST" ] && type "${HOST}_self" >/dev/null 2>&1 && me=$("${HOST}_self")
+  if [ "${JARVIS_ROLE:-}" = worker ] && hl_id "${JARVIS_RUN:-}" && [ -n "${JARVIS_HEADLESS_INVOCATION:-}" ]; then me=$JARVIS_RUN
+  elif [ -n "$HOST" ] && type "${HOST}_self" >/dev/null 2>&1; then me=$("${HOST}_self")
+  fi
   sid=$(printf '%s' "$in" | jq -r '.session_id // empty')
   # every terminal: which Claude sessions ran in it, so `jarvis leftovers` can
   # tell what a worker started even after it ran /clear (tmux pane ids are %N)
@@ -20,7 +27,12 @@ hook_prompt() {
          mkdir -p "$STATE/sessions" && echo "$sid" >> "$STATE/sessions/$me"
        fi ;;
   esac
-  [ -n "$me" ] && [ "$me" = "$(jarvis_terminal)" ] || exit 0
+  if [ "${JARVIS_ROLE:-}" != worker ] && [ -z "$me" ] && jarvis_external && [ -n "$sid" ] \
+     && [ "$(jq -r '.session_id // empty' "$STATE/lead.external.json" 2>/dev/null)" = "$sid" ]; then
+    me=external
+  else
+    [ -n "$me" ] && [ "$me" = "$(jarvis_terminal)" ] || exit 0
+  fi
   tp=$(printf '%s' "$in" | jq -r '.transcript_path // empty')
   prompt=$(printf '%s' "$in" | jq -r '.prompt // empty')
   [ -n "$sid" ] && [ -f "$tp" ] || exit 0

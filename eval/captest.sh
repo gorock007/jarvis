@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Offline test of the machine-wide Claude caps and the usage band in bin/jarvis: every
 # active Claude session on the machine counts (busy or recently updated; idle, dead,
-# reused-PID and sdk-* ones don't), per checkout and Opus caps, the spawn lease (two
+# reused-PID and sdk-* ones don't, unless the headless host registered one in its cap
+# index), per checkout and Opus caps, the spawn lease (two
 # repos racing for the last slot), pending spawns, the band failing closed (no reading,
 # stale), the burn rate, band-lowered caps and --force. Two throwaway repos with the
 # template's handoffs/, a fake superset, fake session records for `sleep` processes this
@@ -80,7 +81,7 @@ sess() {
   echo "$p"
 }
 reset() { # no session records, no pending spawns, no running workers in either repo
-  rm -f "$CLAUDE_CONFIG_DIR"/sessions/*.json; rm -rf "$JARVIS_HOME/spawning"
+  rm -f "$CLAUDE_CONFIG_DIR"/sessions/*.json; rm -rf "$JARVIS_HOME/spawning" "$JARVIS_HOME/headless-active"
   for r in A B; do sed -i.bak '/ · term /d' "$tmp/$r/handoffs/OPEN.md" && rm -f "$tmp/$r/handoffs/OPEN.md.bak"; done
 }
 reading() { # $1 5h %, $2 resets in (s), $3 age (s): the machine-wide reading
@@ -131,7 +132,7 @@ spawn A son >/dev/null 2>&1; check "…and don't count (3 real → spawned)" $?
 reset
 for i in 1 2 3 4; do sess "$tmp/o$i" busy 5 claude-sonnet-5-5 sdk-py >/dev/null; done
 sess "$tmp/o5" busy 5 claude-sonnet-5-5 sdk-ts >/dev/null
-spawn A son >/dev/null 2>&1; check "sdk-* sessions (hooks, headless) are ignored" $?
+spawn A son >/dev/null 2>&1; check "sdk-* sessions (hooks, print runs) are ignored" $?
 
 echo "per checkout and Opus"
 reset
@@ -292,6 +293,60 @@ sess "$tmp/o2" idle 3600 claude-sonnet-5-5 cli "" 7200 >/dev/null
 out=$(J A sessions)
 printf '%s' "$out" | grep -q "^  pid $old · $tmp/o1 · open 10h00m · last active 9h00m ago" \
   && [ "$(printf '%s\n' "$out" | grep -c '^  pid ')" = 1 ] && printf '%s' "$out" | grep -q 'close the ones you.re done with yourself'; check "jarvis sessions: idle sessions open more than 8 h, as a hint to close them" $?
+
+echo "headless Claude workers (the cap index)"
+# a headless worker's claude: the real jarvis-headless.py supervises it; it runs FAKE_CLAUDE_SEC seconds
+printf '#!/bin/bash\nsleep "${FAKE_CLAUDE_SEC:-0}"\n' > "$tmp/fake/claude"; chmod +x "$tmp/fake/claude"
+hlon() { echo 'JARVIS_HOST=headless' >> "$tmp/$1/handoffs/jarvis.conf"; }
+hloff() { sed -i.bak '/^JARVIS_HOST=headless$/d' "$tmp/$1/handoffs/jarvis.conf" && rm -f "$tmp/$1/handoffs/jarvis.conf.bak"; }
+hlid() { sed -n 's/^headless run \(hl-[0-9a-f]\{16\}\):.*/\1/p'; }
+phase() { python3 -I "$tmp/$1/handoffs/bin/jarvis-headless.py" describe --root "$tmp/$1" --run "$2" 2>/dev/null | jq -r .phase; }
+exited() { local i=0; while [ $i -lt 100 ] && [ "$(phase "$1" "$2")" != exited ]; do sleep 0.1; i=$((i + 1)); done; [ "$(phase "$1" "$2")" = exited ]; }
+green; reset; hlon B
+live=$(FAKE_CLAUDE_SEC=120 spawn B son 2>&1 | hlid)
+idx=$(ls "$JARVIS_HOME"/headless-active/*".$live.1" 2>/dev/null)
+[ -n "$live" ] && [ -f "$idx" ] && [ -z "$(ls "$JARVIS_HOME/spawning" 2>/dev/null)" ]; check "a headless Claude spawn publishes its cap index entry and gives its pending slot back" $?
+clipid=$(sed -n 's/^cli_pid: //p' "$idx")
+# its CLI's own session record, as claude -p writes it (sdk-cli): left out; the index, 1000 s old (past the pending TTL), counts it
+printf '{"pid":%s,"sessionId":"%s","cwd":"%s","procStart":"%s","status":"busy","updatedAt":%s000,"startedAt":%s000,"entrypoint":"sdk-cli"}\n' \
+  "$clipid" "$(sed -n 's/^session: //p' "$idx")" "$tmp/B" "$(TZ=UTC LC_ALL=C ps -o lstart= -p "$clipid" | tr -s ' ' | sed 's/ $//')" \
+  "$(date +%s)" "$(date +%s)" > "$CLAUDE_CONFIG_DIR/sessions/$clipid.json"
+sed -i.bak "s/^epoch: .*/epoch: $(( $(date +%s) - 1000 ))/" "$idx" && rm -f "$idx.bak"
+out=$(J A sessions)
+[ "$(printf '%s\n' "$out" | grep -c "^  $clipid ")" = 1 ] && printf '%s\n' "$out" | grep -Eq "^  $clipid +busy +sonnet +$tmp/B "; check "…counted machine-wide from the other repo, past the pending TTL, its sdk-cli record left out" $?
+for i in 1 2 3; do sess "$tmp/o$i" busy 5 claude-sonnet-5-5 >/dev/null; done
+out=$(spawn A son 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'machine-wide, 4 of 4'; check "…and it fills the machine-wide cap (3 + the headless one)" $?
+sed -i.bak 's/"entrypoint":"sdk-cli"/"entrypoint":"cli"/' "$CLAUDE_CONFIG_DIR/sessions/$clipid.json" && rm -f "$CLAUDE_CONFIG_DIR/sessions/$clipid.json.bak"
+[ "$(J A sessions | grep -c "^  $clipid ")" = 1 ]; check "a session record and the index naming one process count it once" $?
+printf 'epoch: %s\nproject: %s\nmodel: sonnet\nbrief: handoffs/briefs/son.md\nrun: %s\ninvocation: 1\n' "$(date +%s)" "$tmp/B" "$live" > "$JARVIS_HOME/spawning/son.x"
+! J A sessions | grep -q pending; check "a pending slot whose invocation is in the index isn't counted again" $?
+rm -f "$JARVIS_HOME/spawning/son.x"
+sdk=$(sess "$tmp/o9" busy 5 claude-sonnet-5-5 sdk-cli)
+! J A sessions | grep -q "^  $sdk "; check "an unregistered sdk-cli process stays out" $?
+sh -c 'exit 0' & dead=$!; wait "$dead"
+other=$(sess "$tmp/o8" idle 99999 -)
+for e in "dead:$dead:Thu_Jan__1_00:00:00_2026" "reused:$other:Thu_Jan__1_00:00:00_2026"; do
+  printf 'root: %s\nrun: hl-%s\ninvocation: 1\ngeneration: 0\nmodel: opus\nuid: %s\ncli_pid: %s\ncli_start: %s\nsession: \nepoch: 1\n' \
+    "$tmp/A" "$(printf '%s' "${e%%:*}" | cksum | cut -c1-8)00000000" "$(id -u)" "$(echo "$e" | cut -d: -f2)" "$(echo "$e" | cut -d: -f3-)" \
+    > "$JARVIS_HOME/headless-active/x.${e%%:*}.1"
+done
+out=$(J A sessions)
+! printf '%s' "$out" | grep -Eq "^  ($dead|$other) " && [ ! -f "$JARVIS_HOME/headless-active/x.dead.1" ] && [ ! -f "$JARVIS_HOME/headless-active/x.reused.1" ]
+check "an index entry whose CLI is gone, or whose PID was reused, isn't counted and is dropped" $?
+J B close "$live" >/dev/null 2>&1 && ! kill -0 "$clipid" 2>/dev/null && [ -z "$(ls "$JARVIS_HOME/headless-active" 2>/dev/null)" ]
+check "closing the run stops its CLI and drops its entry" $?
+reset; hloff B; hlon A
+r1=$(spawn A son 2>&1 | hlid); r2=$(spawn A son 2>&1 | hlid)
+[ -n "$r1" ] && [ -n "$r2" ] && exited A "$r1" && exited A "$r2"; check "two headless Claude workers, their turns over" $?
+out=$(spawn A son 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'this checkout, 3 of 3'; check "…still hold their OPEN.md slots (Jarvis + 2 = 3 of 3)" $?
+out=$(J A send "$r1" "go on" 2>&1) && printf '%s' "$out" | grep -q "^resumed $r1: invocation 2"; check "a resume replaces its own slot: allowed at 3 of 3" $?
+exited A "$r1"
+for i in 1 2 3 4; do sess "$tmp/o$i" busy 5 claude-sonnet-5-5 >/dev/null; done
+out=$(J A send "$r2" "go on" 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'machine-wide, 5 of 4'; check "…but is no exemption: the machine-wide cap still refuses it" $?
+[ "$(phase A "$r2")" = exited ] && [ -z "$(ls "$JARVIS_HOME/spawning" 2>/dev/null)" ]; check "…and the refused one started nothing and left no slot" $?
+out=$(J A _claim sonnet 0 handoffs/briefs/son.md "$tmp/x.pend" hl-0123456789abcdef 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q "can't take its own slot" && [ ! -f "$tmp/x.pend" ]
+check "a continuation that isn't a dead headless Claude run of this checkout is refused" $?
+J A close "$r1" >/dev/null 2>&1; J A close "$r2" >/dev/null 2>&1; hloff A
 
 echo "nothing signalled"
 alive=0; total=0

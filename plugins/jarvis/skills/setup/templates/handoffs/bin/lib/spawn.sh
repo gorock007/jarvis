@@ -175,34 +175,82 @@ spawn_go() { # $1 brief, $2 worker, $3 model, $4 effort, $5 canon, $6 force, $7 
     spawn_claim "$canon" "$force" "$brief" "$SPAWN_PENDING" || exit $?
     trap 'rm -f "$SPAWN_PENDING"' EXIT
   fi
-  [ "$worker" = codex ] && codex_trust
+  # a headless codex exec reads no trust prompt: nothing is written to the user's config for it
+  [ "$worker" = codex ] && [ "$HOST" != headless ] && codex_trust
   # used up here, last thing before the launch: a failed launch needs a new `fable allow`
   [ "$canon" = fable ] && fable_consume "$brief" "$name"
   # taken before the host starts the agent, so the agent's own start time is never earlier
   spawned=$(now)
   # shellcheck disable=SC2034 # read by lib/host-tmux.sh
   SPAWN_BRIEF=$brief   # for a host that writes the launch line (tmux): not exported
-  id=$(host spawn "$worker" "$model" "$effort" "$prompt" "$name" "$@") \
-    || die "spawn failed on $HOST (a failed Claude spawn can mean the red band)"
-  [ -n "$id" ] || die "spawn on $HOST returned no terminal id"
-  if [ -n "${SPAWN_PENDING:-}" ]; then # launched: the entry stays until its session shows up, or the run ends
-    trap - EXIT
-    run_ok "$id" && printf 'run: %s\n' "$id" >> "$SPAWN_PENDING"
-  fi
-
-  brief_set_started "$brief" "started: $(date '+%Y-%m-%d %H:%M') · terminal: $id"
-  if run_ok "$id"; then
-    rm -f "$RUNS/$id"
-    run_set "$id" run "$id" brief "$brief" agent "$worker" model "${model:-default}" effort "${effort:--}" \
-      host "$HOST" spawned "$spawned" state running
+  if [ "$HOST" = headless ]; then
+    spawn_go_headless "$brief" "$worker" "$model" "$effort" "$canon" "$name" "$prompt" "$spawned" "$@"
+    id=$HL_SPAWNED
   else
-    echo "warning: terminal id '$id' has characters the run registry doesn't take: not recorded in $RUNS, so merge closes it only through the brief's started: line"
+    id=$(host spawn "$worker" "$model" "$effort" "$prompt" "$name" "$@") \
+      || die "spawn failed on $HOST (a failed Claude spawn can mean the red band)"
+    [ -n "$id" ] || die "spawn on $HOST returned no terminal id"
+    if [ -n "${SPAWN_PENDING:-}" ]; then # launched: the entry stays until its session shows up, or the run ends
+      trap - EXIT
+      run_ok "$id" && printf 'run: %s\n' "$id" >> "$SPAWN_PENDING"
+    fi
+
+    brief_set_started "$brief" "started: $(date '+%Y-%m-%d %H:%M') · terminal: $id"
+    if run_ok "$id"; then
+      rm -f "$RUNS/$id"
+      run_set "$id" run "$id" brief "$brief" agent "$worker" model "${model:-default}" effort "${effort:--}" \
+        host "$HOST" spawned "$spawned" state running
+    else
+      echo "warning: terminal id '$id' has characters the run registry doesn't take: not recorded in $RUNS, so merge closes it only through the brief's started: line"
+    fi
+    open_add_running "- $(date '+%Y-%m-%d %H:%M') · $worker/${model:-default}${effort:+ $effort} · term $id · $brief"
   fi
-  open_add_running "- $(date '+%Y-%m-%d %H:%M') · $worker/${model:-default}${effort:+ $effort} · term $id · $brief"
   cap_counts
   echo "spawned $(short "$id") $worker/${model:-default}${effort:+ $effort} ← $brief (claude sessions: $(cap_summary))"
   [ -n "$old" ] && echo "warning: $brief already had a running worker ($old); merge closes every worker of this brief. To close the old one now: handoffs/bin/jarvis close ${old%% *}"
   return 0
+}
+
+# headless, in two stages so the worker can't write a working event or a handoff before
+# it is recorded: 1. prepare (a supervisor that waits; no model runs), 2. the run record,
+# its Claude session (the id the helper allocated), the brief's started: line, OPEN.md
+# and the pending slot's run, 3. activate (the CLI starts), 4. the cap index entry, which
+# replaces the pending slot. A failure after 1 aborts the supervisor, gives the slot
+# back, marks the run closed and drops only its OPEN line; its files stay for diagnosis.
+# Sets HL_SPAWNED to the run.
+spawn_go_headless() { # $1 brief, $2 worker, $3 model, $4 effort, $5 canon, $6 name, $7 prompt, $8 spawned, then the attachments
+  local brief=$1 worker=$2 model=$3 effort=$4 canon=$5 name=$6 prompt=$7 spawned=$8 out act id gen inv sess
+  shift 8
+  headless_preflight "$worker" || exit 1
+  fable_final "$worker" "$model" "$effort" "$prompt" "$name" "$@"   # the last word before a launch, as host() gives the others
+  out=$(headless_prepare "$worker" "$model" "$effort" "$prompt" "$brief" "$@") || die "spawn failed on headless: $(hl_msg "$out")"
+  id=$(hl_val "$out" .run); gen=$(hl_val "$out" .generation); inv=$(hl_val "$out" .invocation); sess=$(hl_val "$out" .session)
+  hl_id "$id" || die "spawn on headless returned no run id"
+  { run_set "$id" run "$id" brief "$brief" agent "$worker" model "${model:-default}" effort "${effort:--}" \
+      host headless spawned "$spawned" state running headless_invocation "$inv" headless_phase starting \
+      headless_exit "" headless_log "$(hl_val "$out" .log)" \
+    && { [ -z "$sess" ] || { mkdir -p "$STATE/sessions" && printf '%s\n' "$sess" > "$STATE/sessions/$id"; }; } \
+    && { [ -z "${SPAWN_PENDING:-}" ] || printf 'run: %s\ninvocation: %s\n' "$id" "$inv" >> "$SPAWN_PENDING"; } \
+    && brief_set_started "$brief" "started: $(date '+%Y-%m-%d %H:%M') · terminal: $id" \
+    && open_add_running "- $(date '+%Y-%m-%d %H:%M') · $worker/${model:-default}${effort:+ $effort} · term $id · $brief"
+  } || spawn_headless_undo "$id" "$gen" "$brief" "recording the run failed"
+  act=$(headless_activate "$id" "$gen") || spawn_headless_undo "$id" "$gen" "$brief" "$(hl_msg "$act")"
+  if [ -n "${SPAWN_PENDING:-}" ]; then
+    headless_cap_put "$id" "$inv" "$gen" "$canon" "$out" "$act" && rm -f "$SPAWN_PENDING"
+    trap - EXIT
+  fi
+  run_set "$id" headless_phase running
+  echo "headless run $id: $worker ${model:-default}, pid $(hl_val "$act" .cli_pid); its log: jarvis read $(short "$id")"
+  HL_SPAWNED=$id
+}
+
+spawn_headless_undo() { # $1 run, $2 generation, $3 brief, $4 why: dies
+  headless_abort "$1" "$2" >/dev/null || hl close "--run=$1" "--grace=$JARVIS_STOP_GRACE" "--reap=$JARVIS_REAP" >/dev/null 2>&1
+  [ -z "${SPAWN_PENDING:-}" ] || rm -f "$SPAWN_PENDING"
+  run_set "$1" state closed ended "$(now)" reason "spawn failed: $4" headless_phase closed
+  open_drop "term $1 "
+  audit spawn-abort "$1" "$3" "run=$1" "$4"
+  die "spawn failed on headless: $4 (run $1 closed; its files stay in $STATE/headless/$1)"
 }
 
 spawn_claim() { # $@ = cap_claim's arguments: run it under the spawn lease, one spawn at a time machine-wide

@@ -22,9 +22,11 @@
 #   clear <id>                           optional: restart Jarvis's agent on a fresh
 #                                        context in the same terminal; without it the
 #                                        watcher types /clear
-# Built in: superset, ultron and tmux. Another (an IDE, a remote box) defines the same
-# functions in handoffs/bin/hosts/<name>.sh and is picked with JARVIS_HOST=<name> in
-# jarvis.conf.
+# Built in: superset, ultron, tmux and headless (lib/host-headless.sh: no terminal; a
+# worker's id is its run, hl-…, its screen its log, a send resumes its conversation after
+# its turn exits). Another (an IDE, a remote box) defines the same functions in
+# handoffs/bin/hosts/<name>.sh and is picked with JARVIS_HOST=<name> in jarvis.conf; no
+# method beyond these is asked of it.
 # Every spawn passes the Fable final check in host() first. For an authorized Fable run
 # it sets FABLE_LIFT=1, and the spawn adds --settings "$FABLE_SETTINGS" to that one
 # claude launch, so the user-level allowlist without Fable (the backstop) lets it through.
@@ -37,11 +39,14 @@ agent_cmd() { # $1 = agent: the sh command line a terminal host runs for it
   [ -n "$v" ] && printf '%s\n' "$v"
 }
 
+# The configured host, else the terminal this runs in, else headless. A configured host
+# that fails is never swapped for another: that could start a worker twice.
 host_pick() {
   if [ -n "$JARVIS_HOST" ]; then echo "$JARVIS_HOST"
   elif [ -n "${SUPERSET_WORKSPACE_ID:-}" ]; then echo superset
   elif [ -n "${ULTRON_SESSION_ID:-}" ]; then echo ultron
   elif [ -n "${TMUX:-}" ]; then echo tmux
+  else echo headless
   fi
 }
 
@@ -50,10 +55,12 @@ need_host() {
 }
 
 host() { # $1 = op, then its arguments
-  local op=$1
+  local op=$1 h=$HOST
   shift
-  need_host
-  type "${HOST}_$op" >/dev/null 2>&1 || die "host $HOST has no $op: define ${HOST}_$op in $BIN/hosts/$HOST.sh"
+  # a headless run is read, sent to and closed on headless, whatever host this runs on now
+  case "$op" in read|send|close) hl_is "${1:-}" && h=headless ;; esac
+  [ "$h" = headless ] || need_host
+  type "${h}_$op" >/dev/null 2>&1 || die "host $h has no $op: define ${h}_$op in $BIN/hosts/$h.sh"
   [ "$op" = spawn ] && fable_final "$@"   # whoever called, the last word before a launch
-  "${HOST}_$op" "$@"
+  "${h}_$op" "$@"
 }

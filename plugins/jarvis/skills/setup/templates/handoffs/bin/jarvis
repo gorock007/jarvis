@@ -22,9 +22,11 @@
 #   jarvis lessons status|propose|show|apply|reject|retire|select
 #                                      reviewed lessons from merged handoffs (jarvis-lessons.py,
 #                                      handoffs/LESSONS.md); propose makes one Sonnet call
-#   jarvis read <terminal> [<lines>]   the bottom of a worker's screen
-#   jarvis send <terminal> <text>      type into a worker's terminal and press Enter
+#   jarvis read <terminal> [<lines>]   the bottom of a worker's screen (headless: of its log)
+#   jarvis send <terminal> <text>      type into a worker's terminal and press Enter (headless: resume
+#                                      its conversation with the text once its turn has exited)
 #   jarvis send <terminal> --keys <k,k> press keys: enter, esc, tab, shift+tab, up, 1, y, ctrl+c…
+#                                      (headless: only one esc or ctrl+c, which interrupts the turn)
 #   jarvis close <terminal>            close a worker's terminal and drop it from OPEN.md
 #   jarvis budget <terminal> [min=N] [usd=N] [ctx=N[k]] [tests=N]
 #                                      a worker's budget use; with values, set that run's limits
@@ -50,7 +52,12 @@
 #                                      or frozen; asks a worker past its budget for a partial
 #                                      handoff, then presses Escape if it keeps going; /clears
 #                                      Jarvis first after a long idle. --start opens that
-#                                      terminal, unless a watcher is already running
+#                                      terminal, unless a watcher is already running (headless:
+#                                      a background job, and an external Jarvis is never typed
+#                                      into: its alerts wait in jarvis status)
+#   jarvis watch --ack <token>         (headless) clear the alerts jarvis status showed, if no new
+#                                      one has arrived since
+#   jarvis watch --stop                (headless) stop the background watcher watch --start began
 #   jarvis models [check]              the models each agent CLI offers now and its tier in
 #                                      jarvis.conf (no model is called); check prints only what
 #                                      is new (until accepted or ignored) or gone since last time
@@ -81,7 +88,8 @@
 #                                      ones Jarvis owns and orphaned verification worktrees, each
 #                                      audited; --quiet: one line or nothing
 #
-# Workers run on a host: Superset, Ultron, tmux, or one added in handoffs/bin/hosts/ (see
+# Workers run on a host: Superset, Ultron, tmux, headless (no terminal: a supervised process
+# per turn, run ids hl-…; the last default), or one added in handoffs/bin/hosts/ (see
 # lib/hosts.sh). The agent in each terminal is any CLI: claude, codex, opencode, agy, or one
 # added as JARVIS_AGENT_<name> in jarvis.conf.
 # Settings live in handoffs/jarvis.conf. Works on the stock macOS bash (3.2).
@@ -111,7 +119,7 @@ fi
 
 # spawn's leased part says it started, first thing, so spawn_leased tells its exit (its
 # own message already printed) from a lease that was never taken
-if [ "${1:-}" = _spawn ] && [ -n "${JARVIS_SPAWN_RAN:-}" ]; then
+if { [ "${1:-}" = _spawn ] || [ "${1:-}" = _headless-resume ]; } && [ -n "${JARVIS_SPAWN_RAN:-}" ]; then
   echo ran > "$JARVIS_SPAWN_RAN" 2>/dev/null
   unset JARVIS_SPAWN_RAN
 fi
@@ -194,7 +202,7 @@ TAB=$(printf '\t')
 
 # the functions, from lib/: the host ones before a host of handoffs/bin/hosts/, the rest after it
 # shellcheck disable=SC1090
-for JARVIS_M in core hosts host-superset host-ultron host-tmux lead; do . "$JARVIS_LIB/$JARVIS_M.sh" || exit 1; done
+for JARVIS_M in core hosts host-superset host-ultron host-tmux host-headless lead; do . "$JARVIS_LIB/$JARVIS_M.sh" || exit 1; done
 HOST=$(host_pick)
 # shellcheck disable=SC1090
 [ -n "$HOST" ] && [ -f "$BIN/hosts/$HOST.sh" ] && . "$BIN/hosts/$HOST.sh"
@@ -220,6 +228,7 @@ case "$cmd" in
     [ "${JARVIS_SPAWN_LEASE:-}" = "$ROOTP" ] || die "_spawn is jarvis spawn's own; use jarvis spawn"
     unset JARVIS_SPAWN_LEASE
     spawn_go "$@" ;;
+  _headless-resume) cmd_headless_resume "$@" ;; # send's resume of a headless run, under this checkout's spawn lease
   read) cmd_read "$@" ;;
   send) cmd_send "$@" ;;
   close) cmd_close "$@" ;;

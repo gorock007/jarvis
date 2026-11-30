@@ -9,9 +9,13 @@ mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; 
 
 # ---------------------------------------------------------------- OPEN.md
 
+# "Jarvis session: external · <agent>/<model>": a lead in the user's own terminal or ADE
+# (the headless host), which has no terminal id to read, type into or clear
 jarvis_terminal() {
-  sed -n 's/^Jarvis session:[[:space:]]*//p' "$OPEN" 2>/dev/null | head -n 1 | awk '{print $1}' | grep -v '^<' || true
+  sed -n 's/^Jarvis session:[[:space:]]*//p' "$OPEN" 2>/dev/null | head -n 1 | awk '{print $1}' | grep -v '^<' | grep -vx external || true
 }
+
+jarvis_external() { [ "$(sed -n 's/^Jarvis session:[[:space:]]*//p' "$OPEN" 2>/dev/null | head -n 1 | awk '{print $1}')" = external ]; }
 
 # "- <when> · <agent>/<model> <effort> · term <id> · <brief> · <slug>"
 running_lines() {

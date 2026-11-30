@@ -78,6 +78,9 @@ watch_lead_wake() { # $1 = idle minutes, $2 = events, $3 = kinds
 
 watch_running() { # a `jarvis watch` loop for this checkout is alive
   local p
+  # one watch --start began on headless: its job, by PID and start time (watch.owner.json)
+  have jq && [ -f "$STATE/watch.owner.json" ] && p=$(jq -r '.pid // empty' "$STATE/watch.owner.json" 2>/dev/null) \
+    && [ -n "$p" ] && same_proc "$p" "$(jq -r '.start // empty' "$STATE/watch.owner.json" 2>/dev/null)" && return 0
   p=$(cat "$STATE/watch.pid" 2>/dev/null) && [ -n "$p" ] \
     && ps -p "$p" -o command= 2>/dev/null | grep -q "jarvis watch"
 }
@@ -319,6 +322,9 @@ EOF
 
 # The batch the watcher holds before waking Jarvis: "opened: <epoch>" (when its first
 # event arrived), "kinds: ...", "events: ..." and "nojarvis: 1" once that's logged.
+# For an external Jarvis (headless) the batch stays until the lead acknowledges it:
+# "told: <token>" once its delivery-needed line was logged. The merge of a tick's events
+# and `watch --ack` share watch.pending.lock.
 PENDING="$STATE/watch.pending"
 
 pending_get() { # $1 = key
@@ -326,11 +332,46 @@ pending_get() { # $1 = key
   awk -v k="$1" 'index($0, k ": ") == 1 {print substr($0, length(k) + 3); exit}' "$PENDING"
 }
 
-pending_put() { # $1 = opened, $2 = kinds, $3 = events, $4 = nojarvis; written to a temp file, then moved
+pending_put() { # $1 = opened, $2 = kinds, $3 = events, $4 = nojarvis, $5 = told; written to a temp file, then moved
   local tmp
   mkdir -p "$STATE" && tmp=$(mktemp "$STATE/.pending.XXXXXX") || return 1
-  printf 'opened: %s\nkinds: %s\nevents: %s\nnojarvis: %s\n' "$1" "$2" "$(printf '%s' "$3" | tr '\n' ' ')" "$4" > "$tmp" \
+  printf 'opened: %s\nkinds: %s\nevents: %s\nnojarvis: %s\ntold: %s\n' "$1" "$2" "$(printf '%s' "$3" | tr '\n' ' ')" "$4" "${5:-}" > "$tmp" \
     && mv "$tmp" "$PENDING"
+}
+
+pending_token() { # the batch as it stands: its revision, which `watch --ack` must name
+  printf '%s|%s' "$(pending_get opened)" "$(pending_get events)" | cksum | awk '{print $1}'
+}
+
+pending_lock() { # short: a tick's merge or an ack
+  local i=0
+  mkdir -p "$STATE" || return 1
+  until mkdir "$STATE/watch.pending.lock" 2>/dev/null; do
+    i=$((i + 1))
+    if [ $i -ge 50 ]; then
+      [ $(( $(now) - $(mtime "$STATE/watch.pending.lock") )) -ge 30 ] && rmdir "$STATE/watch.pending.lock" 2>/dev/null && continue
+      return 1
+    fi
+    sleep 0.1
+  done
+}
+pending_unlock() { rmdir "$STATE/watch.pending.lock" 2>/dev/null; return 0; }
+
+watch_pending_ack() { # $1 = the token jarvis status showed: clears exactly that batch, never a newer one
+  local tok=${1:-} cur
+  [ -n "$tok" ] || die "usage: jarvis watch --ack <token> (jarvis status shows it beside the alerts)"
+  pending_lock || die "can't lock $STATE/watch.pending.lock: try again"
+  if [ ! -f "$PENDING" ]; then pending_unlock; echo "no alerts waiting"; return 0; fi
+  cur=$(pending_token)
+  if [ "$cur" != "$tok" ]; then
+    pending_unlock
+    die "stale ack: alerts arrived after the ones you saw (kept, all of them): run jarvis status again"
+  fi
+  cur=$(pending_get kinds)
+  rm -f "$PENDING"
+  pending_unlock
+  watch_log acked "$cur"
+  echo "acknowledged the alerts ($tok)"
 }
 
 # A worker's last hook event (jarvis hook event) of its own run since it was spawned, so
@@ -339,17 +380,21 @@ pending_put() { # $1 = opened, $2 = kinds, $3 = events, $4 = nojarvis; written t
 # is when its current turn began (its last working event, else the spawn) and line the
 # event's line number (with t, the dedup key). Empty: no events file, or an agent that
 # writes none (Claude does; Codex, OpenCode and agy on tmux).
-watch_event() { # $1 = run
+# A headless run's rows also carry "invocation" and "generation": only its current
+# invocation's count ($2 = its generation), so an old invocation's ended never wins after
+# a resume.
+watch_event() { # $1 = run, $2 = a headless run's current generation
   local brief f
   case "$(run_get "$1" agent)" in claude|codex|opencode|agy) ;; *) return 0 ;; esac
   brief=$(run_get "$1" brief)
   f="$STATE/events/$(basename "${brief:-@}" .md).jsonl"
   [ -n "$brief" ] && [ -f "$f" ] || return 0
-  awk -v sp="$(run_get "$1" spawned | grep -Ex '[0-9]+' || echo 0)" -v run="$1" '
+  awk -v sp="$(run_get "$1" spawned | grep -Ex '[0-9]+' || echo 0)" -v run="$1" -v gen="${2:-}" '
     match($0, /^[{]"t":[0-9]+,"kind":"[a-z]+","run":"[^"]*"/) {
       h = substr($0, 6, RLENGTH - 6); t = h; sub(/,.*/, "", t); k = h; sub(/.*"kind":"/, "", k); sub(/".*/, "", k)
       r = h; sub(/.*"run":"/, "", r)
       if (r != run || t + 0 < sp + 0 || k !~ /^(working|stop|permission|waiting|ended)$/) next
+      if (gen != "" && index($0, ",\"generation\":\"" gen "\"") == 0) next
       if (k == "working") w = t
       lt = t; lk = k; ln = NR }
     END { if (ln) print lt, lk, (w ? w : sp + 0), ln }' "$f"
@@ -399,6 +444,73 @@ watch_stall() { # $1 run, $2 event | screen, $3 dedup key, $4 the event's text
   watch_log source "stall:$2"
 }
 
+watch_once() { # $1 dedup key, $2 kind, $3 the event's text: added to watch_tick's events once
+  grep -qxF "$1" "$seen" && return 0
+  echo "$1" >> "$seen"; events="$events $3;"; kinds="$kinds $2"
+  watch_log source "$2:headless"
+}
+
+# A headless worker, each tick, from its supervisor's record rather than a screen:
+# - its exit with no handoff since this invocation began: one alert per invocation, then,
+#   once that exit is JARVIS_STALL_MIN old, the one nudge of the logical run as a resume
+#   (through every gate send has); an invocation after the nudge that exits the same way
+#   is the escalation, never another nudge
+# - a running CLI with no output for JARVIS_BUSY_STALL_MIN: one alert per output epoch;
+#   silent thinking is a turn going on, never nudged
+# - orphaned (its supervisor gone, its CLI alive: still in the caps) and unknown
+#   (vanished with no result): one alert each, for jarvis doctor
+# - a limit, a permission denial or question: from the errors the CLI reported, never
+#   from its prose
+watch_headless() { # $1 = run
+  local id=$1 d ph eff inv st en ex q t brief nudged out
+  d=$(headless_status "$id") || { watch_once "hlstate $id" unknown "worker $(short "$id")'s headless state can't be read — jarvis doctor"; return 0; }
+  ph=$(hl_val "$d" .phase); eff=$(hl_val "$d" .effective_phase); inv=$(hl_val "$d" .invocation)
+  st=$(hl_val "$d" .started); en=$(hl_val "$d" .ended); ex=$(hl_val "$d" .exit_code)
+  [ -n "$ex" ] || { ex=$(hl_val "$d" .signal); [ -z "$ex" ] || ex="signal $ex"; }
+  brief=$(run_get "$id" brief)
+  [ "$(run_get "$id" headless_phase) $(run_get "$id" headless_invocation) $(run_get "$id" headless_exit)" = "$eff $inv $ex" ] \
+    || run_set "$id" headless_phase "$eff" headless_invocation "$inv" headless_exit "$ex"
+  case "$st" in ""|*[!0-9]*) st=$(run_get "$id" spawned) ;; esac
+  case "$st" in ""|*[!0-9]*) st=0 ;; esac
+  q=$(printf '%s' "$d" | jq -r '[.result.diagnostics[]? | select(.kind == "quota")] | length' 2>/dev/null)
+  if [ "${q:-0}" -gt 0 ] 2>/dev/null || printf '%s' "$d" | jq -r '.result.stderr_tail[]?' 2>/dev/null | grep -Eiq "$LIMIT_RE"; then
+    watch_once "limit $id $inv" limit "usage limit in worker $(short "$id") (its CLI reported it) — read its log"
+  fi
+  q=$(printf '%s' "$d" | jq -r '[.result.diagnostics[]? | select(.kind == "permission")] | length' 2>/dev/null)
+  [ "${q:-0}" -gt 0 ] 2>/dev/null && watch_once "prompt $id $inv" prompt "worker $(short "$id") was refused a permission or asked a question it couldn't — read its log"
+  case "$eff" in
+    orphaned) watch_once "hlorphan $id $inv" orphaned "worker $(short "$id")'s supervisor is gone but its CLI still runs (orphaned, still counted in the caps) — jarvis doctor"; return 0 ;;
+    unknown) watch_once "hlunknown $id $inv" unknown "worker $(short "$id")'s invocation $inv vanished without a result — jarvis doctor"; return 0 ;;
+    running|starting)
+      t=$(hl_val "$d" .last_output); case "$t" in ""|*[!0-9]*) t=$st ;; esac
+      [ "$t" -ge "$st" ] || t=$st
+      if [ $(( ($(now) - t) / 60 )) -ge "$JARVIS_BUSY_STALL_MIN" ] && ! handoff_since "$brief" "$st"; then
+        watch_once "stall $id busy $inv $t" stall "worker $(short "$id") has run $(( ($(now) - t) / 60 )) min with no output and no handoff — read its log"
+      fi
+      return 0 ;;
+  esac
+  case "$ph" in exited|interrupted) ;; *) return 0 ;; esac
+  handoff_since "$brief" "$st" && return 0
+  nudged=$(run_get "$id" nudged)
+  if [ -n "$nudged" ] && [ "$st" -ge "$nudged" ]; then
+    watch_once "ended $id $inv" ended "worker $(short "$id") exited again ($ex) without a handoff after its nudge — no more nudges; read its log"
+    return 0
+  fi
+  watch_once "ended $id $inv" ended "worker $(short "$id")'s turn exited ($ex) without a handoff — read its log (jarvis read $(short "$id"))"
+  [ -z "$nudged" ] && fastpath_on nudge || return 0
+  [ -z "$(run_get "$id" budget)$(run_get "$id" paused)$(run_get "$id" pause_failed)" ] || return 0
+  case "$en" in ""|*[!0-9]*) return 0 ;; esac
+  [ $(( $(now) - en )) -ge $(( JARVIS_STALL_MIN * 60 )) ] || return 0
+  if out=$(host send "$id" "Finish the phase or write your handoff now." 2>&1); then
+    run_set "$id" nudged "$(now)"
+    watch_log source "nudge:headless"
+    watch_log auto nudge
+    audit auto-nudge "$id" "$brief" "prompt=exit resume" sent
+  else
+    watch_once "hlnudge $id $inv" stall "worker $(short "$id") couldn't be nudged ($(printf '%s' "$out" | head -n 1 | sed 's/^jarvis: //')) — read its log"
+  fi
+}
+
 # A done handoff whose ## Checks run still holds a placeholder (RESULTS PENDING, a lone
 # TBD, an empty body) is a worker that wrote it before its checks finished: the wake
 # waits for the rewrite. No ## Checks run heading at all is not pending.
@@ -417,7 +529,7 @@ handoff_checks_pending() { # $1 = handoff
 
 watch_tick() {
   local seen="$STATE/watch.seen" events="" kinds="" ho key id tail_ idle term line brief sum scr stale b opened new t
-  local ev et ek eturn en pe src f active=" "
+  local ev et ek eturn en pe src f active=" " lk
   touch "$seen"
   for ho in "$H"/*.md; do
     [ -f "$ho" ] || continue
@@ -434,6 +546,12 @@ watch_tick() {
     id=$(printf '%s' "$line" | sed -n 's/.*term \([^ ]*\).*/\1/p')
     [ -n "$id" ] || continue
     active="$active$id "
+    if hl_is "$id"; then # no screen: its supervisor's record (watch_headless)
+      b=$(budget_tick "$id" "" </dev/null)
+      [ -n "$b" ] && { events="$events$b"; kinds="$kinds budget"; }
+      watch_headless "$id" </dev/null
+      continue
+    fi
     tail_=$(host read "$id" "$WATCH_READ_LINES" 2>/dev/null | sed -e 's/[[:space:]]*$//')
     b=$(budget_tick "$id" "$tail_" </dev/null)
     [ -n "$b" ] && { events="$events$b"; kinds="$kinds budget"; }
@@ -523,13 +641,28 @@ EOF
   # this tick's events join the pending batch; the batch goes out as one message on the
   # first tick JARVIS_BATCH_SEC after it opened, so a burst costs Jarvis one turn
   new=$events
+  lk=0; pending_lock && lk=1   # a lock held past its 30 s is broken; failing that, the merge goes ahead unlocked, as before
   opened=$(pending_get opened)
   [ -f "$PENDING" ] && case "$opened" in ""|*[!0-9]*) opened=0 ;; esac   # unreadable: send what's there now
   if [ -n "$new" ]; then
     [ -n "$opened" ] || opened=$(now)
-    pending_put "$opened" "$(pending_get kinds)$kinds" "$(pending_get events)$new" "$(pending_get nojarvis)"
+    pending_put "$opened" "$(pending_get kinds)$kinds" "$(pending_get events)$new" "$(pending_get nojarvis)" "$(pending_get told)"
   fi
+  [ $lk = 0 ] || pending_unlock
   [ -n "$opened" ] || return 0
+  # an external Jarvis (headless): nothing is typed in or cleared; the batch stays for
+  # jarvis status until the lead acknowledges it (watch --ack), and is logged once per revision
+  if jarvis_external || { [ "$HOST" = headless ] && [ -z "$(jarvis_terminal)" ]; }; then
+    [ -n "$(pending_get events)" ] || return 0
+    t=$(pending_token)
+    [ "$(pending_get told)" != "$t" ] || return 0
+    pending_lock || return 0
+    [ "$(pending_token)" = "$t" ] && pending_put "$(pending_get opened)" "$(pending_get kinds)" "$(pending_get events)" "$(pending_get nojarvis)" "$t"
+    pending_unlock
+    watch_log external "$(pending_get kinds)"
+    echo "$(date +%H:%M) alerts for the external Jarvis (jarvis status shows them; ack: jarvis watch --ack $t):$(pending_get events)"
+    return 0
+  fi
   if [ $(( $(now) - opened )) -lt "$JARVIS_BATCH_SEC" ]; then
     [ -z "$new" ] || echo "$(date +%H:%M) holding for the batch (due in $(( opened + JARVIS_BATCH_SEC - $(now) ))s):$new"
     return 0
@@ -567,16 +700,61 @@ EOF
   rm -f "$PENDING"
 }
 
+# watch --start on headless: a background job of the helper's (jarvis-watch), recorded
+# by PID, start time, UID and generation in watch.owner.json; under watch.start.lock, and
+# only once the loop has written its watch.pid (the ready handshake), so two starts make
+# one loop. watch --stop ends only that job, and its files only if they are still its.
+watch_start_headless() {
+  local out i=0 p
+  mkdir "$STATE/watch.start.lock" 2>/dev/null || { [ $(( $(now) - $(mtime "$STATE/watch.start.lock") )) -ge 60 ] \
+    && rmdir "$STATE/watch.start.lock" 2>/dev/null && mkdir "$STATE/watch.start.lock" 2>/dev/null; } \
+    || die "another jarvis watch --start is starting the watcher"
+  if watch_running; then
+    rmdir "$STATE/watch.start.lock"
+    echo "jarvis watch is already running (pid $(cat "$STATE/watch.pid" 2>/dev/null))"; return 0
+  fi
+  rm -f "$STATE/watch.pid"
+  if ! out=$(headless_run jarvis-watch "handoffs/bin/jarvis watch"); then
+    rmdir "$STATE/watch.start.lock"
+    die "couldn't start the watcher: $(hl_msg "$out")"
+  fi
+  printf '%s' "$out" | jq --arg r "$ROOTP" '{job, pid, start, uid, generation, log, root: $r}' > "$STATE/watch.owner.json.$$" \
+    && mv "$STATE/watch.owner.json.$$" "$STATE/watch.owner.json"
+  while [ $i -lt 50 ] && ! { p=$(cat "$STATE/watch.pid" 2>/dev/null) && [ -n "$p" ]; }; do sleep 0.1; i=$((i + 1)); done
+  rmdir "$STATE/watch.start.lock"
+  [ -n "${p:-}" ] || echo "jarvis watch: started job $(hl_val "$out" .job), but its loop hasn't said it's up yet: its log is $(hl_val "$out" .log)" >&2
+  echo "started jarvis watch in the background on headless (job $(hl_val "$out" .job), pid $(hl_val "$out" .pid)); stop it: jarvis watch --stop"
+}
+
+watch_stop_headless() {
+  local job gen out
+  [ "$HOST" = headless ] || die "watch --stop stops a watcher that watch --start began on headless; on $HOST, close the watcher's terminal"
+  have jq && [ -f "$STATE/watch.owner.json" ] || { echo "no background watcher recorded here"; return 0; }
+  job=$(jq -r '.job // empty' "$STATE/watch.owner.json"); gen=$(jq -r '.generation // empty' "$STATE/watch.owner.json")
+  out=$(headless_job_stop "$job") || die "watcher job $job: $(hl_msg "$out")"
+  # its files go only if they still name the job just stopped
+  [ "$(jq -r '.generation // empty' "$STATE/watch.owner.json" 2>/dev/null)" = "$gen" ] && rm -f "$STATE/watch.owner.json" "$STATE/watch.pid"
+  audit watch-stop - - "job=$job" stopped
+  echo "stopped jarvis watch (job $job)"
+}
+
 cmd_watch() {
+  case "${1:-}" in
+    --ack) watch_pending_ack "${2:-}"; return ;;
+    --stop) watch_stop_headless; return ;;
+  esac
   need_host
   mkdir -p "$STATE"
   if [ "${1:-}" = --once ]; then watch_tick; return; fi
   if [ "${1:-}" = --start ]; then
+    [ "$HOST" = headless ] && { watch_start_headless; return; }
     watch_running && { echo "jarvis watch is already running (pid $(cat "$STATE/watch.pid"))"; return 0; }
     host run jarvis-watch "handoffs/bin/jarvis watch" && echo "started jarvis watch in its own terminal on $HOST"
     return
   fi
-  watch_running && die "jarvis watch is already running (pid $(cat "$STATE/watch.pid"))"
+  if watch_running && ! { [ -n "${JARVIS_HEADLESS_JOB:-}" ] && [ ! -f "$STATE/watch.pid" ]; }; then
+    die "jarvis watch is already running (pid $(cat "$STATE/watch.pid" 2>/dev/null))"
+  fi
   echo $$ > "$STATE/watch.pid"
   # first pass only learns what's already there
   for ho in "$H"/*.md; do

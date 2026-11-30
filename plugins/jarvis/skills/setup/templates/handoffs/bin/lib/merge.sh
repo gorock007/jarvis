@@ -193,7 +193,7 @@ cmd_merge() {
     for r in $runs; do
       # a terminal from before the registry gets a record, so the close is verified and kept
       [ -f "$RUNS/$r" ] || run_set "$r" run "$r" brief "$brief" host "$HOST" state running
-      frag=$(stop_run "$r" merged "$stop_detail") || closed=0
+      frag=$(stop_run "$r" merged "$stop_detail" "$dest") || closed=0
       line="$line · $frag"
     done
   fi
@@ -231,6 +231,8 @@ cmd_send() {
   local t=$1 sec=${JARVIS_SEND_CHECK_SEC:-3} before after="" n=0 who st
   t=$(run_resolve "$t") || exit 1
   if [ "$2" = --keys ]; then host send "$t" --keys "${3:-}"; return; fi
+  # headless: a resumed invocation, acknowledged once its CLI has started; no screen to redraw
+  if hl_is "$t"; then host send "$t" "$2" || exit 1; return 0; fi
   before=$(host read "$t" 40 2>/dev/null)
   host send "$t" "$2" || die "nothing was sent to $t"
   # whom it reached, so a wrong id shows at once
@@ -254,9 +256,13 @@ cmd_close() { # a worker given up on; a merged one is closed by merge
   local run=${1:-} brief="" b out
   [ -n "$run" ] || die "usage: jarvis close <terminal>"
   run=$(run_resolve "$run") || exit 1
-  need_host
+  hl_is "$run" || need_host
   [ "$run" = "$(jarvis_terminal)" ] && die "$run is Jarvis's own terminal"
-  if [ ! -f "$RUNS/$run" ]; then
+  # a headless id is closed only when this checkout's helper state is its: no record is made up for it
+  if hl_id "$run" && ! hl_is "$run"; then die "$run: no headless run of this checkout (nothing closed)"; fi
+  if hl_is "$run" && [ ! -f "$RUNS/$run" ]; then
+    run_set "$run" run "$run" brief "$(jq -r '.brief // empty' "$STATE/headless/$run/current.json" 2>/dev/null)" host headless state running
+  elif [ ! -f "$RUNS/$run" ]; then
     # a terminal from before the registry: its brief from Running workers or a started: line
     brief=$(running_lines | grep -F "· term $run ·" | grep -o "$H/briefs/[^ ]*\.md" | head -n 1)
     if [ -z "$brief" ]; then

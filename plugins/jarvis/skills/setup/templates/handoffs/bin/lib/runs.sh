@@ -6,7 +6,10 @@
 # returned: "key: value" lines (run, brief, agent, model, effort, host, spawned,
 # state, ended, reason, outcome); state is running | merged | closed | lost. It
 # holds what spawn and close decided. Whether a process is alive is asked of ps,
-# Claude Code's session records and the host each time, never stored.
+# Claude Code's session records and the host each time, never stored. A headless run
+# (hl-…) is a logical handle, not a process: it stays running after its CLI exits,
+# until review, merge or close; headless_invocation, headless_phase, headless_exit and
+# headless_log summarize the helper's own state (handoffs/.jarvis/headless/<run>/).
 RUNS="$STATE/runs"
 
 run_ok() { case "$1" in ""|.|..|*[!A-Za-z0-9_%.-]*) return 1 ;; esac; }
@@ -200,7 +203,15 @@ after_end() { # $1 = a start time from lstart_of, $2 = when the run ended (epoch
 # process started). Never this command or anything above it, nor a process that
 # started after the run ended (after_end).
 agent_procs() { # $1 = run
-  local run=$1 brief n=0 anc end pid ps sid st own
+  local run=$1 brief n=0 anc end pid ps sid st own role
+  if hl_is "$run"; then # the helper's verified inventory: its CLI, supervisor and their recorded descendants
+    anc=" $(ancestors)"
+    headless_procs "$run" | while read -r pid ps role; do
+      case "$anc" in *" $pid "*) continue ;; esac
+      [ -n "$pid" ] && echo "$pid $ps $run $role"
+    done
+    return 0
+  fi
   brief=$(run_get "$run" brief)
   end=$(run_get "$run" ended)
   [ -n "$brief" ] && n=$(runs_of "$brief" | wc -l | tr -d ' ')
@@ -265,9 +276,28 @@ reap_left() { # $1 = alive_of lines, $2 run, $3 brief
 # the terminal to leave the host's list and each process to exit. One still there
 # is stopped, TERM then KILL after 10 s (JARVIS_REAP=1), or named (0). Prints what
 # happened as one fragment of the caller's line; fails when the close did.
-stop_run() { # $1 = run, $2 = merged | closed, $3 = why
-  local run=$1 brief procs err out ok=0 i=0 left pid r
+stop_run() { # $1 = run, $2 = merged | closed, $3 = why, $4 = the merged handoff (its declared processes stay)
+  local run=$1 brief procs err out ok=0 i=0 left pid r keep=""
   brief=$(run_get "$run" brief)
+  if hl_is "$run"; then # the helper closes it: closing first, TERM, the grace, KILL with JARVIS_REAP=1, each PID verified
+    # a merge keeps what the handoff declared under Processes left running; jarvis close cancels it all
+    [ "$2" = merged ] && [ -n "${4:-}" ] && keep=$(headless_declared "$run" "$4")
+    # shellcheck disable=SC2086
+    if err=$(headless_close "$run" $keep 2>&1 >/dev/null); then
+      out="closed $(short "$run")"
+      [ -n "$keep" ] && out="$out · kept pid $(printf '%s\n' $keep | cut -d: -f1 | tr '\n' ' ' | sed 's/ $//') (declared under Processes left running)"
+      audit close "$run" "$brief" "run=$run" ok
+      run_set "$run" state "$2" ended "$(now)" reason "$3" outcome "$out" headless_phase closed
+      echo "$out"
+      return 0
+    fi
+    err=$(printf '%s\n' "$err" | grep -v '^[[:space:]]*$' | head -n 1)
+    out="close FAILED for $(short "$run"): ${err:-the helper gave no reason}"
+    audit close "$run" "$brief" "run=$run" "FAILED: ${err:-no reason given}"
+    run_set "$run" headless_phase closing outcome "$out"   # still running: a later close tries again
+    echo "$out"
+    return 1
+  fi
   procs=$(agent_procs "$run")
   if err=$(host close "$run" 2>&1 >/dev/null); then
     ok=1; out="closed $(short "$run")"

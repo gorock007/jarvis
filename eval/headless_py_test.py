@@ -92,10 +92,12 @@ if mode == "big":
     sys.stdout.buffer.write(b"\xff\xfe not utf-8 \x80\n"); sys.stdout.flush()
     emit({"type": "brand.new.envelope", "x": 1})
     emit([1, 2, 3])
-if mode in ("child", "child-ignore-term", "leave-child", "leave-child-ignore-term"):
+if mode in ("child", "children", "child-ignore-term", "leave-child", "leave-child-ignore-term"):
     spawn_child(ignore_term=mode.endswith("ignore-term"))
+    if mode == "children":
+        spawn_child()
     time.sleep(0.8)
-if mode in ("sleep", "child", "child-ignore-term", "ignore-int"):
+if mode in ("sleep", "child", "children", "child-ignore-term", "ignore-int"):
     emit({"type": "note"} if agent != "agy" else {"event": "note"})
     hold()
 sys.stderr.write("fake %s on stderr\n" % agent); sys.stderr.flush()
@@ -704,6 +706,17 @@ class Live(unittest.TestCase):
         self.cli("close", "--run", p["run"], "--grace", "2")
         self.assertFalse(hl.same_process(cli["pid"], cli["start"], os.getuid()))
 
+    def test_interrupt_reaches_a_shell_cli(self):
+        # a shell can't trap a signal ignored when it started: the supervisor's own SIGINT
+        # ignore must not pass to the CLI
+        (self.bin / "codex").write_text("#!/bin/bash\nprintf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\""
+                                        + CODEX_ID + "\"}'\ntrap 'kill $c; exit 130' INT\nsleep 30 & c=$!\nwait $c\n")
+        p, _ = self.spawn("codex")
+        wait_until(lambda: self.describe(p["run"])["descendants"], 10, "sleep enrolled")
+        self.assertEqual(self.cli("interrupt", "--run", p["run"])["result"], "paused")
+        d = self.settled(p["run"])
+        self.assertEqual((d["phase"], d["exit_code"]), ("interrupted", 130))
+
     def test_close_reap_and_strangers(self):
         p, _ = self.spawn("codex", mode="leave-child-ignore-term")
         d = self.settled(p["run"])
@@ -729,6 +742,27 @@ class Live(unittest.TestCase):
         self.assertTrue((self.rundir(p["run"]) / "invocations/1/stdout.jsonl").exists())
         self.assertIn("run closed", self.cli("read", "--run", p["run"], "--lines", "1"))
         self.assertEqual(self.cli("list")["runs"], [])
+
+    def test_close_keep_declared(self):
+        p, _ = self.spawn("codex", mode="children")
+        d = wait_until(lambda: (lambda d: d if len(d["descendants"]) == 2 else None)(self.describe(p["run"])),
+                       10, "both children enrolled")
+        kept, other = d["descendants"]
+        child = kept["pid"]
+        stranger = self.sentinel()
+        for bad in ("12", "x:Mon", "1:Mon", "%d:" % child, "%d:a b" % child):
+            self.cli("close", "--run", p["run"], "--keep", bad, code=2)
+        self.assertEqual(self.describe(p["run"])["phase"], "running")
+        r = self.cli("close", "--run", p["run"], "--grace", "3", "--keep", "%d:%s" % (child, kept["start"]),
+                     "--keep", "%d:%s" % (d["cli"]["pid"], d["cli"]["start"]))    # never spares the CLI
+        self.assertEqual([x["pid"] for x in r["kept"]], [child])
+        self.assertTrue(hl.same_process(child, kept["start"], os.getuid()))
+        for x in (d["cli"], d["supervisor"]):
+            self.assertFalse(hl.same_process(x["pid"], x["start"], os.getuid()))
+        self.assertFalse(hl.same_process(other["pid"], other["start"], os.getuid()))   # not declared: stopped
+        self.assertIsNone(stranger.poll())
+        self.assertEqual(self.describe(p["run"])["phase"], "closed")
+        self.assertIn("kept %d" % child, self.cli("read", "--run", p["run"], "--lines", "5"))
 
     def test_close_running_and_starting(self):
         p, _ = self.spawn("opencode", mode="child")

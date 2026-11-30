@@ -35,7 +35,9 @@ JARVIS_OVERLAP=warn      # a running worker's May-touch scope meets the new brie
 JARVIS_PUSH=1
 JARVIS_REAP=1            # merge stops what the closed worker left running (0 = only list it)
 JARVIS_STOP_GRACE=10     # seconds merge/close wait for a closed worker's terminal and agent to go
-JARVIS_HOST=""           # superset | ultron | tmux | <name> with handoffs/bin/hosts/<name>.sh; empty = detect
+JARVIS_HOST=""           # superset | ultron | tmux | headless | <name> with handoffs/bin/hosts/<name>.sh; empty = detect (Superset, Ultron, tmux, else headless)
+# headless needs python3, perl and jq; its worker commands are jarvis-headless.py's own
+# (claude -p, codex exec, opencode run, agy -p), not the JARVIS_AGENT_<cli> lines below
 JARVIS_FABLE_TTL_MIN=120 # minutes a `jarvis fable allow` stays usable
 JARVIS_FABLE_SUPERSET_AGENT=""  # a Superset agent config id that lifts the backstop; empty = no Fable on Superset
 JARVIS_LEAD_AGENT=claude # the agent Jarvis itself runs on: claude, or agy, codex or opencode (started with `handoffs/bin/jarvis lead`)

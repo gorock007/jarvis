@@ -97,6 +97,7 @@ doc_lost() { # $1 = host list, $2 = doc_procs lines: "<run> <brief>" for each ru
   for f in "$RUNS"/*; do
     [ -f "$f" ] || continue
     r=${f##*/}
+    hl_is "$r" && continue   # doc_headless has those
     [ "$(run_get "$r" state)" = running ] || continue
     printf '%s\n' "$1" | grep -qxF "$r" && continue
     printf '%s\n' "$2" | awk -v r="$r" '$6 == r {f = 1} END {exit !f}' && continue
@@ -114,6 +115,42 @@ doc_locks() { # the held and queued leases of this checkout's classes and the ma
 
 doc_brief() { if [ "$1" = - ]; then echo "?"; else basename "$1" .md; fi; } # $1 = brief path or -
 
+# "<run> <class> <brief> <pid@start,…>" for each headless run that isn't simply over,
+# from its record and the helper's own (describe): its live processes last, - for none.
+# class: active (its CLI runs) | exited (its turn is over, the run awaits review or a
+# resume: not lost) | orphaned (supervisor gone, CLI alive) | unknown (its invocation
+# vanished with no result) | closing (a close that left processes; close again) |
+# finished (merged or closed, yet the helper's run is open or something of it lives) |
+# missing (a running record with no readable helper state: manual recovery).
+doc_headless() {
+  local f r st d ph eff c live
+  for f in "$RUNS"/hl-*; do
+    [ -f "$f" ] || continue
+    r=${f##*/}
+    hl_id "$r" && [ "$(run_get "$r" host)" = headless ] || continue
+    st=$(run_get "$r" state)
+    [ "$st" != running ] && [ "$(run_get "$r" headless_phase)" = closed ] && continue
+    if ! d=$(headless_status "$r"); then
+      [ "$st" = running ] && echo "$r missing $(run_get "$r" brief) -"
+      continue
+    fi
+    ph=$(hl_val "$d" .phase); eff=$(hl_val "$d" .effective_phase)
+    live=$(printf '%s' "$d" | jq -r '[(.cli | select(.alive == true)), (.supervisor | select(.alive == true)), .descendants[]?]
+      | map("\(.pid)@\(.start)") | if length == 0 then "-" else join(",") end' 2>/dev/null)
+    if [ "$st" = running ]; then
+      case "$eff" in
+        running|starting) c=active ;;
+        orphaned) c=orphaned ;;
+        closing) c=closing ;;
+        closed) c=finished ;;
+        *) case "$ph" in exited|interrupted) c=exited ;; *) c=unknown ;; esac ;;
+      esac
+    elif [ "$eff" != closed ] || [ "${live:--}" != - ]; then c=finished
+    else continue; fi
+    echo "$r $c $(run_get "$r" brief) ${live:--}"
+  done
+}
+
 # merge --verify's worktrees a verifier killed along with its watchdog left behind, and run
 # records stuck at verify_status: running; jarvis-verify.py doctor has the rules. No host needed.
 doc_verify() { # $1 = "" (report; exits 3 when --apply has work) | --quiet | --apply
@@ -129,7 +166,7 @@ doc_verify() { # $1 = "" (report; exits 3 when --apply has work) | --quiet | --a
 }
 
 cmd_doctor() {
-  local apply=0 quiet=0 jt open="" listed=0 procs terms="" lost="" titles="" anc n1 n2 n3 out nv=0
+  local apply=0 quiet=0 jt open="" listed=0 procs terms="" lost="" titles="" anc n1 n2 n3 n4 out nv=0 hlr
   local pid ps sid st class run brief term id r s
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -140,8 +177,13 @@ cmd_doctor() {
     shift
   done
   jt=$(jarvis_terminal)
-  [ -n "$HOST" ] && open=$(host list 2>/dev/null) && listed=1
-  procs=$(doc_procs "$jt")
+  # headless runs and jobs are doc_headless's, not terminals
+  [ -n "$HOST" ] && open=$(host list 2>/dev/null) && listed=1 && open=$(printf '%s\n' "$open" | grep -Ev '^(hl|jb)-[0-9a-f]{16}$')
+  hlr=$(doc_headless)
+  # a headless Claude CLI is doc_headless's, not the legacy Claude table's
+  procs=$(doc_procs "$jt" | J_HL="$(printf '%s\n' "$hlr" | awk '{print $4}' | tr ',' '\n')" awk '
+    BEGIN { n = split(ENVIRON["J_HL"], h, "\n"); for (i = 1; i <= n; i++) x[h[i]] = 1 }
+    !(($1 "@" $2) in x)')
   if [ $listed = 1 ]; then terms=$(doc_terms "$open" "$jt"); lost=$(doc_lost "$open" "$procs"); fi
   # a finished terminal of a brief whose session was resumed may be where it runs now: resumed, left open
   terms=$(printf '%s\n' "$terms" | J_RT="$(printf '%s\n' "$procs" | awk '$5 == "resumed" {print $8; print "brief " $7}')" awk '
@@ -150,10 +192,12 @@ cmd_doctor() {
   n1=$(printf '%s\n' "$procs" | awk '$5 == "finished"' | wc -l | tr -d ' ')
   n2=$(printf '%s\n' "$terms" | awk '$2 == "finished"' | wc -l | tr -d ' ')
   n3=$(printf '%s\n' "$lost" | awk 'NF' | wc -l | tr -d ' ')
+  n4=$(printf '%s\n' "$hlr" | awk '$2 != "active" && $2 != "exited"' | grep -c .)
 
   if [ $quiet = 1 ]; then
     out=$(doc_verify --quiet)
-    [ $((n1 + n2 + n3)) -gt 0 ] || [ -n "$out" ] || return 0
+    [ $((n1 + n2 + n3 + n4)) -gt 0 ] || [ -n "$out" ] || return 0
+    [ "$n4" -gt 0 ] && out="$out · $n4 headless run$([ "$n4" = 1 ] || echo s) to look at"
     [ -n "$out" ] && out=" · $out"
     [ "$n1" -gt 0 ] && out="$out · $n1 finished worker$([ "$n1" = 1 ] || echo s) still running"
     [ "$n2" -gt 0 ] && out="$out · $n2 finished terminal$([ "$n2" = 1 ] || echo s) open"
@@ -207,6 +251,23 @@ cmd_doctor() {
     done
   fi
 
+  if [ -n "$hlr" ]; then
+    echo "headless runs:"
+    printf '%s\n' "$hlr" | while read -r r class brief s; do
+      [ -n "$r" ] || continue
+      printf '  %s · %s · ' "$(short "$r")" "$(doc_brief "$brief")"
+      case "$class" in
+        active) echo "running (left alone)" ;;
+        exited) echo "turn over, awaiting review or a resume (not lost)" ;;
+        orphaned) echo "ORPHANED: its supervisor is gone, its CLI runs (still counted in the caps; left alone, stop it with jarvis close $(short "$r"))" ;;
+        unknown) echo "UNKNOWN: its invocation vanished with no result$([ "$s" = - ] && echo '; nothing of it alive: --apply marks it lost')" ;;
+        closing) echo "CLOSING: a close left pid $(printf '%s' "$s" | sed 's/@[^,]*//g') running; --apply closes it again" ;;
+        finished) echo "FINISHED ($(run_get "$r" state)) but its headless run is open$([ "$s" = - ] || echo ", pid $(printf '%s' "$s" | sed 's/@[^,]*//g') alive"): --apply closes it" ;;
+        missing) echo "MISSING: running, but its helper state can't be read — recover it by hand (nothing is assumed)" ;;
+      esac
+    done
+  fi
+
   echo "registry:"
   if [ -n "$lost" ]; then
     printf '%s\n' "$lost" | while read -r r brief; do
@@ -224,7 +285,7 @@ cmd_doctor() {
   fable_status | grep -v 'blocked (backstop on)'
 
   if [ $apply = 0 ]; then
-    { [ $((n1 + n2 + n3)) -gt 0 ] || [ $nv = 3 ]; } && echo "act on the FINISHED, lost and ORPHANED ones (nothing else is touched): handoffs/bin/jarvis doctor --apply"
+    { [ $((n1 + n2 + n3 + n4)) -gt 0 ] || [ $nv = 3 ]; } && echo "act on the FINISHED, lost and ORPHANED ones (nothing else is touched): handoffs/bin/jarvis doctor --apply"
     return 0
   fi
 
@@ -261,6 +322,20 @@ cmd_doctor() {
     audit lost "$r" "${brief:--}" "terminal=$r" "marked lost"
     echo "doctor: marked run $(short "$r") lost ($(doc_brief "${brief:--}")): its terminal is gone and no agent of it is alive"
   done
-  # 4. an orphaned verification: rechecked under the checkout's verify lease, then removed
+  # 4. headless: a finished run's open helper run or survivors, and a failed close, closed (verified
+  # PIDs only); a vanished invocation with nothing of it alive, lost. Active, exited,
+  # orphaned and missing ones are left alone.
+  printf '%s\n' "$hlr" | while read -r r class brief s; do
+    case "$class" in
+      finished) echo "doctor: $(stop_run "$r" "$(run_get "$r" state)" "jarvis doctor --apply" </dev/null) ($(doc_brief "$brief"), finished)" ;;
+      closing) echo "doctor: $(stop_run "$r" closed "jarvis doctor --apply: close again" </dev/null) ($(doc_brief "$brief"))" ;;
+      unknown)
+        if [ "$s" != - ] || [ -n "$(headless_procs "$r")" ]; then echo "doctor: left run $(short "$r"): something of it is alive"; continue; fi
+        run_set "$r" state lost ended "$(now)" reason "jarvis doctor --apply: headless invocation vanished, nothing of it alive" headless_phase unknown
+        audit lost "$r" "${brief:--}" "run=$r" "marked lost"
+        echo "doctor: marked run $(short "$r") lost ($(doc_brief "${brief:--}")): its invocation vanished and nothing of it is alive" ;;
+    esac
+  done
+  # 5. an orphaned verification: rechecked under the checkout's verify lease, then removed
   doc_verify --apply </dev/null
 }

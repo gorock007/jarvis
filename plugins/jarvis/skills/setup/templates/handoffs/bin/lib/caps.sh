@@ -6,7 +6,9 @@
 # Code's session records ($CLAUDE_DIR/sessions/<pid>.json, and ~/.claude's when they
 # differ). Each is verified against ps as claude_here does: a dead PID, or one reused
 # since (procStart differs), doesn't count, so a stale record needs no cleaning and
-# nothing is ever deleted. Hooks and headless runs (entrypoint sdk-*) don't count.
+# nothing is ever deleted. Hooks and other print runs (entrypoint sdk-*) don't count;
+# a headless worker's Claude CLI does, from the cap index of the headless host
+# ($JHOME/headless-active/, headless_cap_entries), while its PID and start time match.
 # Read only: nothing here signals a session.
 
 proj_root() { # $1 = a physical path: the nearest directory above it (or it) with a .git, else itself
@@ -97,21 +99,55 @@ $sid"; regm="$regm$sid $m
     fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$sid" "$proj" "$m" "$why" "$st" "$up"
   done < "$tmp" > "$tmp.l"
+  # headless Claude invocations, once each: a session record naming the same process gives way
+  # to the index entry, which knows the model the run was spawned on
+  headless_cap_entries > "$tmp.h"
+  awk -F'\t' 'FILENAME == ARGV[1] { p[$1] = 1; s[$2] = 1; next } !($1 in p) && !($2 in s)' "$tmp.h" "$tmp.l" > "$tmp.n" \
+    && mv "$tmp.n" "$tmp.l"
   cat "$tmp.l"
+  cut -f1-7 "$tmp.h"
   # a spawn counts until a session that started after it shows up in its project, its
-  # run has ended, or JARVIS_PENDING_SEC has passed
+  # run has ended, or JARVIS_PENDING_SEC has passed; a headless one until its own
+  # invocation is in the index (never "some new session in the project")
   for f in "$JHOME"/spawning/*; do
     [ -f "$f" ] || continue
     ep=$(rec_get "$f" epoch); pr=$(rec_get "$f" project); pm=$(rec_get "$f" model); pn=$(rec_get "$f" run)
     case "$ep" in ""|*[!0-9]*) continue ;; esac
     [ $(( $(now) - ep )) -lt "$JARVIS_PENDING_SEC" ] || continue
     if [ -n "$pn" ] && run_ok "$pn" && [ -f "$pr/$STATE/runs/$pn" ] && ! grep -qx 'state: running' "$pr/$STATE/runs/$pn"; then continue; fi
+    if hl_id "$pn"; then
+      awk -F'\t' -v k="hl:$pn:$(rec_get "$f" invocation)" '$8 == k {f = 1} END {exit !f}' "$tmp.h" && continue
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' - "${f##*/}" "$pr" "${pm:-unknown}" pending "${ep}000" "${ep}000"
+      continue
+    fi
     sid=$(awk -F'\t' -v p="$pr" -v t=$(( (ep - 5) * 1000 )) -v used="$used" '
       $5 != "idle" && $3 == p && $6 + 0 >= t && index(used, " " $2 " ") == 0 {print $2; exit}' "$tmp.l")
     if [ -n "$sid" ]; then used="$used $sid "; continue; fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' - "${f##*/}" "$pr" "${pm:-unknown}" pending "${ep}000" "${ep}000"
   done
-  rm -f "$tmp" "$tmp.l"
+  rm -f "$tmp" "$tmp.l" "$tmp.h"
+}
+
+# The headless host's index of live Claude invocations, any checkout's, as claude_active
+# lines: "<cli pid>\t<session>\t<root>\t<model>\tbusy\t<started ms>\t<now ms>\thl:<run>:<invocation>".
+# Each is verified against ps (PID, start time, this user); one whose CLI has gone, or
+# whose PID was reused, is dropped from the index and not counted.
+headless_cap_entries() {
+  local f pid st sid m ep
+  for f in "$JHOME"/headless-active/*; do
+    [ -f "$f" ] || continue
+    case ${f##*/} in *.tmp.*) continue ;; esac
+    [ "$(rec_get "$f" uid)" = "$(id -u)" ] || continue
+    pid=$(rec_get "$f" cli_pid); st=$(rec_get "$f" cli_start)
+    case "$pid" in ""|*[!0-9]*) pid=0 ;; esac
+    if [ "$pid" -le 1 ] || ! same_proc "$pid" "$st"; then rm -f "$f"; continue; fi
+    sid=$(rec_get "$f" session); m=$(rec_get "$f" model); ep=$(rec_get "$f" epoch)
+    case "$m" in fable|opus|sonnet|haiku) ;; *) m=unknown ;; esac
+    case "$ep" in ""|*[!0-9]*) ep=$(now) ;; esac
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "${sid:-hl:$(rec_get "$f" run)}" "$(rec_get "$f" root)" "$m" busy \
+      "${ep}000" "$(now)000" "hl:$(rec_get "$f" run):$(rec_get "$f" invocation)"
+  done
+  return 0
 }
 
 heavy() { case "$1" in opus|fable|unknown) return 0 ;; esac; return 1; } # counts toward the Opus cap
@@ -141,8 +177,10 @@ jarvis_sids() { # $1 = a project root: the session ids of its Jarvis coordinator
 # workers always count, whatever their status, and none counts twice. The machine-wide
 # and Opus caps leave out every repo's Jarvis: they count workers and the user's own
 # sessions (a pending spawn always counts).
+# $1 = a continuation run (cap_claim's check for a headless resume): that run's own OPEN.md
+# slot is left out of the count, so its next invocation replaces it instead of adding one.
 cap_counts() {
-  local all pid sid proj m why rest here=0 here_w=0 hh=0 oth=0 oh=0 open_h=0 roots=$TAB s j
+  local all pid sid proj m why rest here=0 here_w=0 hh=0 oth=0 oh=0 open_h=0 roots=$TAB s j cont=${1:-} line
   CAP_BAND=$(band | cut -f1)
   case "$CAP_BAND" in
     red) CAP_G=$JARVIS_RED_GLOBAL; CAP_O=$JARVIS_RED_OPUS ;;
@@ -178,6 +216,14 @@ LINES
   for m in $(running_lines | sed -n 's/.*· claude\/\([^ ]*\).*/\1/p'); do
     heavy "$(model_canon claude "$m" || echo unknown)" && open_h=$((open_h + 1))
   done
+  if [ -n "$cont" ]; then
+    line=$(running_lines | grep -F "· term $cont ·" | head -n 1)
+    case "$line" in *"· claude/"*)
+      N_OPEN=$((N_OPEN - 1))
+      m=$(printf '%s' "$line" | sed -n 's/.*· claude\/\([^ ]*\).*/\1/p')
+      heavy "$(model_canon claude "$m" || echo unknown)" && [ "$open_h" -gt 0 ] && open_h=$((open_h - 1)) ;;
+    esac
+  fi
   N_HERE=$here; [ "$N_OPEN" -gt "$N_HERE" ] && N_HERE=$N_OPEN
   [ "$open_h" -gt "$hh" ] && hh=$open_h
   [ $((N_OPEN - $(lead_n))) -gt "$here_w" ] && here_w=$((N_OPEN - $(lead_n))) # OPEN.md's workers, without Jarvis
@@ -208,10 +254,16 @@ cap_holders() { # stdin: claude_active lines → "  pid 123 · ~/repo · opus ·
 # instances can't both take the last slot. The launch runs after the lease is let go
 # (a host CLI that starts a daemon would otherwise keep it for good); until the new
 # session's record appears, the pending entry holds its slot.
-# $1 = canonical model, $2 = force (0|1), $3 = brief, $4 = the entry to write.
+# $1 = canonical model, $2 = force (0|1), $3 = brief, $4 = the entry to write, $5 = a
+# headless run resuming (optional): its own slot is replaced, once cap_cont_ok has shown
+# its last invocation is over. The caps themselves are checked as for any spawn.
 cap_claim() {
-  local canon=$1 force=$2 brief=$3 entry=$4 cap="" n lim who f
-  cap_counts
+  local canon=$1 force=$2 brief=$3 entry=$4 cont=${5:-} cap="" n lim who f
+  if [ -n "$cont" ] && ! cap_cont_ok "$cont"; then
+    echo "jarvis: $cont can't take its own slot again: not a running headless Claude run of this checkout whose last invocation has ended" >&2
+    exit 1
+  fi
+  cap_counts "$cont"
   if [ "$N_ALL" -ge "$CAP_G" ]; then
     cap="machine-wide"; n=$N_ALL; lim=$CAP_G
     who=$(printf '%s\n' "$CAP_LINES" | awk -F'\t' -v j="$CAP_JARVIS" 'index(j, " " $2 " ") == 0' | cap_holders)
@@ -249,6 +301,15 @@ cap_claim() {
   done
   printf 'epoch: %s\nproject: %s\nmodel: %s\nbrief: %s\n' "$(now)" "$ROOTP" "$canon" "$brief" > "$entry.tmp" \
     && mv "$entry.tmp" "$entry" || exit 1
+}
+
+cap_cont_ok() { # $1 = run: a running headless Claude run here, its CLI and supervisor gone
+  local d
+  hl_id "$1" && [ -f "$RUNS/$1" ] && [ "$(run_get "$1" host)" = headless ] && [ "$(run_get "$1" agent)" = claude ] \
+    && [ "$(run_get "$1" state)" = running ] || return 1
+  d=$(headless_status "$1") || return 1
+  [ "$(hl_val "$d" .cli.alive)" != true ] && [ "$(hl_val "$d" .supervisor.alive)" != true ] \
+    && case "$(hl_val "$d" .phase)" in exited|interrupted) true ;; *) false ;; esac
 }
 
 dur() { # $1 = seconds: 2d03h, 5h10m, 7m

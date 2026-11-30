@@ -7,7 +7,9 @@
 # --force), the status line and the usage waste signal. A throwaway repo with the
 # template's handoffs/, a fake superset that records what it's sent, and a throwaway
 # HOME, JARVIS_HOME and CLAUDE_CONFIG_DIR. Nothing launches a model; nothing is closed or
-# signalled, which the test checks at the end.
+# signalled, which the test checks at the end. Headless workers (the CLIs' own active
+# time, minutes only for Codex, the pause by interrupt) run in a second throwaway repo
+# with fake claude/codex under the real jarvis-headless.py, closed by the test itself.
 #
 #   eval/budgettest.sh
 # `[ … ]; check "…" $?` reads the test's own status.
@@ -21,7 +23,13 @@ here=$(cd "$(dirname "$0")" && pwd)
 tpl="$here/../plugins/jarvis/skills/setup/templates"
 tmp=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/jarvis-budgettest.XXXXXX")" && pwd -P)
 procs="$tmp/procs"
-trap 'for p in $(cat "$procs" 2>/dev/null); do kill "$p" 2>/dev/null; done; rm -rf "$tmp"' EXIT
+hl_cleanup() { # every headless run the test started, closed by the helper (verified PIDs only)
+  local d
+  for d in "$tmp"/hrepo/handoffs/.jarvis/headless/hl-*; do
+    [ -d "$d" ] && python3 -I "$tmp/hrepo/handoffs/bin/jarvis-headless.py" close --root "$tmp/hrepo" --run "${d##*/}" --grace 1 >/dev/null 2>&1
+  done
+}
+trap 'hl_cleanup; for p in $(cat "$procs" 2>/dev/null); do kill "$p" 2>/dev/null; done; rm -rf "$tmp"' EXIT
 fails=0
 ok() { echo "  ok    $1"; }
 bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
@@ -284,6 +292,87 @@ J spawn handoffs/briefs/a2.md >/dev/null 2>&1; check "a brief's attempts=3 allow
 echo "jarvis usage"
 out=$(J usage --days 1 2>/dev/null)
 printf '%s\n' "$out" | grep -Eq 'over budget \(this repo\): [0-9]+ runs asked for a partial handoff · 1 paused'; check "usage counts the runs that reached a budget among the waste signals" $?
+
+echo "headless workers (the CLI's active time; the pause is an interrupt)"
+if command -v perl >/dev/null 2>&1; then
+hrepo="$tmp/hrepo"
+mkdir -p "$hrepo" "$tmp/hfake" && cd "$hrepo" || exit 1
+git init -q && cp -R "$tpl/handoffs" . \
+  && sed -e 's/{{MAX_CLAUDE}}/50/' -e 's/{{AMBER}}/50/' -e 's/{{RED}}/75/' "$tpl/handoffs/jarvis.conf" > handoffs/jarvis.conf \
+  && printf 'JARVIS_MAX_CLAUDE_GLOBAL=50 JARVIS_MAX_OPUS=50 JARVIS_AMBER_GLOBAL=50 JARVIS_AMBER_OPUS=50 JARVIS_BATCH_SEC=0\nJARVIS_HOST=headless JARVIS_BUDGET_GRACE_MIN=0 JARVIS_STOP_GRACE=2\n' >> handoffs/jarvis.conf \
+  && git add -A && git commit -qm init
+# the fakes pick their behaviour by the brief the helper hands them (JARVIS_BRIEF)
+cat > "$tmp/hfake/codex" <<'EOT'
+#!/bin/bash
+printf '{"type":"thread.started","thread_id":"0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b"}\n{"type":"turn.started"}\n'
+case "${JARVIS_BRIEF##*/}" in
+  h1.md) sleep 3 ;;
+  h4.md) trap '' INT; sleep 30 & c=$!; wait $c ;;   # takes no interrupt
+esac
+printf '{"type":"turn.completed","usage":{"input_tokens":1}}\n'
+EOT
+cat > "$tmp/hfake/claude" <<'EOT'
+#!/bin/bash
+s=""; p=""; for a in "$@"; do [ "$p" = --session-id ] && s=$a; p=$a; done
+printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$s"
+trap 'kill $c 2>/dev/null; exit 130' INT
+sleep 30 & c=$!; wait $c
+EOT
+chmod +x "$tmp/hfake/codex" "$tmp/hfake/claude"
+HJ() { env -u SUPERSET_TERMINAL_ID -u SUPERSET_WORKSPACE_ID PATH="$tmp/hfake:$PATH" handoffs/bin/jarvis "$@"; }
+hdesc() { python3 -I handoffs/bin/jarvis-headless.py describe --root "$hrepo" --run "$1" 2>/dev/null | jq -r "$2"; }
+hwait() { # $1 run, $2 phase: up to 15 s
+  local i=0
+  while [ "$(hdesc "$1" .phase)" != "$2" ] && [ $i -lt 150 ]; do sleep 0.1; i=$((i + 1)); done
+  [ "$(hdesc "$1" .phase)" = "$2" ]
+}
+htick() { HJ watch --once 2>/dev/null; }
+HJ start >/dev/null 2>&1
+
+mk h1 codex gpt-5.6-sol ""
+HJ spawn handoffs/briefs/h1.md >/dev/null 2>&1; h1=$(tid h1)
+case "$h1" in hl-*) hwait "$h1" running ;; *) false ;; esac; check "a Codex worker spawns headless ($h1)" $?
+htick >/dev/null
+hwait "$h1" exited; htick >/dev/null
+tot=$(hdesc "$h1" '.active_sec_total | floor'); w=$(sed -n 's/^work: //p' "$(budfile "$h1")"); hs=$(sed -n 's/^hl_sec: //p' "$(budfile "$h1")")
+[ "$tot" -ge 2 ] && [ "$w" = "$tot" ] && [ "$hs" = "$tot" ]; check "working time is the CLI's own active time, counted once across ticks (work ${w}s = hl_sec = ${tot}s)" $?
+htick >/dev/null; htick >/dev/null; HJ status >/dev/null 2>&1; htick >/dev/null
+[ "$(sed -n 's/^work: //p' "$(budfile "$h1")")" = "$w" ] && [ "$(sed -n 's/^hl_sec: //p' "$(budfile "$h1")")" = "$hs" ]
+check "…and an exited CLI adds nothing, however many ticks and statuses read it" $?
+HJ budget "$h1" 2>/dev/null | grep -q '^0m/90m working (.* since spawn) · USD/context/test budgets unavailable for this CLI$'
+check "a headless Codex worker: USD/context/test budgets unavailable for this CLI" $?
+[ -z "$(reg "$h1" budget_asked)" ]; check "…under its minutes budget: no ask" $?
+
+mk h3 claude claude-opus-5-5 "min=0"
+HJ spawn handoffs/briefs/h3.md >/dev/null 2>&1; h3=$(tid h3)
+hwait "$h3" running; check "a Claude worker over budget from the start (min=0) runs headless" $?
+out=$(htick)
+printf '%s' "$out" | grep -q "worker ${h3:0:8} hit its min budget mid-turn; the ask for a partial handoff couldn't be delivered" \
+  && [ -n "$(reg "$h3" budget_asked)" ] && [ -z "$(reg "$h3" paused)" ]
+check "a running turn takes no ask: Jarvis is told it wasn't delivered" $?
+out=$(htick)
+printf '%s' "$out" | grep -q "worker ${h3:0:8} paused over budget (its turn interrupted)" && [ -n "$(reg "$h3" paused)" ] \
+  && hwait "$h3" interrupted && [ "$(hdesc "$h3" .exit_code)" = 130 ]
+check "past the grace (0 here), no handoff: one interrupt; the turn stopped (130), recorded paused" $?
+htick >/dev/null; [ -z "$(reg "$h3" pause_failed)" ]; check "…once" $?
+HJ budget "$h3" 2>/dev/null | grep -q '0m/0m working .*(over) · USD/context/tests unknown: no transcript of its session found (telemetry warning) · asked for a partial handoff [0-9:]* · paused [0-9:]*$'
+check "…its budget line: over, no transcript (a telemetry warning), asked, paused" $?
+
+mk h4 codex gpt-5.6-sol "min=0"
+HJ spawn handoffs/briefs/h4.md >/dev/null 2>&1; h4=$(tid h4)
+hwait "$h4" running; htick >/dev/null
+cli=$(hdesc "$h4" '.cli.pid'); s=$(date +%s); out=$(htick); e=$(date +%s)
+printf '%s' "$out" | grep -q "worker ${h4:0:8} is over budget with no handoff, and the interrupt left pid $cli" \
+  && [ -n "$(reg "$h4" pause_failed)" ] && [ -z "$(reg "$h4" paused)" ] && [ $((e - s)) -ge 5 ]
+check "a CLI that ignores the interrupt: pause_failed after 5 s, naming its pid" $?
+[ "$(hdesc "$h4" .cli.alive)" = true ]; check "…with no TERM or KILL after it" $?
+HJ close "$h4" >/dev/null 2>&1 && [ "$(hdesc "$h4" .phase)" = closed ] && [ "$(hdesc "$h4" .cli.alive)" = false ]
+check "jarvis close ends it" $?
+HJ close "$h1" >/dev/null 2>&1 && HJ close "$h3" >/dev/null 2>&1; check "…and the exited ones close cleanly" $?
+cd "$repo" || exit 1
+else
+  echo "  skip  headless workers (perl not installed)"
+fi
 
 echo "nothing closed or signalled"
 ! cat "$FAKE_LOG.all" "$FAKE_LOG" | grep -q 'terminals close'; check "no terminal was closed" $?

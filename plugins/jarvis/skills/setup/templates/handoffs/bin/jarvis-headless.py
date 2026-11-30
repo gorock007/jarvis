@@ -52,9 +52,12 @@ which prints nothing.
            One verified SIGINT to the running CLI, then waits for it and its verified
            descendants. → result: paused (0) | pause_failed (1, with remaining); not_running (5).
   close    --root R --run ID [--grace SEC=$JARVIS_STOP_GRACE or 10] [--reap 0|1=$JARVIS_REAP or 1]
+           [--keep PID:START ...]
            Marks closing, TERMs verified descendants (deepest first), CLIs and supervisors,
            waits the grace, KILLs survivors when reap is 1. → closed (0) | remaining (1, the
            run stays closing; run close again). Idempotent; logs and artifacts are kept.
+           --keep leaves that descendant alone (merge: declared under Processes left running);
+           it never spares a CLI or supervisor. → kept[]
   list     --root R            → runs (not closed), jobs (alive) of this checkout
   read     --root R --run ID [--lines N=15]      the last N lines of log.txt, as text
   describe --root R --run ID   → the run, effective_phase, supervisor/cli liveness, exit,
@@ -1070,7 +1073,9 @@ class Supervisor(object):
         self.d = self.run.inv_dir(self.n)
         self.term = None
         signal.signal(signal.SIGTERM, self.on_term)
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        # caught, not ignored: an ignored SIGINT would pass to the CLI across exec, and a CLI that
+        # doesn't set its own handler (a shell script, say) could then never be interrupted
+        signal.signal(signal.SIGINT, lambda s, f: None)
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
 
     def on_term(self, signum, frame):
@@ -1400,6 +1405,9 @@ def close_run(a):
     reap = a.reap if a.reap is not None else int(env_num("JARVIS_REAP", 1))
     table = ps_table()
     procs = live(owned_procs(run, table), table)
+    keep = set(a.keep or [])       # descendants a handoff declared under "Processes left running"; never the CLI
+    kept = [p for p in procs if p["role"] == "descendant" and key(p["pid"], p["start"]) in keep]
+    procs = [p for p in procs if p not in kept]
     order = sorted([p for p in procs if p["role"] == "descendant"], key=lambda p: -p["depth"]) \
         + [p for p in procs if p["role"] == "cli"] + [p for p in procs if p["role"] == "supervisor"]
     audit = []
@@ -1414,7 +1422,7 @@ def close_run(a):
         run.log("=== close: %d owned process(es) still running: %s ===" % (
             len(left), ", ".join(str(p["pid"]) for p in left)))
         out({"ok": False, "error": "failed", "run": run.id, "phase": "closing", "reap": bool(reap),
-             "remaining": [brief_proc(p) for p in left], "signals": audit})
+             "remaining": [brief_proc(p) for p in left], "kept": [brief_proc(p) for p in kept], "signals": audit})
         return EX_FAIL
     with lifecycle_lock(run.dir):
         cur = run.current()
@@ -1427,8 +1435,11 @@ def close_run(a):
         cur.update(phase="closed", closed=now())
         cur["ended"] = cur.get("ended") or now()
         run.save(cur)
+    if kept:
+        run.log("=== close: kept %s, declared under Processes left running ===" % ", ".join(
+            str(p["pid"]) for p in kept))
     run.log("=== run closed · %s ===" % stamp())
-    out({"ok": True, "run": run.id, "closed": True, "signals": audit})
+    out({"ok": True, "run": run.id, "closed": True, "kept": [brief_proc(p) for p in kept], "signals": audit})
     return EX_OK
 
 
@@ -1613,6 +1624,14 @@ class Parser(argparse.ArgumentParser):
         raise Fail(EX_INVALID, message)
 
 
+def keep_arg(v):
+    """close --keep <pid>:<start>: a descendant to leave running, exactly as ps_table records it."""
+    pid, _, start = v.partition(":")
+    if not pid.isdigit() or int(pid) <= 1 or not start or any(c.isspace() for c in start):
+        raise argparse.ArgumentTypeError("not <pid>:<start>: %r" % v)
+    return key(int(pid), start)
+
+
 def parser():
     ap = Parser(prog="jarvis-headless.py", description="The headless host's supervisor and state helper.")
     sub = ap.add_subparsers(dest="cmd")
@@ -1648,6 +1667,7 @@ def parser():
     p.add_argument("--run", required=True)
     p.add_argument("--grace", type=float)
     p.add_argument("--reap", type=int, choices=(0, 1))
+    p.add_argument("--keep", action="append", type=keep_arg)
     cmd("list", list_runs)
     p = cmd("read", read_log)
     p.add_argument("--run", required=True)

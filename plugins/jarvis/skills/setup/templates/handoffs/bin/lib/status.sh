@@ -16,6 +16,7 @@ cmd_start() {
     [ -z "${JARVIS_LEAD_LAUNCHED_AGENT:-}" ] || [ "$JARVIS_LEAD_LAUNCHED_AGENT" = "$(lead_agent)" ] \
       || echo "jarvis: this Jarvis was started as $JARVIS_LEAD_LAUNCHED_AGENT, and $H/jarvis.conf now says $(lead_agent): the user restarts it with handoffs/bin/jarvis lead" >&2
   fi
+  if [ "$HOST" = headless ]; then start_external "$who" "$@"; return; fi
   me=$(host self)
   [ -n "$me" ] || die "host $HOST gives no id for this terminal — run Jarvis in a Superset terminal, an Ultron session or a tmux pane"
   old=$(jarvis_terminal)
@@ -25,6 +26,28 @@ cmd_start() {
   fi
   open_set "Jarvis session" "$me$who"
   mkdir -p "$STATE"
+  cmd_status
+}
+
+# headless: Jarvis stays where the user runs it, a plain terminal or an ADE, with no
+# terminal id. OPEN.md says "external"; the watcher never types into it or clears it, and
+# its alerts wait in jarvis status until jarvis watch --ack. A Claude Jarvis's own session
+# (CLAUDE_CODE_SESSION_ID, when it runs this) is bound in lead.external.json, so its
+# prompt hook and the caps know it; a worker can't claim it.
+start_external() { # $1 = " · agent/model" of a non-Claude lead (or ""), then cmd_start's arguments
+  local who=$1 sid=${CLAUDE_CODE_SESSION_ID:-}
+  [ "${JARVIS_ROLE:-}" != worker ] || die "a worker can't start as Jarvis (JARVIS_ROLE=worker)"
+  [ -n "$who" ] || who=" · claude/${ANTHROPIC_MODEL:-default}"
+  open_set "Jarvis session" "external$who" || die "can't write $OPEN"
+  mkdir -p "$STATE"
+  case "$sid" in *[!A-Za-z0-9_.:-]*) sid="" ;; esac
+  if lead_is_claude && [ -n "$sid" ] && have jq; then
+    jq -n --arg s "$sid" --arg r "$ROOTP" --argjson t "$(now)" '{agent: "claude", session_id: $s, root: $r, ts: $t}' \
+      > "$STATE/lead.external.json.$$" && mv "$STATE/lead.external.json.$$" "$STATE/lead.external.json"
+  else
+    rm -f "$STATE/lead.external.json"
+  fi
+  echo "Jarvis session: external (headless host): workers run without terminals. Nothing wakes or clears this Jarvis automatically and no terminal ownership is checked: the watcher's alerts wait in jarvis status until jarvis watch --ack <token>"
   cmd_status
 }
 
@@ -55,11 +78,13 @@ cmd_status() {
     printf '  %s %s %s' "$(short "$id")" "$(printf '%s' "$line" | awk -F' · ' '{print $2}')" "$(basename "${brief:-?}" .md)"
     if [ -n "$ho" ]; then printf '  → %s (%s)\n' "$ho" "$(field status "$ho")"; else echo; fi
     run_ok "$id" && [ -f "$RUNS/$id" ] && printf '      budget: %s\n' "$(budget_line "$id")"
+    if hl_is "$id"; then status_headless "$id"; continue; fi   # its own summary: no screen to triage
     [ -n "$id" ] && [ -z "$ho" ] && ids="$ids $id"
   done <<EOF
 $(running_lines)
 EOF
   [ $n = 0 ] && echo "  no workers running"
+  status_inbox
 
   if [ -n "$ids" ]; then
     echo "workers still at it:"
@@ -105,11 +130,35 @@ EOF
   cmd_doctor --quiet
 }
 
+status_headless() { # $1 = run: its invocation, process, resume, log path and last four lines
+  local r=$1 d ph ex
+  d=$(headless_status "$r") || { echo "      headless: its state can't be read ($(hl_msg "$d")) — jarvis doctor"; return 0; }
+  ph=$(hl_val "$d" .effective_phase)
+  case "$ph" in
+    running) ph="running pid $(hl_val "$d" .cli.pid)" ;;
+    exited|interrupted) ex=$(hl_val "$d" .exit_code); [ -n "$ex" ] || ex="signal $(hl_val "$d" .signal)"; ph="$ph ($ex)" ;;
+  esac
+  printf '      worker run %s · invocation %s · %s · resume: %s\n' "$r" "$(hl_val "$d" .invocation)" "$ph" \
+    "$(if [ "$(hl_val "$d" .resume.available)" = true ]; then echo available; else hl_val "$d" .resume.reason; fi)"
+  printf '      log: %s\n' "$(hl_val "$d" .log)"
+  headless_read "$r" 40 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 4 | cut -c1-200 | sed 's/^/        /'
+}
+
+status_inbox() { # the watcher's alerts waiting for an external Jarvis, with the token that acknowledges them
+  local ev
+  { jarvis_external || [ "$HOST" = headless ]; } && [ -f "$PENDING" ] || return 0
+  ev=$(pending_get events)
+  [ -n "$ev" ] || return 0
+  echo "alerts waiting for Jarvis (handled? handoffs/bin/jarvis watch --ack $(pending_token)):"
+  printf '%s\n' "$ev" | tr ';' '\n' | sed -e 's/^[[:space:]]*//' -e '/^$/d' -e 's/^/  /'
+}
+
 # A non-Claude Jarvis: its model and idle time, whether the watcher can clear it, and
 # loudly, a quota error its screen or its hooks showed (lead-limit, written by the
 # watcher or jarvis hook lead). A Claude Jarvis: nothing.
 lead_status() {
   local a m e t idle why launched
+  jarvis_external && echo "jarvis: external (headless host): no automatic wake, clear or reset; the watcher's alerts wait here until jarvis watch --ack"
   case "${JARVIS_LEAD_AGENT:-claude}" in
     claude) return 0 ;;
     agy|codex|opencode) ;;
@@ -163,6 +212,8 @@ cmd_lead() {
     fi
     need_host
     me=$(host self)
+    # headless: this plain terminal, with no id; the lead's start marks it external
+    [ "$HOST" = headless ] && me=external
     [ -n "$me" ] || die "host $HOST gives no id for this terminal — run jarvis lead in a Superset terminal, an Ultron session or a tmux pane"
     old=$(jarvis_terminal)
     if [ -n "$old" ] && [ "$old" != "$me" ] && host list | grep -qxF "$old"; then

@@ -13,6 +13,8 @@
 # one of this repo's briefs, or that shares a process group with one when the
 # group has no terminal (a Bash-tool group, never an interactive shell's).
 # Nothing else is listed or stopped: no matching by name, no other session's.
+# A headless worker's are what its supervisor recorded as descendants of its CLI, each
+# verified by PID and start time (headless_leftovers); a process found both ways counts once.
 
 SPAWN_RE="You are a Jarvis worker\\. Read AGENTS\\.md, then do the task in "
 
@@ -124,10 +126,53 @@ show_procs() { # stdin: owned_procs lines; one line per process tree, its childr
     }'
 }
 
+# owned_procs lines for a headless run's live recorded descendants, its run as the
+# session field: never its CLI or supervisor, nor this command or anything above it.
+# $1 = run, $2 = only when its CLI has exited (1) or always (0).
+headless_leftovers() {
+  local r=$1 d pid st anc
+  d=$(headless_status "$r") || return 0
+  [ "${2:-0}" = 0 ] || ! headless_alive "$r" "$d" || return 0
+  anc=" $(ancestors)"
+  printf '%s' "$d" | jq -r '.descendants[]? | "\(.pid) \(.start)"' 2>/dev/null | while read -r pid st; do
+    case "$anc" in *" $pid "*) continue ;; esac
+    same_proc "$pid" "$st" || continue
+    ps -ww -o pid=,pgid=,ppid=,etime=,%cpu=,command= -p "$pid" 2>/dev/null \
+      | awk -v r="$r" 'NF >= 6 { c = $0; for (k = 0; k < 5; k++) sub(/^[ \t]*[^ \t]+[ \t]+/, "", c); print r, $1, $2, $3, $4, $5, c }'
+  done
+}
+
+hl_runs_of() { # $1 = brief, or empty for every brief: "<brief> <run>" for each headless run record not simply over
+  local f r
+  for f in "$RUNS"/hl-*; do
+    [ -f "$f" ] || continue
+    r=${f##*/}
+    hl_is "$r" || continue
+    [ -z "${1:-}" ] || [ "$(run_get "$r" brief)" = "$1" ] || continue
+    echo "$(run_get "$r" brief) $r"
+  done
+}
+
+no_pids() { # $1 = owned_procs lines, $2 = more of them: $1 without a PID $2 has
+  printf '%s\n' "$1" | awk -v x=" $(printf '%s\n' "$2" | awk 'NF {print $2}' | tr '\n' ' ') " 'NF && index(x, " " $2 " ") == 0'
+}
+
 declared_pids() { # the PIDs a handoff lists under "## Processes left running"
   [ -f "$1" ] || return 0
   awk '/^## /{on = ($0 ~ /^## Processes left running/); next} on && /^[[:space:]]*[-*] /' "$1" \
     | sed -E 's/^[[:space:]]*[-*][[:space:]]+`?([Pp][Ii][Dd][[:space:]]*)?//' | grep -oE '^[0-9]+' || true
+}
+
+headless_declared() { # $1 = run, $2 = its handoff: "<pid>:<start>" of each live recorded descendant in the process group of a declared PID
+  local procs keep pid st
+  keep=$(declared_pids "$2")
+  [ -n "$keep" ] || return 0
+  procs=$(headless_leftovers "$1" 0)
+  [ -n "$procs" ] || return 0
+  keep=" $(no_pids "$procs" "$(drop_declared "$procs" "$keep")" | awk '{print $2}' | tr '\n' ' ')"
+  headless_procs "$1" | while read -r pid st _; do
+    case "$keep" in *" $pid "*) echo "$pid:$st" ;; esac
+  done
 }
 
 drop_declared() { # $1 = owned_procs lines, $2 = declared PIDs: the lines outside their process groups
@@ -189,11 +234,14 @@ kept_of() { # $1 = owned_procs lines, $2 = declared PIDs: those among the proces
 # merge, after the commit: what the worker left running. $1 brief, $2 its
 # handoff, $3 1 = its terminal was just closed
 merge_leftovers() {
-  local sids procs keep
+  local sids procs="" keep hp="" r
+  for r in $(hl_runs_of "$1" | awk '{print $2}'); do hp="$hp$(headless_leftovers "$r" 1)
+"; done
+  hp=$(printf '%s\n' "$hp" | awk 'NF')
   sids=$(worker_sessions "$1" | awk '{print $2}')
-  [ -n "$sids" ] || return 0
   # shellcheck disable=SC2086
-  procs=$(owned_procs $sids)
+  [ -n "$sids" ] && procs=$(owned_procs $sids)
+  procs=$(printf '%s\n%s\n' "$(no_pids "$procs" "$hp")" "$hp" | awk 'NF')
   [ -n "$procs" ] || return 0
   if [ "$3" = 1 ] && [ "$JARVIS_REAP" = 1 ]; then
     keep=$(declared_pids "$2")
@@ -208,7 +256,7 @@ merge_leftovers() {
 }
 
 cmd_leftovers() {
-  local brief="" stop=0 force=0 mine=0 quiet=0 map b sids procs open="" listed any=0 state term keep
+  local brief="" stop=0 force=0 mine=0 quiet=0 map hmap hp b r sids procs open="" listed any=0 state term keep
   while [ $# -gt 0 ]; do
     case "$1" in
       --stop) stop=1; shift ;;
@@ -220,8 +268,17 @@ cmd_leftovers() {
   done
 
   if [ $mine = 1 ]; then
-    [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || die "no CLAUDE_CODE_SESSION_ID here: --mine lists a Claude Code session's own processes"
-    procs=$(owned_procs "$CLAUDE_CODE_SESSION_ID")
+    # a headless worker: what its supervisor recorded under its CLI (its own run only, and only
+    # this invocation's generation when given); a Claude Code session: its scratch folder's
+    procs=""
+    if hl_id "${JARVIS_RUN:-}"; then
+      [ -z "${JARVIS_HEADLESS_GENERATION:-}" ] || [ "$(hl_val "$(headless_status "$JARVIS_RUN")" .generation)" = "$JARVIS_HEADLESS_GENERATION" ] \
+        || die "JARVIS_RUN=$JARVIS_RUN is past this invocation (generation $JARVIS_HEADLESS_GENERATION): nothing listed"
+      procs=$(headless_leftovers "$JARVIS_RUN" 0)
+    fi
+    [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] && procs=$(printf '%s\n%s\n' "$procs" "$(no_pids "$(owned_procs "$CLAUDE_CODE_SESSION_ID")" "$procs")" | awk 'NF')
+    [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || hl_id "${JARVIS_RUN:-}" \
+      || die "no CLAUDE_CODE_SESSION_ID or headless JARVIS_RUN here: --mine lists a worker session's own processes"
     [ -n "$procs" ] || { echo "nothing this session started is still running (this command aside)"; return 0; }
     echo "still running from this session's scratch folder:"
     printf '%s\n' "$procs" | show_procs
@@ -232,14 +289,41 @@ cmd_leftovers() {
   [ $force = 1 ] && [ -z "$brief" ] && die "--force needs a brief: jarvis leftovers <brief> --stop --force"
   [ -z "$brief" ] || [ -f "$brief" ] || die "usage: jarvis leftovers [<handoffs/briefs/file.md>] [--stop [--force]] | --mine [--stop]"
   map=$(worker_sessions "$brief")
-  [ -n "$map" ] || { [ $quiet = 1 ] || echo "nothing left running by ${brief:-any worker}"; return 0; }
+  hmap=$(hl_runs_of "$brief")
+  [ -n "$map$hmap" ] || { [ $quiet = 1 ] || echo "nothing left running by ${brief:-any worker}"; return 0; }
+
+  # headless runs first: their recorded descendants, while the run's CLI isn't running
+  hp=""
+  while read -r b r; do
+    [ -n "$r" ] || continue
+    procs=$(headless_leftovers "$r" 0)
+    [ -n "$procs" ] || continue
+    hp="$hp$procs
+"
+    if headless_alive "$r"; then state=running; else state=over; fi
+    [ $quiet = 1 ] && [ "$state" = running ] && continue
+    [ $quiet = 1 ] && [ -z "$(drop_declared "$procs" "$(declared_pids "$(handoff_of "$b")")")" ] && continue
+    [ $quiet = 1 ] && [ $any = 0 ] && echo "left running by closed workers (stop: handoffs/bin/jarvis leftovers <brief> --stop):"
+    any=1
+    echo "  $b (headless run $(short "$r"), its turn $state):"
+    printf '%s\n' "$procs" | show_procs
+    [ $stop = 1 ] || continue
+    if [ "$state" = running ] && [ $force = 0 ]; then
+      echo "    not stopped: its turn is running and may still be using them. Interrupt or close it first, or --force"
+      continue
+    fi
+    keep=""; [ $force = 1 ] || keep=$(declared_pids "$(handoff_of "$b")")
+    echo "    $(stopped_line "$(stop_procs "$procs" "$keep")" "$(kept_of "$procs" "$keep")")"
+  done <<EOF
+$hmap
+EOF
 
   listed=0
   [ -n "$HOST" ] && open=$(host list 2>/dev/null) && listed=1
-  for b in $(printf '%s\n' "$map" | awk '{print $1}' | sort -u); do
+  for b in $(printf '%s\n' "$map" | awk 'NF {print $1}' | sort -u); do
     sids=$(printf '%s\n' "$map" | awk -v b="$b" '$1 == b {print $2}')
     # shellcheck disable=SC2086
-    procs=$(owned_procs $sids)
+    procs=$(no_pids "$(owned_procs $sids)" "$hp")
     [ -n "$procs" ] || continue
     term=$(brief_terminal "$b")
     if [ $listed = 0 ]; then state=unknown

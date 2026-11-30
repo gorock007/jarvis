@@ -13,6 +13,10 @@
 # --force (logged). A brief's "budget: min=120 usd=25 ctx=350k tests=8 attempts=3"
 # header line overrides the defaults; `jarvis budget <run> usd=30` overrides those for
 # one run and re-arms its ask and pause.
+# A headless worker's working minutes are the seconds its CLI processes ran, summed over
+# its invocations by their supervisor (budget_headless): thinking in silence counts, an
+# exited turn waiting for answers doesn't. Its pause is one SIGINT to the running CLI
+# (jarvis-headless.py interrupt), never TERM or KILL.
 # $STATE/budget/<run> holds what the watcher counted (key: value lines, as a run);
 # <run>.json the transcripts' byte offsets and running totals, kept by
 # cc_usage_audit.py --budget, so each read takes only what was appended.
@@ -108,6 +112,19 @@ budget_screen() { # $1 = run, $2 = its screen's checksum: a tick in which the sc
   fi
 }
 
+# A headless run's working time: the helper's active_sec_total only grows while a CLI
+# runs, and is the same however often it's read; the last value counted is kept (hl_sec),
+# so only what's new is added, however many ticks, statuses or watcher restarts read it.
+budget_headless() { # $1 = run, $2 = its describe JSON (optional)
+  local r=$1 tot last work
+  tot=$(headless_budget_clock "$r" "${2:-}") || return 0
+  last=$(bud_get "$r" hl_sec); work=$(bud_get "$r" work)
+  case "$last" in ""|*[!0-9]*) last=0 ;; esac
+  case "$work" in ""|*[!0-9]*) work=0 ;; esac
+  [ "$tot" -gt "$last" ] || return 0
+  bud_set "$r" work $((work + tot - last)) hl_sec "$tot" changed "$(now)"
+}
+
 # shellcheck disable=SC2034
 budget_use() { # $1 = run: U_min U_usd U_ctx U_tests (U_usd empty: no transcript read yet) and its limits
   local r=$1 w
@@ -145,7 +162,8 @@ budget_reached() { # after budget_use: "<which>: <used>/<limit>" for the first b
 hm() { date -r "$1" +%H:%M 2>/dev/null || date -d "@$1" +%H:%M; } # $1 = epoch
 
 budget_line() { # $1 = run: "42m/90m working (1h50m since spawn) · $6.1/$15 · ctx 180k/300k · tests 1/6"
-  local r=$1 sp k s x
+  local r=$1 sp k s x hl=0
+  hl_is "$r" && hl=1 && budget_headless "$r"
   budget_measure "$r" now
   budget_use "$r"
   sp=$(run_get "$r" spawned)
@@ -159,12 +177,17 @@ budget_line() { # $1 = run: "42m/90m working (1h50m since spawn) · $6.1/$15 · 
         budget_hit $k && x="$x (over)"
         s="$s · $x"
       done
+    elif [ $hl = 1 ]; then
+      s="$s · USD/context/tests unknown: no transcript of its session found (telemetry warning)"
     else
       s="$s · no transcript found yet"
     fi
+  elif [ $hl = 1 ]; then
+    s="$s · USD/context/test budgets unavailable for this CLI"
   fi
   x=$(run_get "$r" budget_asked); [ -n "$x" ] && s="$s · asked for a partial handoff $(hm "$x")"
   x=$(run_get "$r" paused); [ -n "$x" ] && s="$s · paused $(hm "$x")"
+  x=$(run_get "$r" pause_failed); [ -n "$x" ] && s="$s · pause FAILED $(hm "$x")"
   printf '%s\n' "$s"
 }
 
@@ -183,6 +206,7 @@ budget_handoff() { # $1 = brief, $2 = epoch, $3 = 0: skip blocked ones: a handof
 budget_tick() {
   local r=$1 brief asked over t ch sp
   run_ok "$r" && [ -f "$RUNS/$r" ] && [ "$(run_get "$r" state)" = running ] || return 0
+  if hl_is "$r"; then budget_tick_headless "$r"; return 0; fi
   [ -n "$2" ] && budget_screen "$r" "$(printf '%s' "$2" | cksum | cut -d' ' -f1)"
   t=$(now); brief=$(run_get "$r" brief)
   sp=$(run_get "$r" spawned); case "$sp" in ""|*[!0-9]*) sp=0 ;; esac
@@ -214,6 +238,47 @@ budget_tick() {
     run_set "$r" pause_failed "$t"
     printf " worker %s is over budget with no handoff, and its terminal took no Escape — read it;" "$(short "$r")"
   fi
+}
+
+# budget_tick for a headless run: active time from its supervisor's clock; the ask goes
+# out as a send, which a running turn refuses (busy: Jarvis is told it wasn't delivered)
+# and an exited one, now over budget, refuses too: no paid turn is started for it. After
+# the grace, a CLI still running with no handoff gets one verified SIGINT; paused only
+# once it and its tool processes are seen gone, else pause_failed, naming what's left.
+budget_tick_headless() { # $1 = run
+  local r=$1 d brief asked over t sp out rc=0
+  d=$(headless_status "$r") || return 0
+  budget_headless "$r" "$d"
+  t=$(now); brief=$(run_get "$r" brief)
+  sp=$(run_get "$r" spawned); case "$sp" in ""|*[!0-9]*) sp=0 ;; esac
+  asked=$(run_get "$r" budget_asked)
+  if [ -z "$asked" ]; then
+    budget_handoff "$brief" "$sp" 0 >/dev/null && return 0
+    budget_measure "$r"
+    budget_use "$r"
+    over=$(budget_reached) || return 0
+    run_set "$r" budget "${over%%:*} ${over#*: } $t" budget_asked "$t"
+    if headless_alive "$r" "$d"; then
+      printf " worker %s hit its %s budget mid-turn; the ask for a partial handoff couldn't be delivered (headless: a running turn takes no message) — it is interrupted after %s min without a handoff;" \
+        "$(short "$r")" "${over%%:*}" "$JARVIS_BUDGET_GRACE_MIN"
+    else
+      printf ' worker %s hit its %s budget with its turn over; no new turn is started for the ask — read its log;' "$(short "$r")" "${over%%:*}"
+    fi
+    return 0
+  fi
+  [ -z "$(run_get "$r" paused)$(run_get "$r" pause_failed)" ] || return 0
+  [ $(( t - asked )) -ge $(( JARVIS_BUDGET_GRACE_MIN * 60 )) ] || return 0
+  budget_handoff "$brief" "$asked" >/dev/null && return 0
+  headless_alive "$r" "$d" || return 0
+  out=$(hl interrupt "--run=$r" 2>/dev/null) || rc=$?
+  case $rc in
+    0) run_set "$r" paused "$t"
+       printf ' worker %s paused over budget (its turn interrupted), no handoff — read its log;' "$(short "$r")" ;;
+    5) return 0 ;;   # its turn ended meanwhile
+    *) run_set "$r" pause_failed "$t"
+       printf ' worker %s is over budget with no handoff, and the interrupt left pid %s running — read it;' "$(short "$r")" \
+         "$(hl_val "$out" '[.remaining[]?.pid | tostring] | join(", ")')" ;;
+  esac
 }
 
 # spawn: a brief whose run blew its budget, or that has used its attempts, is respawned
