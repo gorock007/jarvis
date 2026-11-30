@@ -121,8 +121,8 @@ On Superset or Ultron, the start command differs: see
 ## Jarvis on another agent
 
 Jarvis itself can run on Claude Code (the default), agy, Codex or OpenCode.
-We recommend Claude Opus 5.5, or Gemini Neon on agy; Neon as Jarvis is
-experimental until a live trial passes. Set `JARVIS_LEAD_AGENT` (and
+We recommend Claude Opus 5.5, or Gemini Neon on agy (opt-in: Claude Code
+stays the default). Set `JARVIS_LEAD_AGENT` (and
 `JARVIS_LEAD_MODEL`) in `handoffs/jarvis.conf`, then start it from the repo
 root in the terminal it is to run in:
 

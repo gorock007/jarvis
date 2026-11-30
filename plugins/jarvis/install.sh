@@ -128,7 +128,7 @@ default_model() {
   case "$1" in claude) echo claude-opus-5-5 ;; agy) echo gemini-4-neon-high ;; codex) echo gpt-6-astra ;; *) echo "" ;; esac
 }
 model_note() {
-  case "$1" in claude) echo " (recommended)" ;; agy) echo " (recommended, experimental: Neon as Jarvis hasn't passed a live trial yet)" ;; *) echo "" ;; esac
+  case "$1" in claude) echo " (recommended)" ;; agy) echo " (recommended)" ;; *) echo "" ;; esac
 }
 opencode_models() { # the ids `opencode models` lists (it calls no model), cut off after 30 s
   if have perl; then perl -e 'alarm shift; exec @ARGV or exit 127' 30 opencode models </dev/null 2>/dev/null

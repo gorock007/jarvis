@@ -242,8 +242,7 @@ On any host, Jarvis then runs `handoffs/bin/jarvis watch --start` once.
 A repo can run Jarvis itself on agy, Codex or OpenCode instead of Claude
 Code. Claude stays the default, and nothing changes for a repo that doesn't
 opt in. The recommended leads are Claude Opus 5.5 (the default) or Gemini
-Neon on agy. **Neon as Jarvis is experimental** until a live trial passes:
-try it in a throwaway repo first. A Codex or OpenCode Jarvis has passed only
+Neon on agy (opt-in). A Codex or OpenCode Jarvis has passed only
 offline tests with fake CLIs.
 
 Pick the lead in `handoffs/jarvis.conf`:

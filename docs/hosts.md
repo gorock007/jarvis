@@ -54,8 +54,7 @@ prompt, or freezes.
 
 Jarvis itself runs on Claude Code by default. A repo can run it on agy,
 Codex or OpenCode instead. We recommend Claude Opus 5.5, or Gemini Neon on
-agy; Neon as Jarvis is **experimental** until a live trial passes, so try it
-in a throwaway repo first. Set it in `handoffs/jarvis.conf`:
+agy (opt-in: Claude Code stays the default). Set it in `handoffs/jarvis.conf`:
 
 ```bash
 JARVIS_LEAD_AGENT=agy            # claude (default), agy, codex or opencode

@@ -62,7 +62,7 @@ uses, copies the run skill a Codex or OpenCode Jarvis reads to
 | Flag | What it sets |
 | --- | --- |
 | `--lead claude\|agy\|codex\|opencode` | The agent Jarvis runs on. Default: `claude` if it's installed, else `codex`, `agy`, `opencode`, in that order. |
-| `--lead-model <id>` | Jarvis's model. Defaults: claude `claude-opus-5-5`, agy `gemini-4-neon-high` (experimental), codex `gpt-6-astra`. OpenCode has none: give `provider/model`. |
+| `--lead-model <id>` | Jarvis's model. Defaults: claude `claude-opus-5-5`, agy `gemini-4-neon-high`, codex `gpt-6-astra`. OpenCode has none: give `provider/model`. |
 | `--workers a,b` | The agents workers may run on, comma-separated. |
 | `--host superset\|ultron\|tmux` | The host the workers run on. |
 | `--checks "<cmd>"` | The checks workers run before handing off. |
@@ -104,8 +104,8 @@ At the end it prints the changed-file list, any "do by hand" items, and the
 `jarvis:` line from `jarvis status`. For an agy lead, it also prints (but does
 not run) `agy plugin install <plugin>`.
 
-Recommended leads: Claude Opus 5.5, or Gemini Neon on agy. Neon as Jarvis
-is experimental until a live trial passes. How each lead starts, and what
+Recommended leads: Claude Opus 5.5, or Gemini Neon on agy (opt-in: Claude
+Code stays the default). How each lead starts, and what
 it lacks next to a Claude Jarvis: [Jarvis on another agent](hosts.md#jarvis-on-another-agent).
 
 ## Check that it installed

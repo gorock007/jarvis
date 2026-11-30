@@ -185,7 +185,7 @@ echo "agy lead"
 F=$(fakes agy tmux); newrepo "Cargo.toml=[package]"
 inst "$F" --yes
 [ $RC = 0 ] && conf JARVIS_LEAD_AGENT=agy && grep -q '^JARVIS_LEAD_MODEL=gemini-4-neon-high ' "$R/handoffs/jarvis.conf" && conf JARVIS_HOST=tmux; check "agy only: lead agy/gemini-4-neon-high, host tmux" $?
-said "recommended, experimental"; check "the model is shown as recommended, experimental" $?
+said "gemini-4-neon-high (recommended)"; check "the model is shown as recommended" $?
 said "agy plugin install $root/plugins/jarvis" && ! grep -q 'plugin install' "$FAKE_LOG"; check "prints agy plugin install <the plugin folder>, doesn't run it" $?
 grep -qF '`cargo test`' "$R/AGENTS.md"; check "checks inferred from Cargo.toml: cargo test" $?
 [ ! -e "$R/handoffs/skills" ] && [ ! -e "$R/.claude" ]; check "no skill copy (agy reads the plugin) and no .claude/" $?

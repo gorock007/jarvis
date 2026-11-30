@@ -267,7 +267,7 @@ A repo may run Jarvis itself on agy, Codex or OpenCode:
 agy `gemini-4-neon-high`, codex `gpt-6-astra`, opencode a required
 `provider/model`), started with `handoffs/bin/jarvis lead`. It is a per-repo
 choice; Claude stays the default. Recommended: Claude Opus 5.5, or Neon on
-agy (experimental until a live trial passes). Never Fable. Routing the
+agy (opt-in). Never Fable. Routing the
 workers doesn't change: the band and caps are still the Claude fleet's, and
 a non-Claude Jarvis doesn't count toward them. 3c's sole-review ruling
 names a Neon Jarvis; it gives no free model sole review.
