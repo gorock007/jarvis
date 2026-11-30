@@ -1,9 +1,14 @@
 # FAQ and troubleshooting
 
 **`jarvis: no host`**
-Jarvis isn't running in a Superset terminal, an Ultron session or inside tmux. Start it in one
-of them (see [Start Jarvis](hosts.md#start-jarvis)), or set `JARVIS_HOST` in
-`handoffs/jarvis.conf`.
+When you're outside Superset, Ultron and tmux (and `JARVIS_HOST` is unset),
+`jarvis` now defaults to the built-in `headless` host. A host error now happens
+only if an explicit `JARVIS_HOST` in `handoffs/jarvis.conf` fails (configured
+hosts never fall back to another) or if the `headless` prerequisites
+(`python3`, `perl`, `jq`) are missing on `PATH` — including `install.sh: no
+host for the workers` when no terminal host is present either. Start Jarvis in
+Superset, Ultron or tmux, fix `JARVIS_HOST`, or install `python3`, `perl` and
+`jq` for headless (see [Start Jarvis](hosts.md#start-jarvis)).
 
 **A worker won't start: "unknown model"**
 Your host doesn't accept that model ID. The error lists the IDs it does
@@ -121,6 +126,21 @@ stop. `jarvis leftovers <brief> --stop` stops one worker's leftovers by
 hand. It refuses while that worker's terminal is open. Codex and OpenCode
 workers have no such folder, so they stop their own processes by PID, as
 `AGENTS.md` asks.
+
+**Can I run Jarvis without Superset, Ultron or tmux?**
+Yes, with the built-in `headless` host (the default when none of those terminal
+hosts is active, or set `JARVIS_HOST=headless`). It needs `python3`, `perl` and
+`jq` on `PATH` and runs `claude`, `codex`, `opencode` and `agy` workers as
+supervised background processes (`hl-…` runs) whose conversations can be
+resumed with `jarvis send` once a turn exits (sending while busy is refused).
+The tradeoff: Jarvis runs in your plain terminal or ADE (`Jarvis session:
+external`), so nothing wakes or idle-clears it automatically. Start the
+background watcher with `handoffs/bin/jarvis watch --start` (stop it with
+`handoffs/bin/jarvis watch --stop`), read queued alerts in
+`handoffs/bin/jarvis status`, and clear a handled batch with
+`handoffs/bin/jarvis watch --ack <token>`. See
+[Start Jarvis](hosts.md#start-jarvis) and
+[Headless workers](lifecycle.md#headless-workers).
 
 **Can I use it without Codex?**
 Yes. Everything except media and computer-use tasks runs on Claude. Without

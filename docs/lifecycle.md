@@ -15,7 +15,7 @@ something to act on.
 
 **Workers have budgets.** Each running Claude worker gets 90 working
 minutes (time its screen changed), about $15 of estimated cost, 300k of
-context, 6 failed test runs and 2 attempts per brief. Codex and OpenCode
+context, 6 failed test runs and 2 attempts per brief. Codex, OpenCode and agy
 workers get minutes and attempts. Past one, `jarvis watch` types a single
 message into the worker's terminal asking for a partial handoff. If it keeps
 working with none after 10 minutes, the watcher presses Escape and wakes
@@ -27,6 +27,43 @@ that hit its budget, or has used its attempts, is refused on respawn until
 Jarvis sharpens or splits it and spawns with `--after` its handoff
 (`--force` passes this and is logged). `jarvis status` shows each worker's
 use on one line.
+
+## Headless workers
+
+On the built-in `headless` host there is no terminal or live screen, so a few
+lifecycle rules differ:
+
+- **Logical run (`hl-…`) vs invocation.** A worker's ID is its run (`hl-<16
+  hex>`), which outlives individual CLI processes. Each `jarvis send` after a
+  turn exits starts the next **invocation** on the same saved conversation, run
+  record and budget. An exited run stays open and readable until `jarvis merge`
+  or `jarvis close`.
+- **Active-time budgets.** `min` counts only the seconds the worker's CLI
+  actually ran (summed across invocations by its supervisor), so time spent
+  exited waiting for answers adds nothing. Claude transcripts still feed `usd`,
+  `ctx` and `tests` (missing transcripts warn rather than reading `$0`); Codex,
+  OpenCode and agy report `USD/context/test budgets unavailable for this CLI`.
+- **SIGINT pause and `pause_failed`.** Because a running headless turn refuses
+  messages as `busy`, a mid-turn budget hit alerts Jarvis that the ask couldn't
+  be delivered (and an already-exited run starts no new turn for the ask).
+  After the grace period (`JARVIS_BUDGET_GRACE_MIN`), if the CLI is still
+  running with no handoff, the watcher sends one verified SIGINT (`jarvis
+  send <run> --keys esc`). The run is marked `paused` only if the CLI and its
+  recorded processes exit within 5 seconds; otherwise it records `pause_failed`
+  naming what is still alive, with no TERM/KILL escalation.
+- **Close vs merge and leftovers.** The supervisor polls and records descendant
+  processes (PID, start time, UID, parent) every 250 ms and re-checks identity
+  before any signal. `jarvis merge` passes `--keep <pid>:<start>` so processes
+  declared under **Processes left running** survive the merge, while
+  `jarvis close` cancels the entire recorded tree. Descendants that double-fork
+  and detach before the first 250 ms poll are never recorded: `jarvis doctor`
+  and `jarvis leftovers` report them as unverified rather than killing them.
+- **`jarvis doctor`.** An exited headless run waiting for review or a reply is
+  treated as open (`exited`), **not** lost. Doctor separates `active`,
+  `exited`, `orphaned` (supervisor gone, CLI alive), `unknown` (vanished with
+  no result), `closing` (left processes; close again), `finished` and `missing`
+  runs, and `--apply` never stops a running invocation just because a handoff
+  exists.
 
 **Heavy suites take turns.** Workers run targeted checks (unit tests, lint,
 typecheck) freely. Suites your repo marks heavy (Docker, e2e, the full

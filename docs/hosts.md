@@ -45,10 +45,15 @@ ultron agent spawn --role jarvis --agent claude --model claude-opus-5-5 --effort
 
 Then talk to it in the Ultron app. Workers show up there as sessions.
 
-On any host Jarvis then starts the watcher (`handoffs/bin/jarvis watch
---start`). It's a plain loop with no model, so it costs no tokens. It wakes
-Jarvis when a handoff lands, or when a worker hits a usage limit, sits at a
-prompt, or freezes.
+**Headless (any plain terminal or ADE, without Superset, Ultron or tmux)**, from the repo root:
+
+```bash
+claude --model claude-opus-5-5 --effort high 'You are Jarvis. Use the jarvis:run skill: read handoffs/JARVIS.md and handoffs/OPEN.md, run handoffs/bin/jarvis start, then tell me what is open.'
+```
+
+Or open an ADE in the repo root and send the same first message. On headless, `jarvis start` writes `Jarvis session: external · <agent>/<model>` in `OPEN.md`, workers run as supervised background processes (needing `python3`, `perl` and `jq`), and `handoffs/bin/jarvis watch --start` runs the watcher as a background job (stop it with `handoffs/bin/jarvis watch --stop`). Because nothing can type into an arbitrary terminal or ADE, Jarvis is **not** woken or idle-cleared automatically: watcher alerts queue in an inbox shown by `handoffs/bin/jarvis status` with a token, and `handoffs/bin/jarvis watch --ack <token>` clears that batch once handled (if new alerts arrived meanwhile, the batch is kept).
+
+On Superset, Ultron and tmux, Jarvis starts the watcher (`handoffs/bin/jarvis watch --start`) in a terminal of its own. It's a plain loop with no model, so it costs no tokens, and it wakes Jarvis automatically when a handoff lands, or when a worker hits a usage limit, sits at a prompt, or freezes. On headless, `watch --start` runs that same loop in the background and queues those alerts for `jarvis status` / `jarvis watch --ack <token>`.
 
 ## Jarvis on another agent
 
@@ -63,13 +68,17 @@ JARVIS_LEAD_EFFORT=              # codex only; empty = high
 JARVIS_LEAD_PERMISSIONS=full     # full: Jarvis runs commands without asking; ask: its CLI asks
 ```
 
-Then, from the repo root, in the tmux pane or Superset terminal Jarvis is to
-run in:
+Then, from the repo root, in the tmux pane, Superset terminal, or (on headless)
+plain terminal Jarvis is to run in:
 
 ```bash
 handoffs/bin/jarvis lead --print   # shows the launch, starts nothing
 handoffs/bin/jarvis lead           # starts Jarvis in this terminal
 ```
+
+On headless, if you are already in an ADE running that agent in the repo, you
+can instead tell it to follow `handoffs/JARVIS.md` and the `jarvis:run` skill
+(it then has no lead hooks).
 
 - **agy** needs the jarvis plugin installed into it once: `agy plugin import
   claude`, or `agy plugin install <the jarvis plugin's folder>`.
@@ -89,22 +98,39 @@ A non-Claude Jarvis doesn't count toward the Claude caps. It has no prompt
 guard or statusline, `jarvis usage` doesn't price its turns, and the watcher
 watches its screen for that CLI's quota error and says so loudly. Any Fable
 model is refused. The full list:
-[`hosts.md`, "Jarvis on another agent"](https://github.com/gorock007/jarvis/blob/main/plugins/jarvis/skills/run/references/hosts.md#jarvis-on-another-agent-agy-codex-or-opencode).
+[`hosts.md`, "Jarvis on another agent"](../plugins/jarvis/skills/run/references/hosts.md#jarvis-on-another-agent-agy-codex-or-opencode).
 
 ## Hosts and agents
 
-Jarvis keeps two things apart: the **host**, which runs worker terminals,
+Jarvis keeps two things apart: the **host**, which runs workers,
 and the **agent**, which is the CLI inside each one.
+
+When `JARVIS_HOST` is unset in `handoffs/jarvis.conf`, `handoffs/bin/jarvis`
+detects the host in order: **Superset → Ultron → tmux → headless** (as the last
+default). A host set explicitly in `JARVIS_HOST` never falls back to another if
+it fails. Commands targeting an `hl-…` run ID always route to `headless`.
 
 | Host | Picked when | Workers run as |
 | --- | --- | --- |
 | Superset | `$SUPERSET_WORKSPACE_ID` is set (a Superset terminal) | Superset terminals: `superset terminals create` for agy, `superset agents create` for other agents |
 | Ultron | `$ULTRON_SESSION_ID` is set (an Ultron session) | Ultron sessions, via `ultron agent spawn`; a chat Jarvis is read and woken through `ultron chat` |
 | tmux | `$TMUX` is set (inside tmux) | windows in Jarvis's tmux session, tagged so Jarvis only closes its own |
+| headless | last default when none of the above is set, or `JARVIS_HOST=headless` (needs `python3`, `perl` and `jq`) | supervised background processes (`hl-…` runs) managed by `handoffs/bin/jarvis-headless.py`; each run stays open and readable after exit until merge or close |
 | your own | `JARVIS_HOST=<name>` in `handoffs/jarvis.conf` | whatever `handoffs/bin/hosts/<name>.sh` does: seven functions (`self`, `spawn`, `run`, `list`, `read`, `send`, `close`) |
 
 Every command works the same on each host: `jarvis spawn | read | send |
-close | watch --start`. The skills only use those, never a host's own CLI.
+close | watch --start` (plus `jarvis watch --ack <token>` and `jarvis watch
+--stop` on headless). The skills only use those, never a host's own CLI.
+
+On **headless**, `jarvis send <run> "<text>"` starts the next invocation on the
+worker's saved conversation once its turn has exited; sending text while a turn
+is running is refused as `busy` (nothing is typed mid-turn). `--keys` accepts
+only a single `esc`, `escape` or `ctrl+c` (sends SIGINT to interrupt the
+running CLI). Headless uses fixed noninteractive commands for the four built-in
+CLIs (`claude`, `codex`, `opencode`, `agy`): `JARVIS_AGENT_*` lines in
+`handoffs/jarvis.conf` do **not** apply to headless, and any other `worker:` is
+refused. See [`hosts.md`, "headless"](../plugins/jarvis/skills/run/references/hosts.md#headless)
+for the exact invocations and limits.
 
 Agents: Superset launches agy from `JARVIS_AGENT_agy` in a plain terminal,
 using the same launch script, hooks and session folder trust as tmux. This
@@ -119,4 +145,4 @@ JARVIS_AGENT_gemini='gemini --approval-mode=auto_edit ${JARVIS_MODEL:+-m "$JARVI
 ```
 
 The details are in the plugin's `run` skill:
-[`hosts.md` on GitHub](https://github.com/gorock007/jarvis/blob/main/plugins/jarvis/skills/run/references/hosts.md).
+[`plugins/jarvis/skills/run/references/hosts.md`](../plugins/jarvis/skills/run/references/hosts.md).

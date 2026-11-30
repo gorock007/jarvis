@@ -64,9 +64,15 @@ uses, copies the run skill a Codex or OpenCode Jarvis reads to
 | `--lead claude\|agy\|codex\|opencode` | The agent Jarvis runs on. Default: `claude` if it's installed, else `codex`, `agy`, `opencode`, in that order. |
 | `--lead-model <id>` | Jarvis's model. Defaults: claude `claude-opus-5-5`, agy `gemini-4-neon-high`, codex `gpt-6-astra`. OpenCode has none: give `provider/model`. |
 | `--workers a,b` | The agents workers may run on, comma-separated. |
-| `--host superset\|ultron\|tmux` | The host the workers run on. |
+| `--host superset\|ultron\|tmux\|headless` | The host the workers run on. Default order: `superset`, `ultron`, `tmux` (3.0+), then `headless` as fallback when `python3`, `perl` and `jq` are on `PATH`. |
 | `--checks "<cmd>"` | The checks workers run before handing off. |
 | `--yes` | Take the defaults without asking. |
+
+When no terminal host (or only `tmux` older than 3.0) is available,
+`install.sh` falls back to `headless` as long as `python3`, `perl` and `jq`
+are on `PATH`. If any of those three is missing (or `--host headless` is
+passed without them), it refuses without writing anything. Claude Code still
+stays the default lead when installed.
 
 It refuses any Fable model, and a repo that already has `handoffs/JARVIS.md`
 (upgrade that one with `install.sh --upgrade` or `jarvis:setup`). For an agy
@@ -91,7 +97,8 @@ changes (and names it), `OPEN.md` lists running workers,
 Fable models, an OpenCode lead without `provider/model`, and a lead CLI absent
 from `PATH` are all refused.
 
-It replaces `handoffs/bin/lib/` as a whole, the other bin helpers, an existing
+It replaces `handoffs/bin/lib/` as a whole, the other bin helpers (including
+`jarvis-headless.py`, marked executable), an existing
 run-skill copy, the Jarvis role paragraph in `AGENTS.md`, and the older agy
 paragraph in `handoffs/JARVIS.md`. It adds missing `jarvis.conf` blocks and
 keys (including `JARVIS_PLUGIN_VERSION`), the applicable `CLAUDE.md` and

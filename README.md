@@ -4,11 +4,13 @@
 
 Jarvis is an open-source workflow for running one coordinating agent plus a
 fleet of workers, in [Superset](https://superset.sh),
-[Ultron](https://github.com/subiixu/Ultron), or plain
-[tmux](https://github.com/tmux/tmux) anywhere else. It ships as a Claude
+[Ultron](https://github.com/subiixu/Ultron),
+[tmux](https://github.com/tmux/tmux), or **headless** (supervised background
+processes from any plain terminal or ADE, with no terminal host required). It ships as a Claude
 Code plugin, with an installer for machines without Claude Code. The coordinating agent, called Jarvis, plans the work and writes
 a short brief for each task. It starts worker agents (Claude Code, Codex,
-OpenCode, or any other agent CLI) in separate terminals, reviews what they
+OpenCode, agy, or any other agent CLI) in separate terminals (or background
+processes on headless), reviews what they
 hand back, and commits it. You never manage the
 workers. You talk to Jarvis, and Jarvis manages them.
 
@@ -29,8 +31,9 @@ hands back. The **band** is how much of your 5-hour usage is spent: green, amber
 
 Jarvis is a good fit if you:
 
-- **Use Claude Code**, and maybe Codex or OpenCode too, in Superset, in Ultron, or in a
-  terminal with tmux (locally, over SSH, or on a server).
+- **Use Claude Code**, and maybe Codex, OpenCode or agy too, in Superset, in Ultron, in a
+  terminal with tmux (locally, over SSH, or on a server), or headless from any
+  plain terminal or ADE.
 - **Build a product day to day** and want several agents working in parallel
   without keeping track of each terminal yourself.
 - **Keep running out of usage**, and want the expensive models saved for hard
@@ -41,8 +44,12 @@ Jarvis is a good fit if you:
 
 It's probably not for you if:
 
-- **You can use none of Superset, Ultron or tmux.** Workers need terminals Jarvis
-  can start, read and type into.
+- **You want live terminal wakes without Superset, Ultron or tmux.** The
+  built-in `headless` host runs workers as supervised background processes from
+  any plain terminal or ADE (needing only `python3`, `perl` and `jq`), with one
+  tradeoff: nothing can type into Jarvis's session, so watcher alerts wait in
+  `jarvis status` (`jarvis watch --ack <token>`) instead of waking or clearing
+  Jarvis automatically. For live terminal wakes, use Superset, Ultron or tmux.
 - **You only need one large parallel job**, like splitting a migration into
   ten slices. Superset's built-in `superset:orchestrate` skill is made for
   that. See the [comparison](docs/faq.md#jarvis-vs-supersetorchestrate).
@@ -53,10 +60,10 @@ It's probably not for you if:
 
 | Requirement | Why |
 | --- | --- |
-| A host for the workers: the [Superset](https://docs.superset.sh/install) desktop app and CLI (Superset host only: Claude Code configured as an agent, built against CLI v1.28), **or** [Ultron](https://github.com/subiixu/Ultron), **or** [tmux](https://github.com/tmux/tmux/wiki/Installing) 3.0+ | Jarvis starts, reads and types into worker terminals through it. See [Hosts and agents](docs/hosts.md#hosts-and-agents). |
+| A host for the workers: the [Superset](https://docs.superset.sh/install) desktop app and CLI (Superset host only: Claude Code configured as an agent, built against CLI v1.28), **or** [Ultron](https://github.com/subiixu/Ultron), **or** [tmux](https://github.com/tmux/tmux/wiki/Installing) 3.0+, **or** built-in **headless** (no terminal host required; needs `python3`, `perl` and `jq`) | Superset, Ultron and tmux give workers live terminals and automatic watcher wakes; headless runs workers as supervised background processes from any plain terminal or ADE with alerts queued in `jarvis status`. See [Hosts and agents](docs/hosts.md#hosts-and-agents). |
 | [Claude Code](https://claude.com/claude-code) CLI on your PATH | Jarvis itself and most workers run on it. Jarvis can run on agy, Codex or OpenCode instead: see [Jarvis on another agent](#jarvis-on-another-agent) |
 | A git repository | Jarvis commits each handoff |
-| `jq` (and `python3` for `jarvis usage`) | `handoffs/bin/jarvis` reads JSON from the host and Claude Code |
+| `jq` (plus `python3` and `perl` for headless, `jarvis usage`, `merge --verify` and `jarvis lock`) | `handoffs/bin/jarvis` reads JSON from the host and Claude Code; `headless` supervises background workers with `python3`, `perl` and `jq` |
 | *Optional:* Codex, OpenCode, agy | Codex for images, computer-use testing and extra work at high usage; OpenCode's free models for small tasks; agy for human-facing writing and Google-quota overflow. Without them those tasks go to Claude models. |
 | *Optional:* a [TypeSafe](https://docs.typesafe.ai) API key in `TYPESAFE_API_KEY` | Brief lint and one-line worker polling. See [Optional: Jev](docs/jev.md#optional-jev). |
 
@@ -115,7 +122,7 @@ tells you what to check. If `jarvis spawn` refuses a worker, it's the session
 cap: 4 Claude sessions machine-wide, and your own other Claude windows count.
 Close some; see the [FAQ entry](docs/faq.md).
 
-On Superset or Ultron, the start command differs: see
+On Superset, Ultron or headless, the start command differs: see
 [docs/hosts.md](docs/hosts.md).
 
 ## Jarvis on another agent
@@ -163,7 +170,7 @@ moving from `superset-jarvis`.
 ## Learn more
 
 - [Install](docs/install.md): all options, checking it, moving from superset-jarvis
-- [Hosts](docs/hosts.md): starting Jarvis on Superset, Ultron or tmux; Jarvis on another agent; agents and custom hosts
+- [Hosts](docs/hosts.md): starting Jarvis on Superset, Ultron, tmux or headless; Jarvis on another agent; agents and custom hosts
 - [How it works](docs/how-it-works.md): what it does, talking to Jarvis, what gets added to your repo, customizing
 - [Teams](docs/teams.md): several people, one Jarvis each, contributor branches
 - [Model routing](docs/routing.md): which agent and model gets which task
