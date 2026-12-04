@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`jarvis spawn` says it rewrote the brief and OPEN.md:** after a spawn, the brief's `started:` line and OPEN.md's Running workers line change on disk, which an editor that read them before (Claude Code) reports as an outside change. Spawn now prints a note naming both files so Jarvis re-reads them before editing.
+
 ## 1.3.0 — 2026-11-30
 
 - **Built-in `headless` host** (workers without Superset, Ultron or tmux):
