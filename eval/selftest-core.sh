@@ -48,6 +48,7 @@ need jq
     mv handoffs/bin/jev.sh "$tmp/jev.real"; printf '#!/bin/sh\necho "jev: brief lint: 4 of 5 missing"; exit 1\n' > handoffs/bin/jev.sh; chmod +x handoffs/bin/jev.sh
     out=$($J spawn handoffs/briefs/b4.md 2>&1); check "OpenCode doesn't count toward the cap" $?
     printf '%s' "$out" | grep -q '4 of 5 missing' && printf '%s' "$out" | grep -q 'the brief lint only advises'; check "…and a brief the lint faults is spawned, with the lint's findings shown" $?
+    printf '%s\n' "$out" | grep -qxF "note: spawn wrote handoffs/briefs/b4.md's started: line and handoffs/OPEN.md's Running workers line; re-read either before editing it"; check "…and spawn names the two files it wrote, to re-read before editing" $?
     mv "$tmp/jev.real" handoffs/bin/jev.sh
     ! grep 'agent opencode' "$FAKE_LOG" | grep -q -- '--effort'; check "OpenCode gets no --effort" $?
 

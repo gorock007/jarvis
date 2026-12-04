@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **`jarvis spawn` says it rewrote the brief and OPEN.md:** after a spawn, the brief's `started:` line and OPEN.md's Running workers line change on disk, which an editor that read them before (Claude Code) reports as an outside change. Spawn now prints a note naming both files so Jarvis re-reads them before editing.
 - **"ship 12" lands a pull request:** Jarvis records the commit it reviewed (`jarvis pr reviewed 12 <SHA>`) and, on the user's word, `jarvis pr ship 12` lands that commit or refuses: changed since the review, a draft, conflicts, change requests, or checks that aren't green. `JARVIS_PR_LAND` picks merge (default), squash, rebase, or `project`, for a repo that lands PRs by its own steps: `ship` then only checks the PR and saves the reviewed diff.
 - **PR polling watches checks:** one alert when an open PR's checks finish (`checks passed`, `checks FAILED`, or `checks need approval to run`), on GitHub Actions, other check apps and commit statuses. `JARVIS_PR_CHECKS=0` turns it off. A fine-grained gh token needs Checks and Commit statuses, read-only; without them the rest of PR polling works as before.
 - **PR polling starts with the PRs already open:** turning it on for a repo now ends its first scan with one alert naming them (`PR polling is on for …, 3 PRs already open: #7, #12, #40`). They used to be learned silently, so an open PR waited until someone touched it. A repo already being polled gets no such alert when it upgrades.
