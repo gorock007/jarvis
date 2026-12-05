@@ -20,7 +20,7 @@ tmp=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/jarvis-locktest.XXXXXX")" && pwd -P)
 groups="$tmp/groups"
 trap 'for g in $(cat "$groups" 2>/dev/null); do kill -9 -- "-$g" "$g" 2>/dev/null; done; rm -rf "$tmp"' EXIT
 export JARVIS_LOCK_DIR="$tmp/locks" JARVIS_LOCK_POLL=0.05
-unset JARVIS_LOCKS_HELD JARVIS_LOCK_WAIT JARVIS_REUSE_ENV JARVIS_REUSE_MAX_AGE SUPERSET_WORKSPACE_ID SUPERSET_TERMINAL_ID TMUX TMUX_PANE ULTRON_SESSION_ID
+unset JARVIS_LOCKS_HELD JARVIS_LOCK_WAIT JARVIS_REUSE_ENV JARVIS_REUSE_MAX_AGE SUPERSET_WORKSPACE_ID SUPERSET_TERMINAL_ID TMUX TMUX_PANE ULTRON_SESSION_ID REX_BLOCK
 fails=0
 ok() { echo "  ok    $1"; }
 bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }

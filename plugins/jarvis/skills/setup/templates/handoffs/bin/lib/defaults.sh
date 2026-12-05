@@ -35,7 +35,7 @@ JARVIS_OVERLAP=warn      # a running worker's May-touch scope meets the new brie
 JARVIS_PUSH=1
 JARVIS_REAP=1            # merge stops what the closed worker left running (0 = only list it)
 JARVIS_STOP_GRACE=10     # seconds merge/close wait for a closed worker's terminal and agent to go
-JARVIS_HOST=""           # superset | ultron | tmux | headless | <name> with handoffs/bin/hosts/<name>.sh; empty = detect (Superset, Ultron, tmux, else headless)
+JARVIS_HOST=""           # superset | ultron | rex | tmux | headless | <name> with handoffs/bin/hosts/<name>.sh; empty = detect (Superset, Ultron, Rex, tmux, else headless)
 # headless needs python3, perl and jq; its worker commands are jarvis-headless.py's own
 # (claude -p, codex exec, opencode run, agy -p), not the JARVIS_AGENT_<cli> lines below
 JARVIS_FABLE_TTL_MIN=120 # minutes a `jarvis fable allow` stays usable
@@ -64,7 +64,7 @@ JARVIS_MODELS_claude="claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5 claude-
 JARVIS_MODELS_codex="gpt-6-astra gpt-5.6-sol gpt-5.6-terra gpt-5.6-luna"
 JARVIS_MODELS_TIMEOUT=30 # seconds one CLI gets to list its models
 JARVIS_MODELS_REFRESH_H=${JARVIS_MODELS_REFRESH_H:-24}  # jarvis status re-lists them in the background at most this often (hours); 0 = never
-# How a terminal host that isn't an agent launcher itself (tmux) starts each worker:
+# How a terminal host that isn't an agent launcher itself (tmux, rex) starts each worker:
 # a sh command line reading $JARVIS_MODEL, $JARVIS_EFFORT and $JARVIS_PROMPT from its
 # environment. The flags are the ones Superset's agent presets launch with, so a
 # worker behaves the same on either host. Any other agent CLI is one more line.

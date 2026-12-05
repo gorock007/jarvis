@@ -21,7 +21,7 @@ trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home" JARVIS_HOME="$tmp/jh" CLAUDE_CONFIG_DIR="$tmp/cc" JARVIS_MODELS_REFRESH_H=0
 export GIT_AUTHOR_NAME=installtest GIT_AUTHOR_EMAIL=installtest@example.invalid GIT_COMMITTER_NAME=installtest GIT_COMMITTER_EMAIL=installtest@example.invalid
 unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT ANTIGRAVITY_AGENT OPENCODE CODEX_THREAD_ID CODEX_SHELL \
-  JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN TMUX SUPERSET_WORKSPACE_ID ULTRON_SESSION_ID
+  JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN TMUX SUPERSET_WORKSPACE_ID ULTRON_SESSION_ID REX_BLOCK
 mkdir -p "$HOME" "$JARVIS_HOME" "$CLAUDE_CONFIG_DIR"
 export FAKE_LOG="$tmp/fake.log"
 fails=0
@@ -67,7 +67,7 @@ EOF
   done
   echo "$d"
 }
-ALL="claude codex agy opencode superset ultron tmux"
+ALL="claude codex agy opencode superset ultron rex tmux"
 
 newrepo() { # a fresh git repo in $R; the rest of the arguments are files to create in it ("path=content")
   n=$((n + 1)); R="$tmp/repo $n"   # a space in the path, as real checkouts can have
@@ -152,7 +152,7 @@ echo "defaults: every agent and host, stdin not a terminal, no --yes"
 F=$(fakes $ALL); newrepo 'package.json={"scripts":{"test":"vitest run","dev":"vite"}}' "package-lock.json={}"
 inst "$F"
 check "exit 0" $RC
-said "agents: claude codex agy opencode" && said "hosts:  superset ultron tmux headless"; check "prints the agents and hosts it found" $?
+said "agents: claude codex agy opencode" && said "hosts:  superset ultron rex tmux headless"; check "prints the agents and hosts it found" $?
 conf JARVIS_LEAD_AGENT=claude && grep -q '^JARVIS_LEAD_MODEL=claude-opus-5-5 ' "$R/handoffs/jarvis.conf" && conf JARVIS_HOST=superset; check "jarvis.conf: lead claude/claude-opus-5-5, host superset" $?
 said "claude-opus-5-5 (recommended)"; check "the model is shown as recommended" $?
 conf JARVIS_MAX_CLAUDE=3 && conf JARVIS_AMBER=50 && conf JARVIS_RED=75; check "jarvis.conf: the setup skill's defaults for the caps and bands" $?
@@ -239,6 +239,8 @@ grep -q 'workers on codex, claude\.' "$R/handoffs/JARVIS.md"; check "--workers i
 [ -f "$R/.claude/settings.json" ] && [ -s "$R/handoffs/skills/jarvis-run/SKILL.md" ]; check "claude installed: .claude/ written for a codex lead too, beside the skill copy" $?
 newrepo "Makefile=test:"; inst "$F" --yes --host ultron --lead agy --lead-model gemini-4-neon-low
 [ $RC = 0 ] && conf JARVIS_HOST=ultron && grep -q '^JARVIS_LEAD_MODEL=gemini-4-neon-low ' "$R/handoffs/jarvis.conf" && grep -qF '`make test`' "$R/CLAUDE.md"; check "--host ultron, --lead-model for agy; checks from the Makefile: make test" $?
+newrepo "Makefile=test:"; inst "$F" --yes --host rex
+[ $RC = 0 ] && conf JARVIS_HOST=rex && said "In Rex:"; check "--host rex writes JARVIS_HOST=rex and prints Rex start instructions" $?
 newrepo 'package.json={"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}' "pnpm-lock.yaml=x"
 inst "$F" --yes; grep -qF '`true`' "$R/CLAUDE.md"; check "npm's placeholder test script isn't a check" $?
 newrepo 'package.json={"scripts":{"test":"vitest"}}' "pnpm-lock.yaml=x"

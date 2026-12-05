@@ -33,7 +33,7 @@ if [ "${1:-} ${2:-}" = "hook event" ]; then
     [ -n "$r" ] && [ -d "$r/handoffs" ] || r=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
     if [ "${JARVIS_ROLE:-}" = worker ] && [ -n "${JARVIS_BRIEF:-}" ]; then b=$JARVIS_BRIEF; w=${JARVIS_RUN:-}
     else
-      for t in "${SUPERSET_TERMINAL_ID:-}" "${ULTRON_SESSION_ID:-}"; do
+      for t in "${SUPERSET_TERMINAL_ID:-}" "${ULTRON_SESSION_ID:-}" "${REX_BLOCK:+${REX_BLOCK#block:}}"; do
         case "$t" in ""|.|..|*[!A-Za-z0-9_%.-]*) continue ;; esac
         b=$(awk 'index($0, "brief: ") == 1 {b = substr($0, 8)} $0 == "agent: claude" {a = 1} $0 == "state: running" {s = 1}
           END {if (a && s) print b}' "$r/handoffs/.jarvis/runs/$t" 2>/dev/null)

@@ -289,7 +289,7 @@ sub cmd_run {
   }
 
   my %rec = (start => time, cmd => shown(@argv), cwd => $caller, root => $where // '',
-    term => $ENV{SUPERSET_TERMINAL_ID} || $ENV{TMUX_PANE} || $ENV{ULTRON_SESSION_ID} || '',
+    term => $ENV{SUPERSET_TERMINAL_ID} || $ENV{TMUX_PANE} || $ENV{ULTRON_SESSION_ID} || (($ENV{REX_BLOCK} // '') =~ s/^block://r),
     session => $ENV{CLAUDE_CODE_SESSION_ID} // '', wrapper => $$);
   my $pid = fork;
   fail "can't fork: $!" unless defined $pid;

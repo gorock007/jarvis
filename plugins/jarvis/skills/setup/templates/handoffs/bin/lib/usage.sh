@@ -14,7 +14,7 @@ cmd_usage() {
   set -- --project="$PROJ" --repo-root="$ROOT" --usage-file="$reading" --top=5 \
     --role worker='^You are a Jarvis worker' \
     --role-tool orchestrator='superset agents create|ultron agent spawn|handoffs/bin/jarvis (start|status|spawn|merge|send|read|close)' \
-    --bash-category coordination='terminals (read|send|list|close)|term (read|send|list|close)|chat send|tmux |handoffs/|OPEN\.md|jev\.sh|bin/jarvis' \
+    --bash-category coordination='terminals (read|send|list|close)|term (read|send|list|close)|chat send|tmux |rex |handoffs/|OPEN\.md|jev\.sh|bin/jarvis' \
     "$@"
   json=$(python3 "$audit" "$@" --json) || exit 1
   since_arg=$(printf '%s' "$json" | jq -r '.period[0]')

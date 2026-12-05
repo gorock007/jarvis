@@ -18,7 +18,7 @@ cmd_start() {
   fi
   if [ "$HOST" = headless ]; then start_external "$who" "$@"; return; fi
   me=$(host self)
-  [ -n "$me" ] || die "host $HOST gives no id for this terminal — run Jarvis in a Superset terminal, an Ultron session or a tmux pane"
+  [ -n "$me" ] || die "host $HOST gives no id for this terminal — run Jarvis in a Superset terminal, an Ultron session, a Rex tab or a tmux pane"
   old=$(jarvis_terminal)
   if [ -n "$old" ] && [ "$old" != "$me" ] && [ "${1:-}" != --force ] \
      && host list | grep -qxF "$old"; then
@@ -232,7 +232,7 @@ cmd_lead() {
     me=$(host self)
     # headless: this plain terminal, with no id; the lead's start marks it external
     [ "$HOST" = headless ] && me=external
-    [ -n "$me" ] || die "host $HOST gives no id for this terminal — run jarvis lead in a Superset terminal, an Ultron session or a tmux pane"
+    [ -n "$me" ] || die "host $HOST gives no id for this terminal — run jarvis lead in a Superset terminal, an Ultron session, a Rex tab or a tmux pane"
     old=$(jarvis_terminal)
     if [ -n "$old" ] && [ "$old" != "$me" ] && host list | grep -qxF "$old"; then
       die "another Jarvis ($old) is still open — close it first, or ask it to; jarvis lead doesn't take it over"

@@ -18,6 +18,14 @@ send the same first message.
 > `--checkout local` matters. Jarvis and its workers share one working copy,
 > and only Jarvis uses git.
 
+**On Rex**, open a Rex session in the repo root (or run `rex new <name> -c .`), then run Claude Code (or `handoffs/bin/jarvis lead` for agy/Codex/OpenCode):
+
+```bash
+claude --model claude-opus-5-5 --effort high 'You are Jarvis. Use the jarvis:run skill: read handoffs/JARVIS.md and handoffs/OPEN.md, run handoffs/bin/jarvis start, then tell me what is open.'
+```
+
+Workers and the watcher open as background tabs in that Rex session, named after their briefs, and stay open until merge or close.
+
 **Anywhere else, with tmux**, from the repo root. Run this from a plain
 terminal:
 
@@ -106,7 +114,7 @@ Jarvis keeps two things apart: the **host**, which runs workers,
 and the **agent**, which is the CLI inside each one.
 
 When `JARVIS_HOST` is unset in `handoffs/jarvis.conf`, `handoffs/bin/jarvis`
-detects the host in order: **Superset → Araniko → tmux → headless** (as the last
+detects the host in order: **Superset → Araniko → Rex → tmux → headless** (as the last
 default). A host set explicitly in `JARVIS_HOST` never falls back to another if
 it fails. Commands targeting an `hl-…` run ID always route to `headless`.
 
@@ -114,6 +122,7 @@ it fails. Commands targeting an `hl-…` run ID always route to `headless`.
 | --- | --- | --- |
 | Superset | `$SUPERSET_WORKSPACE_ID` is set (a Superset terminal) | Superset terminals: `superset terminals create` for agy, `superset agents create` for other agents |
 | Araniko (host: ultron) | `$ULTRON_SESSION_ID` is set (an Araniko session) | Araniko sessions, via `ultron agent spawn`; a chat Jarvis is read and woken through `ultron chat` |
+| Rex | `$REX_BLOCK` is set (a Rex tab) | background tabs in Jarvis's Rex session (`rex window new --focus=false --keep-open`), using `JARVIS_AGENT_<name>` |
 | tmux | `$TMUX` is set (inside tmux) | windows in Jarvis's tmux session, tagged so Jarvis only closes its own |
 | headless | last default when none of the above is set, or `JARVIS_HOST=headless` (needs `python3`, `perl` and `jq`) | supervised background processes (`hl-…` runs) managed by `handoffs/bin/jarvis-headless.py`; each run stays open and readable after exit until merge or close |
 | your own | `JARVIS_HOST=<name>` in `handoffs/jarvis.conf` | whatever `handoffs/bin/hosts/<name>.sh` does: seven functions (`self`, `spawn`, `run`, `list`, `read`, `send`, `close`) |

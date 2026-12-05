@@ -22,7 +22,7 @@
 #   clear <id>                           optional: restart Jarvis's agent on a fresh
 #                                        context in the same terminal; without it the
 #                                        watcher types /clear
-# Built in: superset, ultron, tmux and headless (lib/host-headless.sh: no terminal; a
+# Built in: superset, ultron, rex, tmux and headless (lib/host-headless.sh: no terminal; a
 # worker's id is its run, hl-…, its screen its log, a send resumes its conversation after
 # its turn exits). Another (an IDE, a remote box) defines the same functions in
 # handoffs/bin/hosts/<name>.sh and is picked with JARVIS_HOST=<name> in jarvis.conf; no
@@ -45,13 +45,14 @@ host_pick() {
   if [ -n "$JARVIS_HOST" ]; then echo "$JARVIS_HOST"
   elif [ -n "${SUPERSET_WORKSPACE_ID:-}" ]; then echo superset
   elif [ -n "${ULTRON_SESSION_ID:-}" ]; then echo ultron
+  elif [ -n "${REX_BLOCK:-}" ]; then echo rex
   elif [ -n "${TMUX:-}" ]; then echo tmux
   else echo headless
   fi
 }
 
 need_host() {
-  [ -n "$HOST" ] || die "no host: run Jarvis in a Superset terminal, an Ultron session or inside tmux, or set JARVIS_HOST in $H/jarvis.conf"
+  [ -n "$HOST" ] || die "no host: run Jarvis in a Superset terminal, an Ultron session, a Rex tab or inside tmux, or set JARVIS_HOST in $H/jarvis.conf"
 }
 
 host() { # $1 = op, then its arguments

@@ -756,7 +756,8 @@ class Verify:
         rec = {"pid": os.getpid(), "start": int(time.time()), "cmd": "jarvis merge %s --check --verify" % self.handoff_rel,
                "cwd": self.root, "root": self.root,
                "term": os.environ.get("SUPERSET_TERMINAL_ID") or os.environ.get("TMUX_PANE")
-               or os.environ.get("ULTRON_SESSION_ID") or "",
+               or os.environ.get("ULTRON_SESSION_ID")
+               or ((os.environ.get("REX_BLOCK") or "")[6:] if (os.environ.get("REX_BLOCK") or "").startswith("block:") else (os.environ.get("REX_BLOCK") or "")),
                "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""), "wrapper": os.getpid()}
         os.ftruncate(fd, 0)
         os.lseek(fd, 0, 0)

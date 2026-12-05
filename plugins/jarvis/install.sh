@@ -12,7 +12,7 @@
 #     --lead claude|agy|codex|opencode   the agent Jarvis runs on
 #     --lead-model <id>                  its model (opencode: provider/model, required)
 #     --workers a,b                      the agents workers may run on
-#     --host superset|ultron|tmux|headless
+#     --host superset|ultron|rex|tmux|headless
 #                                        where workers run (headless: no terminal, needs
 #                                        python3, perl and jq)
 #     --checks "<cmd>"                   what workers run before handing off
@@ -28,14 +28,14 @@ PLUGIN=$(cd "$(dirname "$0")" && pwd -P)
 T="$PLUGIN/skills/setup/templates"
 RUN="$PLUGIN/skills/run"
 AGENTS="claude codex agy opencode"    # also the lead's default order
-HOSTS="superset ultron tmux headless" # also the host's default order
+HOSTS="superset ultron rex tmux headless" # also the host's default order
 HEADLESS_NEEDS="python3 perl jq"     # what the headless host runs on
 MODEL_RE='^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$'
 IGNORES="handoffs/.jev/ handoffs/.jarvis/ handoffs/jarvis.local.conf"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
-bad() { printf 'install.sh: %s\n' "$*" >&2; printf 'usage: install.sh [--lead claude|agy|codex|opencode] [--lead-model <id>] [--workers a,b] [--host superset|ultron|tmux|headless] [--checks "<cmd>"] [--yes]\n       install.sh --upgrade [--lead claude|agy|codex|opencode] [--lead-model <id>] [--yes]\n' >&2; exit 2; }
+bad() { printf 'install.sh: %s\n' "$*" >&2; printf 'usage: install.sh [--lead claude|agy|codex|opencode] [--lead-model <id>] [--workers a,b] [--host superset|ultron|rex|tmux|headless] [--checks "<cmd>"] [--yes]\n       install.sh --upgrade [--lead claude|agy|codex|opencode] [--lead-model <id>] [--yes]\n' >&2; exit 2; }
 have() { command -v "$1" >/dev/null 2>&1; }
 in_list() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; }
 comma() { printf '%s' "$*" | sed 's/ /, /g'; }
@@ -69,7 +69,7 @@ if [ $UPGRADE = 1 ] && [ $((G_WORKERS + G_HOST + G_CHECKS)) -gt 0 ]; then
   bad "--upgrade takes only --lead, --lead-model and --yes: the workers, host and checks stay as the repo has them"
 fi
 if [ $G_LEAD = 1 ] && ! in_list "$O_LEAD" "$AGENTS"; then bad "--lead $O_LEAD: give claude, agy, codex or opencode"; fi
-if [ $G_HOST = 1 ] && ! in_list "$O_HOST" "$HOSTS"; then bad "--host $O_HOST: give superset, ultron, tmux or headless"; fi
+if [ $G_HOST = 1 ] && ! in_list "$O_HOST" "$HOSTS"; then bad "--host $O_HOST: give superset, ultron, rex, tmux or headless"; fi
 INTERACTIVE=0
 [ $YES = 0 ] && [ -t 0 ] && INTERACTIVE=1
 
@@ -99,6 +99,7 @@ for a in $AGENTS; do have "$a" && found_agents="$found_agents${found_agents:+ }$
 found_hosts=""
 have superset && found_hosts="superset"
 have ultron && found_hosts="$found_hosts${found_hosts:+ }ultron"
+have rex && found_hosts="$found_hosts${found_hosts:+ }rex"
 host_notes=""
 if have tmux; then
   v=$(tmux -V 2>/dev/null); v=${v#tmux }; v=${v#next-}; major=${v%%.*}
@@ -113,7 +114,7 @@ say "agents: ${found_agents:-none}"
 say "hosts:  ${found_hosts:-none}$host_notes"
 if [ $UPGRADE = 0 ]; then
   [ -n "$found_agents" ] || die "no agent CLI on PATH: install one of Claude Code (claude), Codex (codex), Antigravity (agy) or OpenCode (opencode), then run this again"
-  [ -n "$found_hosts" ] || die "no host for the workers: install $(comma "$hl_missing") for the headless host (workers with no terminal), or Superset (https://docs.superset.sh/install), Ultron, or tmux 3.0 or later, then run this again"
+  [ -n "$found_hosts" ] || die "no host for the workers: install $(comma "$hl_missing") for the headless host (workers with no terminal), or Superset (https://docs.superset.sh/install), Ultron, Rex (https://www.superlogical.com/rex), or tmux 3.0 or later, then run this again"
   [ $G_HOST = 0 ] || [ "$O_HOST" != headless ] || [ -z "$hl_missing" ] \
     || die "--host headless needs $(comma "$HEADLESS_NEEDS") on PATH (missing: $(comma "$hl_missing")): install them, then run this again"
 fi
@@ -793,6 +794,7 @@ case "$lead" in
       tmux) say "  From a plain terminal: tmux new-session -s jarvis \"claude --model $model --effort high 'You are Jarvis.'\"" ;;
       superset) say "  In Superset: this project's shared-checkout workspace, Claude Code on $model / high." ;;
       ultron) say "  On Ultron: ultron project add . then ultron agent spawn --role jarvis --agent claude --model $model --effort high --permission-mode bypassPermissions --title jarvis --prompt \"You are Jarvis.\"" ;;
+      rex) say "  In Rex: open a session in this repo's root and run claude --model $model --effort high 'You are Jarvis.'" ;;
       headless) say "  Any plain terminal or ADE in this repo's root will do: workers run in the background, with no terminal of their own." ;;
     esac
     say "  Claude Code needs the jarvis plugin: claude plugin marketplace add gorock007/jarvis && claude plugin install jarvis@jarvis" ;;
@@ -805,6 +807,7 @@ case "$lead" in
       tmux) where="inside tmux (tmux new-session -s jarvis), in this repo's root" ;;
       superset) where="in a Superset terminal of this project's shared-checkout workspace" ;;
       ultron) where="in an Ultron session in this repo (ultron project add . first)" ;;
+      rex) where="in a Rex tab in this repo's root" ;;
       headless) where="in a plain terminal in this repo's root" ;;
     esac
     say "Next: $where, run handoffs/bin/jarvis lead"

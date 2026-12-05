@@ -33,14 +33,16 @@ means the host took the text; `jarvis read` shows whether it's queued.
 1. `JARVIS_HOST` in `handoffs/jarvis.conf`, if it's set.
 2. **superset**, when `$SUPERSET_WORKSPACE_ID` is set (a Superset terminal).
 3. **ultron**, when `$ULTRON_SESSION_ID` is set (an Ultron session).
-4. **tmux**, when `$TMUX` is set (inside a tmux session).
-5. **headless** otherwise. tmux installed but not entered doesn't count.
+4. **rex**, when `$REX_BLOCK` is set (a Rex tab).
+5. **tmux**, when `$TMUX` is set (inside a tmux session).
+6. **headless** otherwise. tmux installed but not entered doesn't count.
 
 A host set in `JARVIS_HOST` that fails is an error; Jarvis never falls back
 to another host, which could start a worker twice. A command on an `hl-`
 id goes to headless even when this terminal's host is another one.
 Jarvis's own terminal id comes from the host: `$SUPERSET_TERMINAL_ID` on
-Superset, `$ULTRON_SESSION_ID` (`s_1a2b3c4d`) on Ultron, `$TMUX_PANE` (`%12`)
+Superset, `$ULTRON_SESSION_ID` (`s_1a2b3c4d`) on Ultron, `$REX_BLOCK`
+(without the `block:` prefix) on Rex, `$TMUX_PANE` (`%12`)
 on tmux. On headless it has none.
 
 ### Superset
@@ -73,6 +75,21 @@ with `ultron term clear`, which keeps the session id, instead of typing
 Ultron's daemon also has its own event stream, tasks and asks, which its
 own Jarvis kit (`ultron-jarvis`) uses. This plugin doesn't: its watcher
 polls like on the other hosts.
+
+### Rex
+
+Each worker gets a background window tab in Jarvis's Rex session (`rex window
+new --focus=false --keep-open --shell=none --env PATH`), titled after the
+brief's slug so tabs are easy to spot in the Rex sidebar or iOS app. Rex
+injects `$REX_BLOCK` into every terminal; Jarvis strips its `block:` prefix for
+run records and adds it back when calling `rex`. `--keep-open` leaves a
+finished worker's tab open and readable via `rex capture` until `jarvis merge`
+or `jarvis close` closes it with `rex block close`. `--attach` adds the file's
+path to the prompt, as on tmux.
+
+Rex launches workers through the same `JARVIS_AGENT_<name>` lines, launch
+scripts (`handoffs/.jarvis/launch/<slug>.sh`), per-run Codex/OpenCode/agy hooks,
+and Fable backstop/lift checks as tmux below.
 
 ### tmux
 

@@ -91,7 +91,8 @@ placeholders mean.
   --version` works), that's Superset. In an Ultron session
   (`$ULTRON_SESSION_ID` set, `ultron daemon status` answers), it's Ultron;
   register the checkout with `ultron project add .` if `ultron project get`
-  fails. Inside tmux (`$TMUX` set) it's tmux: `tmux -V` must be 3.0 or
+  fails. In a Rex tab (`$REX_BLOCK` set, `rex whoami --json` answers), it's
+  Rex. Inside tmux (`$TMUX` set) it's tmux: `tmux -V` must be 3.0 or
   later. Anywhere else it's **headless**: each worker turn runs as a
   background process with no terminal, and Jarvis runs in a plain terminal
   or any ADE. Headless needs `python3`, `perl` and `jq`
@@ -110,12 +111,12 @@ placeholders mean.
   `perl` is needed for `jarvis lock`: without it a wrapped heavy script
   refuses to run (exit 2), except on CI. Say what's missing.
 - Which agents exist: on Superset, `superset agents list --local`; on
-  Ultron, `ultron agent list`; on tmux and headless, `command -v claude codex opencode agy`. The routing table sends media
+  Ultron, `ultron agent list`; on Rex, tmux and headless, `command -v claude codex opencode agy`. The routing table sends media
   and computer-use work to Codex, and small fenced work to OpenCode's free
   models. If either is missing, keep the table, but say those rows won't
   work until it is installed, and that `sonnet`/`haiku` cover the OpenCode
   slice meanwhile. Another agent CLI the user wants (Gemini, Amp…) is a
-  `JARVIS_AGENT_<name>` line in `jarvis.conf` for tmux; Superset and
+  `JARVIS_AGENT_<name>` line in `jarvis.conf` for Rex and tmux; Superset and
   Ultron launch their own agents, so any agent they list works as is.
 - The workhorse tier is pinned to `claude-opus-5-5`. If a spawn ever rejects
   that id, switch to the `opus` alias and tell the user.

@@ -88,7 +88,7 @@
 #                                      ones Jarvis owns and orphaned verification worktrees, each
 #                                      audited; --quiet: one line or nothing
 #
-# Workers run on a host: Superset, Ultron, tmux, headless (no terminal: a supervised process
+# Workers run on a host: Superset, Ultron, Rex, tmux, headless (no terminal: a supervised process
 # per turn, run ids hl-…; the last default), or one added in handoffs/bin/hosts/ (see
 # lib/hosts.sh). The agent in each terminal is any CLI: claude, codex, opencode, agy, or one
 # added as JARVIS_AGENT_<name> in jarvis.conf.
@@ -202,7 +202,7 @@ TAB=$(printf '\t')
 
 # the functions, from lib/: the host ones before a host of handoffs/bin/hosts/, the rest after it
 # shellcheck disable=SC1090
-for JARVIS_M in core hosts host-superset host-ultron host-tmux host-headless lead; do . "$JARVIS_LIB/$JARVIS_M.sh" || exit 1; done
+for JARVIS_M in core hosts host-superset host-ultron host-tmux host-rex host-headless lead; do . "$JARVIS_LIB/$JARVIS_M.sh" || exit 1; done
 HOST=$(host_pick)
 # shellcheck disable=SC1090
 [ -n "$HOST" ] && [ -f "$BIN/hosts/$HOST.sh" ] && . "$BIN/hosts/$HOST.sh"
