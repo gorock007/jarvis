@@ -207,7 +207,7 @@ HOST=$(host_pick)
 # shellcheck disable=SC1090
 [ -n "$HOST" ] && [ -f "$BIN/hosts/$HOST.sh" ] && . "$BIN/hosts/$HOST.sh"
 # shellcheck disable=SC1090
-for JARVIS_M in band caps status spawn leftovers runs merge doctor budget watch fable hooks usage lock; do . "$JARVIS_LIB/$JARVIS_M.sh" || exit 1; done
+for JARVIS_M in band status spawn leftovers runs merge doctor budget watch fable hooks usage lock; do . "$JARVIS_LIB/$JARVIS_M.sh" || exit 1; done
 
 # ---------------------------------------------------------------- main
 
@@ -220,8 +220,8 @@ case "$cmd" in
   status) cmd_status ;;
   log) cmd_log "$@" ;;
   lessons) exec python3 -I "$BIN/jarvis-lessons.py" "$@" ;;
-  sessions) cmd_sessions ;;
-  _claim) cap_claim "$@" ;; # spawn's cap check, run by jarvis-lock.pl under the spawn lease
+  sessions) core_exec sessions ;; # lib/jarvis_core/caps.py
+  _claim) core_exec claim "$@" ;; # spawn's cap check, run by jarvis-lock.pl under the spawn lease: lib/jarvis_core/caps.py
   band) cmd_band ;;
   spawn) cmd_spawn "$@" ;;
   _spawn) # spawn's leased part, run by jarvis-lock.pl under this checkout's spawn lease
@@ -257,6 +257,7 @@ case "$cmd" in
           if [ -n "${!JARVIS_M+x}" ]; then printf 's%s\0' "${!JARVIS_M}"; else printf 'u\0'; fi
         done ;;
       merge-leftovers) shift; merge_leftovers "$@" ;;
+      band) band ;; # "<band>\t<why>": band stays in bash (lib/band.sh)
       *) die "_bridge: no ${1:-op}" ;;
     esac ;;
   hook)

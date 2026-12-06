@@ -39,6 +39,38 @@ core_exec() { # a whole command handed to the core: same PID, its signals and it
 models_status_line() { core_py models status-line; } # status: lib/jarvis_core/models.py
 listed_files() { core_py handoff files "$1"; } # the paths under "## Files" in a handoff: lib/jarvis_core/handoff.py
 
+# ---------------------------------------------------------------- the Claude caps (lib/jarvis_core/caps.py)
+
+# Sets CAP_BAND, the effective caps CAP_G (machine) CAP_P (this checkout) CAP_O (Opus), the counts
+# N_ALL N_HERE N_OPUS N_OPEN, CAP_LINES (the sessions that count), CAP_IDLE and CAP_JARVIS.
+# $1 = a continuation run (a headless resume): its own OPEN.md slot is left out of the count.
+cap_counts() { local s; s=$(core_py caps counts --shell "$@") || return $?; eval "$s"; }
+cap_summary() { # after cap_counts
+  printf '%s of %s machine-wide (%s of %s here · opus %s of %s)' "$N_ALL" "$CAP_G" "$N_HERE" "$CAP_P" "$N_OPUS" "$CAP_O"
+  [ "$CAP_BAND" = green ] || printf ' — band %s caps' "$CAP_BAND"
+  echo
+}
+cap_claim() { core_py claim "$@"; } # spawn_claim's check without perl's lease
+
+proj_root() { # $1 = a physical path: the nearest directory above it (or it) with a .git, else itself
+  local d=$1
+  while [ -n "$d" ] && [ "$d" != / ]; do
+    [ -e "$d/.git" ] && { printf '%s\n' "$d"; return; }
+    d=${d%/*}
+  done
+  printf '%s\n' "$1"
+}
+
+heavy() { case "$1" in opus|fable|unknown) return 0 ;; esac; return 1; } # counts toward the Opus cap
+
+dur() { # $1 = seconds: 2d03h, 5h10m, 7m
+  local s=$1
+  [ "$s" -ge 0 ] 2>/dev/null || s=0
+  if [ "$s" -ge 86400 ]; then printf '%dd%02dh' $((s / 86400)) $((s % 86400 / 3600))
+  elif [ "$s" -ge 3600 ]; then printf '%dh%02dm' $((s / 3600)) $((s % 3600 / 60))
+  else printf '%dm' $((s / 60)); fi
+}
+
 # ---------------------------------------------------------------- OPEN.md
 
 # "Jarvis session: external · <agent>/<model>": a lead in the user's own terminal or ADE

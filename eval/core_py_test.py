@@ -9,12 +9,15 @@ CORE_TEST_BASH picks the bash that runs bin/jarvis and the bash functions (defau
 PATH); selftest passes its own, so stock 3.2 is covered too. Every process a test starts is
 stopped by PID in tearDown.
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import random
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -31,7 +34,7 @@ MAIN = LIB / "jarvis_core/__main__.py"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(LIB))
 
-from jarvis_core import Die, bridge, cksum, context, fsutil, gitio, handoff, locks, logs, merge, models, openmd, procs, records, runs, textio  # noqa: E402
+from jarvis_core import Die, bridge, caps, cksum, context, fsutil, gitio, handoff, locks, logs, merge, models, openmd, procs, records, runs, textio  # noqa: E402
 
 BASH = os.environ.get("CORE_TEST_BASH") or shutil.which("bash")
 PY = sys.executable
@@ -1809,6 +1812,870 @@ class RunsBinTest(ProcTemp):
         self.assertEqual(self.jarvis("_core", "runs", "after-end", "Sun_Dec_6_17:27:00_2026", "1")[0], 0)
         self.assertEqual(self.jarvis("_core", "runs", "after-end", "Sun_Dec_6_17:27:00_2026", "")[0], 1)
         self.assertEqual(self.jarvis("_core", "runs", "nope")[0], 2)
+
+
+# ---------------------------------------------------------------- caps (P4): lib/caps.sh as it was, the parity reference
+
+OLD_CAPS = r'''
+proj_root() { # $1 = a physical path: the nearest directory above it (or it) with a .git, else itself
+  local d=$1
+  while [ -n "$d" ] && [ "$d" != / ]; do
+    [ -e "$d/.git" ] && { printf '%s\n' "$d"; return; }
+    d=${d%/*}
+  done
+  printf '%s\n' "$1"
+}
+
+sess_model() { # $1 = cwd, $2 = session id: the last assistant model in its transcript (tail only)
+  local p t
+  p=$(printf '%s' "$1" | sed 's#[^A-Za-z0-9]#-#g')
+  for t in "$CLAUDE_DIR/projects/$p/$2.jsonl" "$HOME/.claude/projects/$p/$2.jsonl"; do
+    [ -f "$t" ] || continue
+    tail -n 200 "$t" | grep '"type":"assistant"' \
+      | jq -r '.message.model // empty | select(. != "<synthetic>")' 2>/dev/null | tail -n 1
+    return
+  done
+}
+
+# "<pid>\t<session>\t<project root or cwd>\t<model>\t<why>\t<started ms>\t<updated ms>",
+# one line per session that counts toward the caps. why: busy (its status), recent
+# (updated in the last JARVIS_ACTIVE_MIN minutes), jarvis (this checkout's Jarvis or
+# one of its running workers, whatever its status), pending (a spawn whose session
+# record hasn't appeared yet: pid -, its entry's name as the session). Idle sessions
+# burn nothing and don't count; $1 = --all lists them too, why idle. model is
+# fable | opus | sonnet | haiku | unknown: a worker of this checkout's from the run
+# registry, else its transcript's; unknown counts as Opus.
+claude_active() {
+  local all=${1:-} a b d f r recs="" q jar="" regm="" sid pid cwd why st up proj m used="" ep pr pm pn tmp
+  have jq || return 0
+  q='select(type == "object" and .pid != null and .sessionId != null)
+     | [(.pid | tostring), .sessionId, (.cwd // ""), (.procStart // ""), (.status // ""),
+        ([.updatedAt, .statusUpdatedAt, 0] | map(numbers) | max | floor | tostring),
+        ([.startedAt, 0] | map(numbers) | max | floor | tostring), (.entrypoint // "")] | @tsv'
+  a=$(cd "$CLAUDE_DIR/sessions" 2>/dev/null && pwd -P)
+  b=$(cd "$HOME/.claude/sessions" 2>/dev/null && pwd -P)
+  [ "$a" = "$b" ] && b=""
+  for d in "$a" "$b"; do
+    [ -n "$d" ] || continue
+    set -- "$d"/*.json
+    [ -f "$1" ] || continue
+    recs="$recs$(jq -r "$q" "$@" 2>/dev/null || for f; do jq -r "$q" "$f" 2>/dev/null; done)
+"
+  done
+  # Jarvis's sessions (none when it runs on agy) and its running workers', with the model each worker was spawned on
+  lead_is_claude && jar=$(cat "$STATE/sessions/$(jarvis_terminal)" 2>/dev/null; jq -r '.session_id // empty' "$STATE/session.json" 2>/dev/null)
+  for f in "$RUNS"/*; do
+    [ -f "$f" ] && grep -qx 'state: running' "$f" || continue
+    r=${f##*/}
+    m=$(run_get "$r" model)
+    for sid in $(cat "$STATE/sessions/$r" 2>/dev/null); do jar="$jar
+$sid"; regm="$regm$sid $m
+"; done
+  done
+  tmp=$(mktemp "${TMPDIR:-/tmp}/jarvis-active.XXXXXX") || return 0
+  [ -n "$recs" ] && TZ=UTC LC_ALL=C ps -axww -o pid=,uid=,stat=,lstart=,command= 2>/dev/null \
+    | J_RECS="$recs" J_UID=$(id -u) J_JAR="$jar" J_NOW="$(now)000" J_WIN=$((JARVIS_ACTIVE_MIN * 60000)) J_ALL="$all" awk '
+      BEGIN {
+        n = split(ENVIRON["J_JAR"], j, "\n"); for (i = 1; i <= n; i++) if (j[i] != "") jar[j[i]] = 1
+        n = split(ENVIRON["J_RECS"], r, "\n")
+        for (i = 1; i <= n; i++) {
+          if (split(r[i], f, "\t") < 7 || f[8] ~ /^sdk-/) continue
+          ps = f[4]; gsub(/[ \t]+/, " ", ps); sub(/^ /, "", ps); sub(/ $/, "", ps)
+          sid[f[1]] = f[2]; cwd[f[1]] = f[3]; start[f[1]] = ps; st[f[1]] = f[5]; up[f[1]] = f[6] + 0; born[f[1]] = f[7] + 0
+        }
+      }
+      $2 == ENVIRON["J_UID"] && ($1 in sid) && $3 !~ /^Z/ {
+        p = $1; ls = $4 " " $5 " " $6 " " $7 " " $8
+        if (start[p] != "") { if (start[p] != ls) next }
+        else { c = $0; for (k = 0; k < 8; k++) sub(/^[ \t]*[^ \t]+[ \t]+/, "", c); if (c !~ /(^|\/)claude( |$)/) next }
+        why = st[p] == "busy" ? "busy" : up[p] >= ENVIRON["J_NOW"] - ENVIRON["J_WIN"] ? "recent" : (sid[p] in jar) ? "jarvis" : "idle"
+        if (why == "idle" && ENVIRON["J_ALL"] == "") next
+        print p "\t" sid[p] "\t" cwd[p] "\t" why "\t" born[p] "\t" up[p]
+      }' > "$tmp"
+  # per session: its project and model
+  while IFS=$TAB read -r pid sid cwd why st up; do
+    [ -n "$pid" ] || continue
+    proj=$(cd "$cwd" 2>/dev/null && proj_root "$(pwd -P)")
+    [ -n "$proj" ] || proj=$cwd
+    m=-
+    if [ "$why" != idle ]; then
+      m=$(printf '%s' "$regm" | awk -v s="$sid" '$1 == s {print $2; exit}')
+      [ -n "$m" ] || m=$(sess_model "$cwd" "$sid")
+      if [ -z "$m" ]; then m=unknown; else m=$(model_canon claude "$m") || m=unknown; fi
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$sid" "$proj" "$m" "$why" "$st" "$up"
+  done < "$tmp" > "$tmp.l"
+  # headless Claude invocations, once each: a session record naming the same process gives way
+  # to the index entry, which knows the model the run was spawned on
+  headless_cap_entries > "$tmp.h"
+  awk -F'\t' 'FILENAME == ARGV[1] { p[$1] = 1; s[$2] = 1; next } !($1 in p) && !($2 in s)' "$tmp.h" "$tmp.l" > "$tmp.n" \
+    && mv "$tmp.n" "$tmp.l"
+  cat "$tmp.l"
+  cut -f1-7 "$tmp.h"
+  # a spawn counts until a session that started after it shows up in its project, its
+  # run has ended, or JARVIS_PENDING_SEC has passed; a headless one until its own
+  # invocation is in the index (never "some new session in the project")
+  for f in "$JHOME"/spawning/*; do
+    [ -f "$f" ] || continue
+    ep=$(rec_get "$f" epoch); pr=$(rec_get "$f" project); pm=$(rec_get "$f" model); pn=$(rec_get "$f" run)
+    case "$ep" in ""|*[!0-9]*) continue ;; esac
+    [ $(( $(now) - ep )) -lt "$JARVIS_PENDING_SEC" ] || continue
+    if [ -n "$pn" ] && run_ok "$pn" && [ -f "$pr/$STATE/runs/$pn" ] && ! grep -qx 'state: running' "$pr/$STATE/runs/$pn"; then continue; fi
+    if hl_id "$pn"; then
+      awk -F'\t' -v k="hl:$pn:$(rec_get "$f" invocation)" '$8 == k {f = 1} END {exit !f}' "$tmp.h" && continue
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' - "${f##*/}" "$pr" "${pm:-unknown}" pending "${ep}000" "${ep}000"
+      continue
+    fi
+    sid=$(awk -F'\t' -v p="$pr" -v t=$(( (ep - 5) * 1000 )) -v used="$used" '
+      $5 != "idle" && $3 == p && $6 + 0 >= t && index(used, " " $2 " ") == 0 {print $2; exit}' "$tmp.l")
+    if [ -n "$sid" ]; then used="$used $sid "; continue; fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' - "${f##*/}" "$pr" "${pm:-unknown}" pending "${ep}000" "${ep}000"
+  done
+  rm -f "$tmp" "$tmp.l" "$tmp.h"
+}
+
+# The headless host's index of live Claude invocations, any checkout's, as claude_active
+# lines: "<cli pid>\t<session>\t<root>\t<model>\tbusy\t<started ms>\t<now ms>\thl:<run>:<invocation>".
+# Each is verified against ps (PID, start time, this user); one whose CLI has gone, or
+# whose PID was reused, is dropped from the index and not counted.
+headless_cap_entries() {
+  local f pid st sid m ep
+  for f in "$JHOME"/headless-active/*; do
+    [ -f "$f" ] || continue
+    case ${f##*/} in *.tmp.*) continue ;; esac
+    [ "$(rec_get "$f" uid)" = "$(id -u)" ] || continue
+    pid=$(rec_get "$f" cli_pid); st=$(rec_get "$f" cli_start)
+    case "$pid" in ""|*[!0-9]*) pid=0 ;; esac
+    if [ "$pid" -le 1 ] || ! same_proc "$pid" "$st"; then rm -f "$f"; continue; fi
+    sid=$(rec_get "$f" session); m=$(rec_get "$f" model); ep=$(rec_get "$f" epoch)
+    case "$m" in fable|opus|sonnet|haiku) ;; *) m=unknown ;; esac
+    case "$ep" in ""|*[!0-9]*) ep=$(now) ;; esac
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "${sid:-hl:$(rec_get "$f" run)}" "$(rec_get "$f" root)" "$m" busy \
+      "${ep}000" "$(now)000" "hl:$(rec_get "$f" run):$(rec_get "$f" invocation)"
+  done
+  return 0
+}
+
+heavy() { case "$1" in opus|fable|unknown) return 0 ;; esac; return 1; } # counts toward the Opus cap
+
+jarvis_sids() { # $1 = a project root: the session ids of its Jarvis coordinators, one a line (none without one)
+  local t f
+  [ "$1" = "$ROOTP" ] && ! lead_is_claude && return 0   # this checkout's Jarvis runs on agy: no Claude session
+  # every notes file there: in team mode each person's Jarvis has its own (docs/teams.md);
+  # and this one's own, wherever JARVIS_OPEN puts it
+  set -- "$1" "$1/$H"/OPEN*.md
+  case "$OPEN" in "$H"/OPEN*.md|/*) ;; *) [ "$1" = "$ROOTP" ] && set -- "$@" "$1/$OPEN" ;; esac
+  for f in "${@:2}"; do
+    [ -f "$f" ] || continue
+    t=$(sed -n 's/^Jarvis session:[[:space:]]*//p' "$f" 2>/dev/null | head -n 1 | awk '{print $1}' | grep -v '^<')
+    case "$t" in ""|*/*|.*) continue ;; esac
+    cat "$1/$STATE/sessions/$t" 2>/dev/null
+  done
+  have jq && jq -r '.session_id // empty' "$1/$STATE/session.json" 2>/dev/null
+  return 0
+}
+
+# Sets CAP_BAND, the effective caps CAP_G (machine) CAP_P (this checkout) CAP_O (Opus),
+# the counts N_ALL N_HERE N_OPUS, N_OPEN (OPEN.md's, Jarvis included on Claude), CAP_LINES (the
+# sessions that count), CAP_IDLE (the idle ones) and CAP_JARVIS (" <sid> " for each
+# Jarvis coordinator session, any repo's). This checkout counts as whichever is higher:
+# OPEN.md's Jarvis + running Claude workers, or its active sessions; so Jarvis and its
+# workers always count, whatever their status, and none counts twice. The machine-wide
+# and Opus caps leave out every repo's Jarvis: they count workers and the user's own
+# sessions (a pending spawn always counts).
+# $1 = a continuation run (cap_claim's check for a headless resume): that run's own OPEN.md
+# slot is left out of the count, so its next invocation replaces it instead of adding one.
+cap_counts() {
+  local all pid sid proj m why rest here=0 here_w=0 hh=0 oth=0 oh=0 open_h=0 roots=$TAB s j cont=${1:-} line
+  CAP_BAND=$(band | cut -f1)
+  case "$CAP_BAND" in
+    red) CAP_G=$JARVIS_RED_GLOBAL; CAP_O=$JARVIS_RED_OPUS ;;
+    amber) CAP_G=$JARVIS_AMBER_GLOBAL; CAP_O=$JARVIS_AMBER_OPUS ;;
+    *) CAP_G=$JARVIS_MAX_CLAUDE_GLOBAL; CAP_O=$JARVIS_MAX_OPUS ;;
+  esac
+  # a band never raises a cap set lower for green
+  [ "$CAP_G" -gt "$JARVIS_MAX_CLAUDE_GLOBAL" ] && CAP_G=$JARVIS_MAX_CLAUDE_GLOBAL
+  [ "$CAP_O" -gt "$JARVIS_MAX_OPUS" ] && CAP_O=$JARVIS_MAX_OPUS
+  CAP_P=$JARVIS_MAX_CLAUDE
+  all=$(claude_active --all)
+  CAP_LINES=$(printf '%s\n' "$all" | awk -F'\t' 'NF >= 5 && $5 != "idle"')
+  CAP_IDLE=$(printf '%s\n' "$all" | awk -F'\t' 'NF >= 5 && $5 == "idle"')
+  CAP_JARVIS=" "
+  while IFS=$TAB read -r pid sid proj m why rest; do
+    [ -n "$pid" ] || continue
+    j=0
+    if [ "$pid" != - ]; then
+      case "$roots" in *"$TAB$proj$TAB"*) ;; *) # each root's Jarvis read once
+        roots="$roots$proj$TAB"
+        for s in $(jarvis_sids "$proj"); do CAP_JARVIS="$CAP_JARVIS$s "; done ;;
+      esac
+      case "$CAP_JARVIS" in *" $sid "*) j=1 ;; esac
+    fi
+    if [ "$proj" = "$ROOTP" ]; then
+      here=$((here + 1))
+      [ "$j" = 1 ] || { here_w=$((here_w + 1)); heavy "$m" && hh=$((hh + 1)); }
+    elif [ "$j" = 0 ]; then oth=$((oth + 1)); heavy "$m" && oh=$((oh + 1)); fi
+  done <<LINES
+$CAP_LINES
+LINES
+  N_OPEN=$(claude_sessions)
+  for m in $(running_lines | sed -n 's/.*· claude\/\([^ ]*\).*/\1/p'); do
+    heavy "$(model_canon claude "$m" || echo unknown)" && open_h=$((open_h + 1))
+  done
+  if [ -n "$cont" ]; then
+    line=$(running_lines | grep -F "· term $cont ·" | head -n 1)
+    case "$line" in *"· claude/"*)
+      N_OPEN=$((N_OPEN - 1))
+      m=$(printf '%s' "$line" | sed -n 's/.*· claude\/\([^ ]*\).*/\1/p')
+      heavy "$(model_canon claude "$m" || echo unknown)" && [ "$open_h" -gt 0 ] && open_h=$((open_h - 1)) ;;
+    esac
+  fi
+  N_HERE=$here; [ "$N_OPEN" -gt "$N_HERE" ] && N_HERE=$N_OPEN
+  [ "$open_h" -gt "$hh" ] && hh=$open_h
+  [ $((N_OPEN - $(lead_n))) -gt "$here_w" ] && here_w=$((N_OPEN - $(lead_n))) # OPEN.md's workers, without Jarvis
+  N_ALL=$((oth + here_w))
+  N_OPUS=$((oh + hh))
+}
+
+cap_summary() { # after cap_counts
+  printf '%s of %s machine-wide (%s of %s here · opus %s of %s)' "$N_ALL" "$CAP_G" "$N_HERE" "$CAP_P" "$N_OPUS" "$CAP_O"
+  [ "$CAP_BAND" = green ] || printf ' — band %s caps' "$CAP_BAND"
+  echo
+}
+
+# shellcheck disable=SC2088 # a path shown to the user, not expanded
+tilde() { case "$1" in "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;; *) printf '%s' "$1" ;; esac; }
+
+cap_holders() { # stdin: claude_active lines → "  pid 123 · ~/repo · opus · busy"
+  local pid sid proj m why rest
+  while IFS=$TAB read -r pid sid proj m why rest; do
+    [ -n "$pid" ] || continue
+    if [ "$pid" = - ]; then printf '  pending spawn %s · %s · %s\n' "$sid" "$(tilde "$proj")" "$m"
+    else printf '  pid %s · %s · %s · %s\n' "$pid" "$(tilde "$proj")" "$m" "$why"; fi
+  done
+}
+'''
+CAPS_PRELUDE = ('cd "$1" || exit 1; shift; ROOT=$PWD; ROOTP=$(pwd -P); H=handoffs; STATE=handoffs/.jarvis; '
+                'OPEN=${J_OPEN:-handoffs/OPEN.md}; TAB=$(printf "\\t"); JHOME=$J_JHOME; CLAUDE_DIR=$J_CC; '
+                '. "$L/defaults.sh"; eval "$J_CONF"; . "$L/runs.sh"; . "$L/host-headless.sh"; . "$L/lead.sh"; . "$L/fable.sh"; '
+                'band() { printf "%s\\tstub\\n" "$J_BAND"; }\n')
+HL_HERE = "hl-0123456789abcdef"
+HL_THERE = "hl-00000000000000bb"
+
+
+def no_jarvis_env(**extra):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("JARVIS_")}
+    env.update(extra)
+    return env
+
+
+def caps_defaults():
+    out = bash_fn('ROOT=/r; . "$L/defaults.sh"; for v in $(compgen -v JARVIS_); do printf "%s=%s\\0" "$v" "${!v}"; done',
+                  env=no_jarvis_env()).stdout.decode()
+    return dict(kv.split("=", 1) for kv in out.split("\0") if kv)
+
+
+class FakeBand:
+    """The bridge, as far as the caps use it: `_bridge band`."""
+
+    def __init__(self, band="green", rc=0):
+        self.band, self.rc, self.calls = band, rc, 0
+
+    def run(self, op, *args, timeout=None):
+        assert (op, args) == ("band", ()), (op, args)
+        self.calls += 1
+        return (self.rc, "%s\tstub why\n" % self.band if self.rc == 0 else "", "boom\n" if self.rc else "")
+
+
+class CapsBase(ProcTemp):
+    """Two checkouts, fake Claude session records for `sleep` children of this test, and HOME,
+    CLAUDE_DIR and JARVIS_HOME of its own: ~/.claude and ~/.jarvis are never read."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.defaults = caps_defaults()
+
+    def setUp(self):
+        Temp.setUp(self)
+        self.tmp = os.path.realpath(self.tmp)
+        self._home = os.environ.get("HOME")
+        os.environ["HOME"] = self.path("home")
+        self.root, self.other = self.path("repo"), self.path("other")
+        for r in (self.root, self.other):
+            for d in (".git", "handoffs/.jarvis/runs", "handoffs/.jarvis/sessions"):
+                os.makedirs(os.path.join(r, d))
+        for d in ("home", "cc/sessions", "jh", "repo/sub"):
+            os.makedirs(self.path(d), exist_ok=True)
+        self.put(self.root, "handoffs/OPEN.md", "# Open\nJarvis session: jt-1 · claude/opus\n\n## Running workers\n\n## Next\n")
+        self.ctx = self.mkctx()
+
+    def tearDown(self):
+        os.environ["HOME"] = self._home
+        ProcTemp.tearDown(self)
+
+    def mkctx(self, open_="handoffs/OPEN.md", lib=None, **conf):
+        cfg = dict(self.defaults)
+        cfg.update(conf)
+        return context.Context(self.root, self.root, open_, "fakeh", "lead", "", self.path("jh"), self.path("cc"), BASH,
+                               os.path.join(self.root, "handoffs/bin/jarvis"), self.root, lib or str(LIB), [],
+                               context.Config(cfg))
+
+    def put(self, base, rel, text):
+        p = os.path.join(base, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as fh:
+            fh.write(text)
+        return p
+
+    def transcript(self, cwd, sid, lines, base=None):
+        d = os.path.join(base or self.path("cc"), "projects", re.sub(r"[^A-Za-z0-9]", "-", cwd))
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, sid + ".jsonl"), "w") as fh:
+            fh.write("".join(x + "\n" for x in lines))
+
+    def sess(self, cwd, status, ago, model="-", entry="cli", start=None, born_ago=0):
+        """A `sleep` standing in for a claude process, with its session record (and a transcript naming model)."""
+        p = self.spawn("sleep", "60")
+        n = int(time.time())
+        rec = {"pid": p.pid, "sessionId": "s%d" % p.pid, "cwd": cwd, "status": status, "updatedAt": (n - ago) * 1000,
+               "statusUpdatedAt": (n - ago) * 1000, "startedAt": (n - born_ago) * 1000, "entrypoint": entry, "kind": "interactive"}
+        if start is not False:
+            rec["procStart"] = procs.lstart_of(p.pid).replace("_", " ") if start is None else start
+        with open(self.path("cc/sessions/%d.json" % p.pid), "w") as fh:
+            json.dump(rec, fh)
+        if model != "-":
+            self.transcript(cwd, "s%d" % p.pid, [json.dumps({"type": "assistant", "message": {"model": model, "content": [
+                {"type": "tool_use", "input": {"model": "haiku"}}]}}, separators=(",", ":"))])
+        return p.pid
+
+    def hl_entry(self, name, root, run, inv, pid, start, model="opus", session="", epoch=None, uid=None):
+        return self.put(self.path("jh"), "headless-active/" + name,
+                        "root: %s\nrun: %s\ninvocation: %s\ngeneration: 0\nmodel: %s\nuid: %s\nsupervisor_pid: 1\n"
+                        "supervisor_start: x\ncli_pid: %s\ncli_start: %s\nsession: %s\nepoch: %s\n"
+                        % (root, run, inv, model, os.getuid() if uid is None else uid, pid, start, session,
+                           int(time.time()) if epoch is None else epoch))
+
+    def pending(self, name, epoch, project, model="sonnet", run="", inv=""):
+        text = "epoch: %s\nproject: %s\nmodel: %s\nbrief: handoffs/briefs/x.md\n" % (epoch, project, model)
+        text += ("run: %s\n" % run if run else "") + ("invocation: %s\n" % inv if inv else "")
+        return self.put(self.path("jh"), "spawning/" + name, text)
+
+    def need_jq(self):
+        if not shutil.which("jq"):
+            self.skipTest("the bash reference reads session records with jq, and jq isn't installed")
+
+    def old(self, script, *args, band="green", conf=None, open_=None):
+        env = no_jarvis_env(J_JHOME=self.path("jh"), J_CC=self.path("cc"), J_BAND=band, HOME=self.path("home"),
+                            J_CONF="".join("%s=%s\n" % (k, shlex.quote(v)) for k, v in (conf or {}).items()))
+        if open_:
+            env["J_OPEN"] = open_
+        return bash_fn(CAPS_PRELUDE + OLD_CAPS + script, self.root, *args, env=env)
+
+
+def norm_rows(text):
+    """CAP_LINES with a headless row's "now" field blanked: it is read when the row is made."""
+    out = []
+    for line in text.split("\n") if text else []:
+        f = line.split("\t")
+        if len(f) >= 7 and f[1].startswith("hl:"):
+            f[6] = "N"
+        out.append("\t".join(f))
+    return "\n".join(out)
+
+
+class CapsHelpersTest(CapsBase):
+    def test_model_canon_matches_fable_sh(self):
+        models_ = ["fable", "FABLE", "claude-fable-5-1", "claude-fable-5-1[1m]", "opus", "OPUS", "Opus[1M]", "claude-opus-5-5",
+                   "claude-opus-5-5[1m]", "opus[1m]", "sonnet", "claude-sonnet-5-5", "claude-sonnet-5-5[1m]", "haiku",
+                   "claude-haiku-5-5", "best", "default", "opusplan", "", "unknown", "claude-opus", "opus-5", "my model",
+                   "x[fable]", "opus[", "opus[1m", "claude-sonnet-5-5[1m]x", "a/b", "claude-opus-5-5\n", "\nopus",
+                   "gpt-6-astra", "my-fable[x]", "claude-opus-5-5 ", "sonnet[]", "haiku:1"]
+        pairs = [("claude", m) for m in models_] + [(a, m) for a in ("codex", "agy", "opencode", "")
+                                                   for m in ("gpt-6-astra", "fable", "my-fable[x]", "x[fable]", "", "opus")]
+        flat = [x for p in pairs for x in p]
+        out = bash_fn('. "$L/fable.sh"; while [ $# -gt 0 ]; do r=$(model_canon "$1" "$2") || r=NONE; printf "%s\\0" "$r"; '
+                      'shift 2; done', *flat).stdout.decode().split("\0")[:-1]
+        self.assertEqual([caps.model_canon(a, m) or "NONE" for a, m in pairs], out)
+        self.assertEqual(caps.canon_or_unknown("best"), "unknown")
+
+    def test_small_helpers_match_bash(self):
+        a = self.path("a")
+        for d in ("a/.git", "a/b/c", "nogit/x"):
+            os.makedirs(self.path(d))
+        open(self.path("a/b/.git"), "w").close()  # a worktree's .git file counts too
+        paths = [a, self.path("a/b/c"), self.path("a/b/c/missing"), self.path("nogit/x"), "/", "/nonexistent/z", self.path("a/.git")]
+        want = bash_fn('for p; do proj_root "$p"; done', *paths).stdout.decode().splitlines()
+        self.assertEqual([caps.proj_root(p) for p in paths], want)
+        self.assertEqual(caps.proj_root(self.path("a/b/c")), self.path("a/b"))
+        self.assertEqual(caps.proj_root("rel"), "rel", "a bare name stops (bash would loop)")
+        secs = ["0", "59", "60", "3599", "3600", "3661", "86399", "86400", "90061", "999999", "-5", "x", "", "1.5"]
+        want = bash_fn('for s; do dur "$s"; echo; done', *secs).stdout.decode().splitlines()
+        self.assertEqual([caps.dur(s) for s in secs], want)
+        self.assertEqual([caps.dur(s) for s in (45, 7 * 60, 5 * 3600 + 600, 2 * 86400 + 3 * 3600)], ["0m", "7m", "5h10m", "2d03h"])
+        names = ["opus", "fable", "unknown", "sonnet", "haiku", "other", "-", ""]
+        want = bash_fn('for m; do heavy "$m" && echo 1 || echo 0; done', *names).stdout.decode().split()
+        self.assertEqual(["1" if caps.heavy(m) else "0" for m in names], want)
+        h = self.path("home")
+        tp = [h + "/x/y", h, h + "x", "/other/z", ""]
+        want = self.old('for p; do tilde "$p"; printf "\\0"; done', *tp).stdout.decode().split("\0")[:-1]
+        self.assertEqual([caps.tilde(p) for p in tp], want)
+        self.assertEqual(caps.tilde(h + "/x"), "~/x")
+        rec = self.put(self.tmp, "rec", "keyx: no\nkey:nospace\n key: indented\nkey: first: v\nkey: second\n")
+        for k in ("key", "keyx", "nope", "ke"):
+            self.assertEqual(caps.rec_get(rec, k), bash_fn('. "$L/fable.sh"; rec_get "$1" "$2"', rec, k).stdout.decode().rstrip("\n"))
+        self.assertEqual(caps.rec_get(rec, "key"), "first: v")
+        self.assertEqual(caps.rec_get(self.path("missing"), "key"), "")
+        # a session's cwd, as `cd "$cwd" && proj_root "$(pwd -P)"` resolved it
+        os.symlink(self.path("a/b/c"), self.path("link"))
+        self.assertEqual(caps.proj_of(self.ctx, self.path("link")), self.path("a/b"))
+        self.assertEqual(caps.proj_of(self.ctx, self.path("gone")), self.path("gone"))
+        self.assertEqual(caps.proj_of(self.ctx, "sub"), self.root, "a relative cwd is the checkout's")
+        self.assertEqual(caps.proj_of(self.ctx, ""), "")
+
+    def test_lead(self):
+        self.assertEqual((caps.lead_agent(self.ctx), caps.lead_n(self.ctx)), ("claude", 1))
+        for a, want in (("codex", "codex"), ("agy", "agy"), ("opencode", "opencode"), ("", "claude"), ("bogus", "claude")):
+            self.assertEqual(caps.lead_agent(self.mkctx(JARVIS_LEAD_AGENT=a)), want)
+        self.put(self.root, "handoffs/OPEN.md", "Jarvis session: jt-1\n## Running workers\n- a · claude/opus · term r1 · b\n"
+                 "- a · codex/x · term r2 · b\n- a · claude/sonnet · term r3 · b\n")
+        self.assertEqual((caps.claude_sessions(self.ctx), caps.lead_who(self.ctx)), (3, "Jarvis + 2 running Claude worker(s)"))
+        cx = self.mkctx(JARVIS_LEAD_AGENT="codex")
+        self.assertEqual((caps.claude_sessions(cx), caps.lead_who(cx)), (2, "2 running Claude worker(s) (Jarvis runs on codex)"))
+        for ctx in (self.ctx, cx):
+            a = ctx.config.raw("JARVIS_LEAD_AGENT")
+            want = self.old('claude_sessions; lead_who', conf={"JARVIS_LEAD_AGENT": a}).stdout.decode()
+            self.assertEqual("%d\n%s" % (caps.claude_sessions(ctx), caps.lead_who(ctx)), want)
+
+    def test_sess_model(self):
+        self.need_jq()
+        cwd = "/x/my repo.v2"
+        line = lambda m: json.dumps({"type": "assistant", "message": {"model": m}}, separators=(",", ":"))  # noqa: E731
+        user = '{"type":"user","message":{"content":"hi"}}'
+        cases = {
+            "tail": ([line("claude-opus-5-5")] + [user] * 250 + [line("claude-sonnet-5-5"), line("<synthetic>"), user], "claude-sonnet-5-5"),
+            "outside": ([line("claude-opus-5-5")] + [user] * 205, ""),
+            "tool": (['{"type":"assistant","message":{"content":[{"type":"tool_use","input":{"model":"haiku"}}]}}'], ""),
+            "broken": ([line("claude-opus-5-5"), 'garbage "type":"assistant"', line("claude-haiku-5-5")], "claude-opus-5-5"),
+            "string": ([line("opus"), '{"type":"assistant","message":"x"}', line("haiku")], "haiku"),
+            "shapes": ([line("opus"), '[{"type":"assistant"}]', '{"type":"assistant","message":[1]}',
+                        '{"type":"assistant","message":{"model":null}}', '{"type":"assistant","message":{"model":false}}'], "opus"),
+            "nulls": ([line("opus"), '{"type":"assistant","message":null}', line(None)], "opus"),
+            "synthetic": ([line("<synthetic>")], ""),
+        }
+        for sid, (lines, want) in cases.items():
+            self.transcript(cwd, sid, lines)
+            old = self.old('sess_model "$@"', cwd, sid).stdout.decode().rstrip("\n")
+            self.assertEqual((caps.sess_model(self.ctx, cwd, sid), old), (want, want), sid)
+        self.assertEqual(caps.sess_model(self.ctx, cwd, "none"), "")
+        # ~/.claude's when CLAUDE_DIR has none; the first that exists only
+        self.transcript(cwd, "home1", [line("haiku")], base=self.path("home/.claude"))
+        self.assertEqual(caps.sess_model(self.ctx, cwd, "home1"), "haiku")
+        self.transcript(cwd, "both", [user])
+        self.transcript(cwd, "both", [line("haiku")], base=self.path("home/.claude"))
+        self.assertEqual((caps.sess_model(self.ctx, cwd, "both"), self.old('sess_model "$@"', cwd, "both").stdout), ("", b""))
+        # a big transcript: only its end is read, a line cut at the read boundary isn't taken
+        self.transcript(cwd, "big", [line("opus") + " " * 70000] * 3 + [user] * 199 + [line("claude-haiku-5-5")])
+        self.assertEqual(caps.sess_model(self.ctx, cwd, "big"), "claude-haiku-5-5")
+        p = os.path.join(self.path("cc"), "projects", re.sub(r"[^A-Za-z0-9]", "-", cwd), "big.jsonl")
+        self.assertEqual(caps._tail(p, 3), [user, user, line("claude-haiku-5-5")])
+
+    def test_headless_cap_entries(self):
+        live = self.spawn("sleep", "60")
+        other = self.spawn("sleep", "60")
+        gone = self.spawn("sleep", "60")
+        gst = procs.lstart_of(gone.pid)
+        gone.kill()
+        gone.wait()
+        st = procs.lstart_of(live.pid)
+        keep = [self.hl_entry("1.%s.1" % HL_HERE, self.root, HL_HERE, "1", live.pid, st, model="sonnet", session="sess-1", epoch=100),
+                self.hl_entry("1.%s.2" % HL_THERE, self.other, HL_THERE, "2", live.pid, st, model="Opus", epoch="x")]
+        drop = [self.hl_entry("dead", self.root, HL_HERE, "3", gone.pid, gst),
+                self.hl_entry("reused", self.root, HL_HERE, "4", other.pid, "Mon_Jan_1_00:00:00_2001"),
+                self.hl_entry("one", self.root, HL_HERE, "5", 1, "x"),
+                self.hl_entry("nopid", self.root, HL_HERE, "6", "abc", st)]
+        skip = [self.hl_entry("theirs", self.root, HL_HERE, "7", live.pid, st, uid=os.getuid() + 1),
+                self.hl_entry("x.tmp.9", self.root, HL_HERE, "8", live.pid, st),
+                self.hl_entry(".dot", self.root, HL_HERE, "9", live.pid, st)]
+        t = int(time.time())
+        rows = caps.headless_cap_entries(self.ctx)
+        self.assertEqual([r[:6] + r[7:] for r in rows], [  # in file-name order
+            (str(live.pid), "hl:" + HL_THERE, self.other, "unknown", "busy", rows[0][5], "hl:%s:2" % HL_THERE),
+            (str(live.pid), "sess-1", self.root, "sonnet", "busy", "100000", "hl:%s:1" % HL_HERE)])
+        self.assertTrue(abs(int(rows[0][5]) // 1000 - t) <= 2 and abs(int(rows[1][6]) // 1000 - t) <= 2)
+        self.assertEqual([os.path.exists(f) for f in keep + drop + skip], [True] * 2 + [False] * 4 + [True] * 3)
+        self.assertTrue(procs.same_proc(other.pid, procs.lstart_of(other.pid)), "a reused PID's process is left alone")
+
+    def test_jarvis_sids(self):
+        self.need_jq()
+        R, O = self.root, self.other
+        for f, t in (("OPEN.md", "jt-1"), ("OPEN.alice.md", "jt-2 · claude/opus"), ("OPEN.bob.md", "<terminal id>"),
+                     ("OPEN.x.md", "../evil"), ("OPEN.y.md", ".hidden"), ("OPEN.z.md", "")):
+            self.put(R, "handoffs/" + f, "# n\nJarvis session: %s\n" % t)
+        self.put(R, "notes/open.md", "Jarvis session:\tjt-3\n")
+        for t, s in (("jt-1", "a1\na2 a3\n"), ("jt-2", "b1\n"), ("jt-3", "c1\n"), ("evil", "zz\n"), ("../evil", "zz\n")):
+            self.put(R, "handoffs/.jarvis/sessions/" + t, s)
+        self.put(R, "handoffs/.jarvis/session.json", '{"terminal": "jt-1", "session_id": "d1"}')
+        self.put(O, "handoffs/OPEN.md", "Jarvis session: jt-9\n")
+        self.put(O, "handoffs/.jarvis/sessions/jt-9", "e1\n")
+        self.put(O, "handoffs/.jarvis/session.json", "{not json")
+        cases = [("notes/open.md", {}, R, ["a1", "a2", "a3", "b1", "c1", "d1"]),
+                 ("handoffs/OPEN.alice.md", {}, R, ["a1", "a2", "a3", "b1", "d1"]),
+                 ("/elsewhere/open.md", {}, R, ["a1", "a2", "a3", "b1", "d1"]),
+                 ("notes/open.md", {}, O, ["e1"]),
+                 ("notes/open.md", {"JARVIS_LEAD_AGENT": "codex"}, R, []),
+                 ("notes/open.md", {"JARVIS_LEAD_AGENT": "codex"}, O, ["e1"]),
+                 ("notes/open.md", {}, self.path("nothing"), [])]
+        for open_, conf, proj, want in cases:
+            got = caps.jarvis_sids(self.mkctx(open_=open_, **conf), proj)
+            old = self.old('jarvis_sids "$1"', proj, conf=conf, open_=open_).stdout.decode().split()
+            self.assertEqual((sorted(got), sorted(old)), (want, want), (open_, conf, proj))
+
+
+class CapsCountTest(CapsBase):
+    def fixture(self):
+        R, O, E = self.root, self.other, self.path("elsewhere")
+        self.put(R, "handoffs/OPEN.md", "# Open\nJarvis session: jt-1 · claude/opus\n\n## Running workers\n"
+                 "- 12:00 · claude/sonnet high · term r1 · handoffs/briefs/a.md · a\n"
+                 "- 12:01 · claude/claude-opus-5-5 high · term %s · handoffs/briefs/b.md · b\n"
+                 "- 12:02 · codex/gpt-6-astra high · term c1 · handoffs/briefs/c.md · c\n"
+                 "- 12:03 · claude/best · term r3 · handoffs/briefs/d.md · d\n\n## Next\n- x · claude/opus\n" % HL_HERE)
+        s = {}
+        s["jarvis"] = self.sess(R, "idle", 10800, "claude-opus-5-5")  # this checkout's Jarvis: idle, still counted
+        self.put(R, "handoffs/.jarvis/sessions/jt-1", "s%d\n" % s["jarvis"])
+        s["worker"] = self.sess(R, "idle", 10800, "claude-haiku-5-5")  # a running worker: on its registry model
+        self.put(R, "handoffs/.jarvis/runs/r1", "run: r1\nmodel: sonnet\nstate: running\n")
+        self.put(R, "handoffs/.jarvis/sessions/r1", "s%d\n" % s["worker"])
+        s["ended"] = self.sess(R, "idle", 10800, "claude-opus-5-5")  # a merged run's: idle like any other
+        self.put(R, "handoffs/.jarvis/runs/r2", "run: r2\nmodel: opus\nstate: merged\n")
+        self.put(R, "handoffs/.jarvis/sessions/r2", "s%d\n" % s["ended"])
+        s["mine"] = self.sess(os.path.join(R, "sub"), "busy", 5, "claude-opus-5-5")  # the user's own, in a subfolder
+        s["bjarvis"] = self.sess(O, "busy", 5, "claude-opus-5-5", born_ago=3600)  # the other repo's Jarvis
+        self.put(O, "handoffs/.jarvis/session.json", json.dumps({"terminal": "x", "session_id": "s%d" % s["bjarvis"]}))
+        s["unknown"] = self.sess(E, "busy", 5)
+        s["recent"] = self.sess(E, "idle", 60, "claude-sonnet-5-5")
+        s["idle"] = self.sess(E, "idle", 10800, "claude-sonnet-5-5", born_ago=36000)
+        self.sess(E, "busy", 5, "claude-sonnet-5-5", entry="sdk-cli")
+        self.sess(E, "busy", 5, "claude-sonnet-5-5", start="Mon Jan 1 00:00:00 2001")
+        self.sess(E, "busy", 5, start=False)  # no procStart and its command isn't claude
+        gone = self.spawn("sleep", "60")
+        gone.kill()
+        gone.wait()
+        with open(self.path("cc/sessions/%d.json" % gone.pid), "w") as fh:
+            json.dump({"pid": gone.pid, "sessionId": "sgone", "cwd": E, "status": "busy"}, fh)
+        with open(self.path("cc/sessions/bad.json"), "w") as fh:
+            fh.write("{nope")
+        cli = self.spawn("sleep", "60")
+        s["cli"] = cli.pid
+        n = int(time.time())
+        self.hl_entry("9.%s.1" % HL_THERE, O, HL_THERE, "1", cli.pid, procs.lstart_of(cli.pid), epoch=n - 1000)
+        self.pending("p.new", n, O)  # no session has started in the other repo since
+        self.pending("p.match", n, R, model="opus")  # the user's new session in sub/ is the one it became
+        self.pending("p.old", n - 200, O)
+        self.put(O, "handoffs/.jarvis/runs/rz", "run: rz\nstate: merged\n")
+        self.pending("p.ended", n, O, run="rz")
+        self.pending("p.hl-in", n, O, run=HL_THERE, inv="1")
+        self.pending("p.hl-out", n, R, model="", run=HL_HERE, inv="2")
+        self.pending("p.bad", "x", O)
+        return s
+
+    def py(self, band="green", cont="", rc=0, **conf):
+        c = caps.cap_counts(self.mkctx(**conf), cont, FakeBand(band, rc))
+        return {k: norm_rows(caps._lines(v)) if isinstance(v, list) else str(v) for k, v in c.items()}, c
+
+    def test_counts_match_the_bash(self):
+        self.need_jq()
+        s = self.fixture()
+        for band, cont, conf in (("green", "", {}), ("amber", "", {"JARVIS_AMBER_GLOBAL": "50"}), ("red", HL_HERE, {}),
+                                 ("green", "", {"JARVIS_LEAD_AGENT": "codex"}), ("amber", "r1", {"JARVIS_ACTIVE_MIN": "0"})):
+            got, _ = self.py(band, cont, **conf)
+            out = self.old('cap_counts "$@"; for v in %s; do printf "%%s\\0" "${!v}"; done' % " ".join(caps.FIELDS),
+                           *([cont] if cont else []), band=band, conf=conf).stdout.decode().split("\0")[:-1]
+            want = dict(zip(caps.FIELDS, out))
+            want["CAP_LINES"], want["CAP_IDLE"] = norm_rows(want["CAP_LINES"]), norm_rows(want["CAP_IDLE"])
+            for k in caps.FIELDS:
+                if k == "CAP_JARVIS":
+                    self.assertEqual(sorted(got[k].split()), sorted(want[k].split()), (band, cont, conf))
+                else:
+                    self.assertEqual(got[k], want[k], (k, band, cont, conf))
+        # and what they are
+        got, c = self.py()
+        R, O, E = self.root, self.other, self.path("elsewhere")
+        rows = {r[1]: r for r in c["CAP_LINES"]}
+        self.assertEqual({k: v for k, v in got.items() if k.startswith(("N_", "CAP_G", "CAP_O", "CAP_P", "CAP_B"))},
+                         {"CAP_BAND": "green", "CAP_G": "4", "CAP_O": "2", "CAP_P": "3", "N_OPEN": "4", "N_HERE": "4",
+                          "N_ALL": "7", "N_OPUS": "4"})
+        self.assertEqual(rows["s%d" % s["jarvis"]][2:5], (R, "opus", "jarvis"))
+        self.assertEqual(rows["s%d" % s["worker"]][2:5], (R, "sonnet", "jarvis"))
+        self.assertEqual(rows["s%d" % s["mine"]][2:5], (R, "opus", "busy"))
+        self.assertEqual(rows["s%d" % s["bjarvis"]][2:5], (O, "opus", "busy"))
+        self.assertEqual(rows["s%d" % s["unknown"]][2:5], (E, "unknown", "busy"))
+        self.assertEqual(rows["s%d" % s["recent"]][2:5], (E, "sonnet", "recent"))
+        self.assertEqual(rows["hl:" + HL_THERE][:5], (str(s["cli"]), "hl:" + HL_THERE, O, "opus", "busy"))
+        self.assertEqual(rows["p.new"][:5], ("-", "p.new", O, "sonnet", "pending"))
+        self.assertEqual(rows["p.hl-out"][:5], ("-", "p.hl-out", R, "unknown", "pending"))
+        self.assertEqual(len(rows), 9)
+        self.assertEqual(sorted(r[1] for r in c["CAP_IDLE"]), sorted(["s%d" % s["ended"], "s%d" % s["idle"]]))
+        self.assertTrue(all(r[3] == "-" for r in c["CAP_IDLE"]))
+        self.assertEqual(sorted(c["CAP_JARVIS"].split()), sorted(["s%d" % s["jarvis"], "s%d" % s["bjarvis"]]))
+        # a band lowers the caps, never above green's; an unreadable band is amber
+        self.assertEqual([self.py(b, **cf)[1][k] for b, cf in (("amber", {}), ("red", {}), ("amber", {"JARVIS_AMBER_GLOBAL": "50",
+                          "JARVIS_AMBER_OPUS": "9"})) for k in ("CAP_G", "CAP_O")], [3, 2, 2, 0, 4, 2])
+        self.assertEqual(self.py("green", rc=1)[1]["CAP_BAND"], "amber")
+        # a codex Jarvis: no Claude session of its own, and lead_n 0
+        got, c = self.py(JARVIS_LEAD_AGENT="codex")
+        self.assertEqual((got["N_OPEN"], got["N_HERE"], got["N_ALL"]), ("3", "3", "7"))
+        self.assertIn("s%d" % s["jarvis"], [r[1] for r in c["CAP_IDLE"]])
+        # a continuation run's own OPEN.md slot is left out
+        self.assertEqual(self.py(cont=HL_HERE)[1]["N_OPEN"], 3)
+        self.assertEqual(self.py(cont="c1")[1]["N_OPEN"], 4, "a codex line is no Claude slot")
+        self.assertTrue(os.path.exists(self.path("jh/spawning/p.old")), "counting never deletes a pending entry")
+
+
+class CapsClaimTest(CapsBase):
+    BRIEF = "handoffs/briefs/son.md"
+    OPTS = ("Options: queue it under To-do in OPEN.md; route it to Codex or OpenCode; or close one of your own idle sessions "
+            "(handoffs/bin/jarvis sessions lists them)")
+
+    def claim(self, canon, force="0", cont=None, band="green", ctx=None):
+        entry = self.path("jh/spawning/son.%d" % random.randint(0, 10 ** 9))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = caps.cmd_claim(ctx or self.ctx, [canon, force, self.BRIEF, entry] + ([cont] if cont else []), br=FakeBand(band))
+        return rc, err.getvalue(), entry
+
+    def test_machine_wide(self):
+        pids = [self.sess(self.path("home/o%d" % i), "busy", 5, "claude-sonnet-5-5") for i in range(4)]
+        held = sorted("  pid %d · ~/o%d · sonnet · busy" % (p, i) for i, p in enumerate(pids))
+        rc, err, entry = self.claim("sonnet")
+        lines = err.splitlines()
+        self.assertEqual((rc, lines[:2], sorted(lines[2:6]), lines[6:]),
+                         (1, ["jarvis: Claude cap reached: machine-wide, 4 of 4", "held by:"], held, [self.OPTS + ". --force passes this cap (logged)."]))
+        self.assertFalse(os.path.exists(self.path("jh/spawning")), "a refusal takes no slot")
+        rc, err, entry = self.claim("sonnet", band="amber")
+        self.assertEqual((rc, err.splitlines()[0]), (1, "jarvis: Claude cap reached: machine-wide, 4 of 3 (band amber: caps lowered)"))
+        # --force: past it, audited, the slot taken; expired and unreadable entries go, a live one stays
+        n = int(time.time())
+        old, bad, live = self.pending("old", n - 181, "/x"), self.pending("bad", "x", "/x"), self.pending("live", n, "/x")
+        rc, err, entry = self.claim("sonnet", force="1")
+        self.assertEqual((rc, err), (0, "jarvis: --force: past the machine-wide Claude cap (5 of 4, band green); logged in "
+                                        "handoffs/.jarvis/audit.log\n"))
+        self.assertEqual(audit_lines(self.ctx.state), ["T cap-force run=- brief=%s cap=machine-wide n=5 limit=4 band=green result=passed" % self.BRIEF])
+        with open(entry) as fh:
+            text = fh.read()
+        self.assertRegex(text, r"^epoch: [0-9]+\nproject: %s\nmodel: sonnet\nbrief: %s\n$" % (re.escape(self.root), re.escape(self.BRIEF)))
+        self.assertTrue(abs(int(text.split()[1]) - n) <= 2)
+        self.assertEqual(stat.S_IMODE(os.stat(entry).st_mode), 0o600)
+        self.assertEqual([os.path.exists(f) for f in (old, bad, live)], [False, False, True])
+        self.assertFalse([f for f in os.listdir(self.path("jh/spawning")) if ".tmp" in f])
+
+    def test_checkout_and_opus(self):
+        pids = [self.sess(self.root, "busy", 5, "claude-sonnet-5-5") for _ in range(3)]
+        rc, err, entry = self.claim("sonnet")
+        lines = err.splitlines()
+        self.assertEqual((rc, lines[0], sorted(lines[2:5]), lines[5:]), (
+            1, "jarvis: Claude cap reached: this checkout, 3 of 3", sorted("  pid %d · %s · sonnet · busy" % (p, self.root) for p in pids),
+            ["  OPEN.md: Jarvis + 0 running Claude worker(s)", self.OPTS + ". --force passes this cap (logged)."]))
+        self.assertEqual(self.claim("sonnet", force="1")[:2],
+                         (0, "jarvis: --force: past the this checkout Claude cap (3 of 3, band green); logged in handoffs/.jarvis/audit.log\n"))
+        self.assertEqual(stat.S_IMODE(os.stat(self.path("jh/spawning")).st_mode), 0o700, "made as umask 077 made it")
+        for f in os.listdir(self.path("jh/spawning")):
+            os.unlink(self.path("jh/spawning", f))
+        for p in pids:
+            os.unlink(self.path("cc/sessions/%d.json" % p))
+        opus = [self.sess(self.path("home/o%d" % i), "busy", 5, "claude-opus-5-5") for i in range(2)]
+        held = sorted("  pid %d · ~/o%d · opus · busy" % (p, i) for i, p in enumerate(opus))
+        for canon in ("opus", "fable", "unknown"):
+            rc, err, entry = self.claim(canon)
+            lines = err.splitlines()
+            self.assertEqual((rc, lines[0], sorted(lines[2:4]), lines[4:]),
+                             (1, "jarvis: Claude cap reached: Opus, 2 of 2", held,
+                              [self.OPTS + "; or give it model: sonnet. --force passes this cap (logged)."]), canon)
+        rc, err, entry = self.claim("sonnet")
+        self.assertEqual((rc, err, os.path.isfile(entry)), (0, "", True))
+        # the new pending sonnet slot counts here, not toward Opus
+        c = caps.cap_counts(self.ctx, "", FakeBand())
+        self.assertEqual((c["N_ALL"], c["N_HERE"], c["N_OPUS"]), (3, 1, 2))
+
+    def test_usage(self):
+        for args in ([], ["a", "0", "b"], ["a", "0", "b", "c", "d", "e"]):
+            with self.assertRaises(Die) as e:
+                caps.cmd_claim(self.ctx, args, br=FakeBand())
+            self.assertEqual(e.exception.code, 2)
+
+
+class CapsContTest(CapsBase):
+    BRIEF = CapsClaimTest.BRIEF
+
+    def setUp(self):
+        CapsBase.setUp(self)
+        self.fb = self.path("fb")
+        os.makedirs(os.path.join(self.fb, "lib"))
+        with open(os.path.join(self.fb, "jarvis-headless.py"), "w") as fh:
+            fh.write(FAKE_HL)
+        self.ctx = self.mkctx(lib=os.path.join(self.fb, "lib"))
+        self.put(self.root, "handoffs/OPEN.md", "# Open\nJarvis session: jt-1 · claude/opus\n\n## Running workers\n"
+                 "- 12:00 · claude/sonnet high · term r1 · handoffs/briefs/a.md · a\n"
+                 "- 12:01 · claude/sonnet high · term %s · handoffs/briefs/b.md · b\n" % HL_HERE)
+        self.rec("host: headless\nagent: claude\nstate: running\n")
+        self.describe(0, {"cli": {"alive": False}, "supervisor": {"alive": False}, "phase": "exited"})
+
+    def rec(self, text):
+        self.put(self.root, "handoffs/.jarvis/runs/" + HL_HERE, "run: %s\n%s" % (HL_HERE, text))
+
+    def describe(self, rc, out):
+        with open(os.path.join(self.fb, "control.json"), "w") as fh:
+            json.dump({"describe": {"rc": rc, "out": out}}, fh)
+
+    def test_cont_ok(self):
+        self.assertTrue(caps.cap_cont_ok(self.ctx, HL_HERE))
+        with open(os.path.join(self.fb, "calls.log")) as fh:
+            self.assertEqual(json.loads(fh.readline()), ["describe", "--root", self.root, "--run=" + HL_HERE])
+        self.describe(0, {"cli": {"alive": False}, "supervisor": {}, "phase": "interrupted"})
+        self.assertTrue(caps.cap_cont_ok(self.ctx, HL_HERE))
+        for rc, out in ((0, {"cli": {"alive": True}, "supervisor": {"alive": False}, "phase": "exited"}),
+                        (0, {"cli": {"alive": False}, "supervisor": {"alive": "true"}, "phase": "exited"}),
+                        (0, {"cli": {"alive": False}, "supervisor": {"alive": False}, "phase": "running"}),
+                        (0, {"phase": ["exited"]}), (1, {"phase": "exited"}), (0, "not json")):
+            self.describe(rc, out)
+            self.assertFalse(caps.cap_cont_ok(self.ctx, HL_HERE), out)
+        self.describe(0, {"phase": "exited"})
+        for text in ("host: headless\nagent: codex\nstate: running\n", "host: headless\nagent: claude\nstate: closed\n",
+                     "host: tmux\nagent: claude\nstate: running\n"):
+            self.rec(text)
+            self.assertFalse(caps.cap_cont_ok(self.ctx, HL_HERE), text)
+        self.assertFalse(caps.cap_cont_ok(self.ctx, "hl-00000000000000cc"), "no record")
+        self.assertFalse(caps.cap_cont_ok(self.ctx, "r1"), "not a headless id")
+
+    def test_claim_replaces_its_own_slot(self):
+        claim = CapsClaimTest.claim
+        rc, err, entry = claim(self, "sonnet")
+        self.assertEqual((rc, err.splitlines()[0]), (1, "jarvis: Claude cap reached: this checkout, 3 of 3"))
+        rc, err, entry = claim(self, "sonnet", cont=HL_HERE)
+        self.assertEqual((rc, err, os.path.isfile(entry)), (0, "", True))
+        self.describe(0, {"cli": {"alive": True}, "phase": "running"})
+        rc, err, entry = claim(self, "sonnet", cont=HL_HERE)
+        self.assertEqual((rc, err, os.path.exists(entry)), (1, "jarvis: %s can't take its own slot again: not a running headless Claude "
+                                                             "run of this checkout whose last invocation has ended\n" % HL_HERE, False))
+        rc, err, entry = claim(self, "sonnet", cont="r1")
+        self.assertEqual((rc, os.path.exists(entry)), (1, False))
+
+
+def path_without(tmp, names):
+    """A PATH of one folder: every command on PATH but names."""
+    farm = os.path.join(tmp, "path-without")
+    os.makedirs(farm)
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if not os.path.isdir(d):
+            continue
+        for n in os.listdir(d):
+            p = os.path.join(d, n)
+            if n in names or os.path.lexists(os.path.join(farm, n)) or not (os.path.isfile(p) and os.access(p, os.X_OK)):
+                continue
+            os.symlink(p, os.path.join(farm, n))
+    return farm
+
+
+class CapsBinTest(CapsBase):
+    """jarvis sessions, _claim and _core caps through bin/jarvis in a throwaway repo; the core.sh wrappers."""
+
+    def setUp(self):
+        CapsBase.setUp(self)
+        shutil.rmtree(os.path.join(self.root, "handoffs"))
+        shutil.copytree(str(TPL / "handoffs"), os.path.join(self.root, "handoffs"))
+        conf = os.path.join(self.root, "handoffs/jarvis.conf")
+        with open(conf) as fh:
+            text = fh.read().replace("{{MAX_CLAUDE}}", "3").replace("{{AMBER}}", "50").replace("{{RED}}", "75")
+        with open(conf, "w") as fh:
+            fh.write(text)
+        self.put(self.root, "handoffs/OPEN.md", "# Open\nJarvis session: jt-1 · claude/opus\n\n## Running workers\n"
+                 "- 12:00 · claude/sonnet high · term r1 · handoffs/briefs/a.md · a\n\n## Next\n")
+        self.env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.path("home"), "JARVIS_HOME": self.path("jh"),
+                    "CLAUDE_CONFIG_DIR": self.path("cc"), "JARVIS_MODELS_REFRESH_H": "0", "LANG": "C"}
+
+    def jarvis(self, *args, env=None):
+        p = subprocess.run([BASH, "handoffs/bin/jarvis"] + list(args), cwd=self.root, env=env or self.env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+        return p.returncode, p.stdout.decode(), p.stderr.decode()
+
+    def test_sessions_without_jq(self):
+        env = dict(self.env, PATH=path_without(self.tmp, {"jq"}))
+        self.assertEqual(subprocess.run([BASH, "-c", "command -v jq"], env=env, stdout=subprocess.DEVNULL).returncode, 1)
+        busy = self.sess(self.path("home/o1"), "busy", 5, "claude-sonnet-5-5")
+        old = self.sess(self.path("home/o2"), "idle", 32400, "claude-sonnet-5-5", born_ago=36000)
+        self.sess(self.path("home/o3"), "idle", 3600, "claude-sonnet-5-5", born_ago=7200)
+        rc, out, err = self.jarvis("sessions", env=env)
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(out, "claude sessions: 2 of 3 machine-wide (2 of 3 here · opus 0 of 2) — band amber caps\n"
+                              "counting toward the caps (busy, active in the last 10 min, Jarvis's, or being spawned):\n"
+                              "  %-7s busy    sonnet  ~/o1  %s\n"
+                              "  (OPEN.md here: Jarvis + 1 running Claude worker(s))\n"
+                              "idle, open more than 8 h (they burn nothing; close the ones you're done with yourself — jarvis never stops them):\n"
+                              "  pid %d · ~/o2 · open 10h00m · last active 9h00m ago\n" % (busy, ("s%d" % busy)[:8], old))
+        self.assertEqual(self.jarvis("band", env=env)[1], "amber unknown band, treated as amber: jq not installed\n")
+        for p in (busy,):
+            os.unlink(self.path("cc/sessions/%d.json" % p))
+        self.put(self.root, "handoffs/OPEN.md", "# Open\nJarvis session: jt-1\n\n## Running workers\n")
+        rc, out, err = self.jarvis("sessions", env=env)
+        self.assertEqual(out.splitlines()[1:3], ["counting toward the caps (busy, active in the last 10 min, Jarvis's, or being spawned):",
+                                                 "  none"])
+
+    def test_shell_round_trip_and_claim(self):
+        weird = self.path("home", "it's \"q\" $x `y` \\ b")
+        self.sess(weird, "busy", 5, "claude-opus-5-5")
+        self.sess(self.root, "busy", 5, "claude-sonnet-5-5", born_ago=3600)  # older than any spawn below
+        rc, js, err = self.jarvis("_core", "caps", "counts")
+        self.assertEqual((rc, err), (0, ""))
+        want = json.loads(js)
+        p = subprocess.run([BASH, "-c", 's=$("$0" handoffs/bin/jarvis _core caps counts --shell) || exit 9; eval "$s"; '
+                            'for v in %s; do printf "%%s\\0" "${!v}"; done' % " ".join(caps.FIELDS), BASH],
+                           cwd=self.root, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        got = dict(zip(caps.FIELDS, p.stdout.decode().split("\0")))
+        for k in caps.FIELDS:
+            v = want[k]
+            self.assertEqual(got[k], "\n".join("\t".join(r) for r in v) if isinstance(v, list) else str(v), k)
+        self.assertIn(weird, got["CAP_LINES"])
+        self.assertEqual((got["N_ALL"], got["N_OPUS"], got["N_HERE"]), ("2", "1", "2"))
+        sh = self.jarvis("_core", "caps", "counts", "--shell")[1]
+        self.assertEqual([line.split("=", 1)[0] for line in sh.splitlines() if re.match(r"[A-Z_]+=", line)], list(caps.FIELDS))
+        self.assertEqual(self.jarvis("_core", "caps", "nope")[0], 2)
+        self.assertEqual(self.jarvis("_core", "caps", "counts", "a", "b")[0], 2)
+        # _claim through bin/jarvis (jarvis-lock.pl runs it so under the spawn lease)
+        entry = self.path("jh/spawning/x.1")
+        self.assertEqual(self.jarvis("_claim", "sonnet", "0", "handoffs/briefs/x.md", entry), (0, "", ""))
+        self.assertTrue(os.path.isfile(entry))
+        rc, out, err = self.jarvis("_claim", "sonnet", "0", "handoffs/briefs/x.md", entry + "b")
+        self.assertEqual((rc, err.splitlines()[:1]), (1, ["jarvis: Claude cap reached: machine-wide, 3 of 3 (band amber: caps lowered)"]))
+        self.assertIn("  pending spawn x.1 · %s · sonnet" % self.root, err.splitlines())
+        self.assertFalse(os.path.exists(entry + "b"))
+        self.assertEqual(self.jarvis("_claim")[0], 2)
+        self.assertEqual(self.jarvis("_bridge", "band")[1], "amber\tunknown band, treated as amber: no statusline reading yet — check `/usage`\n")
+
+    def test_core_sh_wrappers(self):
+        c = {"CAP_BAND": "amber", "CAP_G": 3, "CAP_P": 3, "CAP_O": 2, "N_ALL": 1, "N_HERE": 2, "N_OPUS": 0, "N_OPEN": 2,
+             "CAP_LINES": [("12", "s1", "/a/it's $x \"q\"\\", "opus", "busy", "1", "2"), ("-", "p.1", "/b", "sonnet", "pending", "3", "3")],
+             "CAP_IDLE": [], "CAP_JARVIS": " s1 s2 "}
+        sh = "\n".join(caps.shell_lines(c))
+        script = ('core_py() { printf "%s|" "$@" > "$ARGS"; [ "$1 $2 $3" = "caps counts --shell" ] || return 9; printf "%s\\n" "$SH"; }\n'
+                  'CAP_IDLE=stale; cap_counts hl-x; printf "rc=%s\\0" "$?"; for v in ' + " ".join(caps.FIELDS) +
+                  '; do printf "%s\\0" "${!v}"; done; cap_summary')
+        args = self.path("args")
+        out = bash_fn(script, env=dict(os.environ, SH=sh, ARGS=args)).stdout.decode().split("\0")
+        with open(args) as fh:
+            self.assertEqual(fh.read(), "caps|counts|--shell|hl-x|")
+        self.assertEqual(out[0], "rc=0")
+        self.assertEqual(dict(zip(caps.FIELDS, out[1:12])),
+                         {k: caps._lines(v) if isinstance(v, list) else str(v) for k, v in c.items()})
+        self.assertEqual(out[12], caps.cap_summary(c) + "\n")
+        self.assertEqual(out[12], "1 of 3 machine-wide (2 of 3 here · opus 0 of 2) — band amber caps\n")
+        green = dict(c, CAP_BAND="green")
+        self.assertEqual(bash_fn('N_ALL=1 CAP_G=3 N_HERE=2 CAP_P=3 N_OPUS=0 CAP_O=2 CAP_BAND=green; cap_summary').stdout.decode(),
+                         caps.cap_summary(green) + "\n")
+        # a failed count leaves the globals alone and returns its code
+        out = bash_fn('core_py() { return 3; }; CAP_G=keep; cap_counts; echo "rc=$? $CAP_G"').stdout.decode()
+        self.assertEqual(out, "rc=3 keep\n")
+        out = bash_fn('core_py() { printf "%s|" "$@"; return 7; }; cap_claim opus 0 "b c" e; echo " rc=$?"').stdout.decode()
+        self.assertEqual(out, "claim|opus|0|b c|e| rc=7\n")
 
 
 class ZZPycacheTest(unittest.TestCase):
