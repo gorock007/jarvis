@@ -30,10 +30,12 @@ core_env() { # exports, in the current (sub)shell, everything core_py's child ne
 }
 core_py() { # a core command whose output a bash caller uses: in a subshell
   [ -z "${JARVIS_CORE_DEPTH:-}" ] || die "internal: the Python core called back into itself (${1:-})"
+  have python3 || die "no python3 on PATH: Jarvis needs python3 3.9 or newer"
   ( core_env; exec python3 -I -B -X utf8 "$JARVIS_LIB/jarvis_core/__main__.py" "$@" )
 }
 core_exec() { # a whole command handed to the core: same PID, its signals and its exit code
   [ -z "${JARVIS_CORE_DEPTH:-}" ] || die "internal: the Python core called back into itself (${1:-})"
+  have python3 || die "no python3 on PATH: Jarvis needs python3 3.9 or newer"
   core_env; exec python3 -I -B -X utf8 "$JARVIS_LIB/jarvis_core/__main__.py" "$@"
 }
 models_status_line() { core_py models status-line; } # status: lib/jarvis_core/models.py

@@ -1817,11 +1817,13 @@ if want "spawn overlap" && command -v jq >/dev/null 2>&1 && command -v perl >/de
     mv "$tmp/scope.keep" handoffs/bin/jarvis-scope.py
     farm="$tmp/nopy"; mkdir -p "$farm"   # PATH without python: every other command of PATH, linked
     printf '%s\n' "$PATH" | tr ':' '\n' | while IFS= read -r d; do [ -d "$d" ] && ln -s "$d"/* "$farm"/ 2>/dev/null; done; rm -f "$farm"/python*
-    prep 'src/' 'docs/'; out=$(PATH="$farm" $J spawn handoffs/briefs/ovn.md 2>&1); rc=$?
-    [ $rc = 1 ] && printf '%s' "$out" | grep -q 'refused (JARVIS_OVERLAP=refuse): unknown overlap: no python3 on PATH'; check "refuse: no python3 → refused" $?
+    msg='no python3 on PATH: Jarvis needs python3 3.9 or newer'
+    conf refuse; prep 'src/' 'docs/'; out=$(PATH="$farm" $J spawn handoffs/briefs/ovn.md 2>&1); rc=$?
+    [ $rc = 1 ] && printf '%s' "$out" | grep -q "$msg" && ! grep -q 'agents create' "$FAKE_LOG"; check "refuse: no python3 → clean refusal" $?
     conf ""; prep 'src/' 'docs/'; out=$(PATH="$farm" $J spawn handoffs/briefs/ovn.md 2>&1); rc=$?
-    said 'unknown overlap: no python3 on PATH' && grep -q 'agents create' "$FAKE_LOG"; check "warn: no python3 → a note, and it spawns" $?
-    fresh; mkb ovn 'src/'; out=$(PATH="$farm" $J spawn handoffs/briefs/ovn.md 2>&1); rc=$?; quiet; check "…nothing running: no python needed, no note" $?
+    [ $rc = 1 ] && printf '%s' "$out" | grep -q "$msg" && ! grep -q 'agents create' "$FAKE_LOG"; check "warn: no python3 → clean refusal" $?
+    fresh; mkb ovn 'src/'; out=$(PATH="$farm" $J spawn handoffs/briefs/ovn.md 2>&1); rc=$?
+    [ $rc = 1 ] && printf '%s' "$out" | grep -q "$msg" && ! grep -q 'agents create' "$FAKE_LOG"; check "nothing running: no python3 → clean refusal too" $?
 
     # two spawns at once, overlapping, the host slow to launch: the second waits for the
     # checkout's spawn lease, then sees the first running
