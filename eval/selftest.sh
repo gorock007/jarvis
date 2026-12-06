@@ -5,40 +5,93 @@
 # `superset` and real processes of its own, all stopped before it exits.
 # No API key, no network, no cost — run it after any change to either script.
 #
-#   eval/selftest.sh
+#   eval/selftest.sh                 every section
+#   eval/selftest.sh --list          the section names, one per line; runs nothing
+#   eval/selftest.sh --filter <s>    only sections whose name holds <s> (any case; repeatable)
 set -u
 # One brace group ending in exit, so bash reads the whole file before running any of it:
 # it reads a script as it goes, and an edit made mid-run (another worker's, in a shared
 # checkout) resumes it at a stale offset, in the caller's directory, outside every `cd`.
 {
+list=; filters=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --list) list=1 ;;
+    --filter) [ -n "${2:-}" ] || { echo "selftest: --filter needs a substring" >&2; exit 2; }
+      filters="${filters:+$filters
+}$2"; shift ;;
+    --filter=?*) filters="${filters:+$filters
+}${1#--filter=}" ;;
+    -h|--help) sed -n '2,/^set -u/p' "$0" | sed -e '/^set -u/d' -e 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "selftest: unknown option $1 (see --help)" >&2; exit 2 ;;
+  esac
+  shift
+done
+# want <name>: run this section? Under --list it prints the name and says no; picked says
+# the same without printing (for a section's skip line and shared fixtures).
+picked() { [ -z "$list" ] && { [ -z "$filters" ] || printf '%s\n' "$1" | grep -qiF -- "$filters"; }; }
+want() { [ -z "$list" ] || { echo "$1"; return 1; }; picked "$1"; }
+if [ -n "$filters" ] && [ -z "$list" ]; then
+  names=$("${BASH:-bash}" "$0" --list)
+  while IFS= read -r f; do
+    printf '%s\n' "$names" | grep -qiF -- "$f" || { echo "selftest: no section matches \"$f\" (see --list)" >&2; exit 2; }
+  done <<EOT
+$filters
+EOT
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 jev="$here/../plugins/jarvis/skills/setup/templates/handoffs/bin/jev.sh"
 brief="$here/briefs/$(ls "$here/briefs" | head -n 1)"
 term="$here/terminals/$(ls "$here/terminals" | head -n 1)"
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/jev-selftest.XXXXXX")
+tpl="$here/../plugins/jarvis/skills/setup/templates"
+if [ -n "$list" ]; then tmp=; else tmp=$(mktemp -d "${TMPDIR:-/tmp}/jev-selftest.XXXXXX"); fi
 export JEV_LOG_DIR="$tmp/log"
 # spawn counts every Claude session on the machine and reads ~/.jarvis: keep the real ones out
 export HOME="$tmp/home" JARVIS_HOME="$tmp/jh" CLAUDE_CONFIG_DIR="$tmp/cc" GIT_AUTHOR_NAME=selftest GIT_AUTHOR_EMAIL=selftest@example.invalid GIT_COMMITTER_NAME=selftest GIT_COMMITTER_EMAIL=selftest@example.invalid
-unset REX_BLOCK
+# A caller's worker or host env (a worker's JARVIS_ROLE=worker, its terminal's REX_BLOCK,
+# TMUX…) would change what bin/jarvis does under test: the suite starts from none of it.
+unset REX_BLOCK REX_BIN SUPERSET_WORKSPACE_ID SUPERSET_TERMINAL_ID ULTRON_SESSION_ID TMUX TMUX_PANE \
+  JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN JARVIS_HOST JARVIS_OWNER JARVIS_OPEN JARVIS_OVERLAP JARVIS_PUSH \
+  JARVIS_VERIFY_CONTEXT JARVIS_SPAWN_LEASE JARVIS_SPAWN_RAN JARVIS_HEADLESS_JOB ANTIGRAVITY_AGENT \
+  CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT
 export JARVIS_MODELS_REFRESH_H=0   # jarvis status lists the real agent CLIs' models in the background otherwise
 fails=0
 ok() { echo "  ok    $1"; }
 bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
 check() { if [ "$2" = 0 ]; then ok "$1"; else bad "$1"; fi; }
 
-echo "fail-open"
-out=$(env -u TYPESAFE_API_KEY "$jev" brief "$brief" 2>&1); rc=$?
-[ $rc = 0 ] && printf '%s' "$out" | grep -q '^jev: skipped'; check "brief without a key skips, exit 0" $?
-out=$(env -u TYPESAFE_API_KEY "$jev" triage --file "$term" 2>&1); rc=$?
-[ $rc = 0 ] && [ -n "$out" ]; check "triage without a key falls back to the raw tail, exit 0" $?
-start=$(date +%s)
-out=$(TYPESAFE_API_KEY=selftest TYPESAFE_API_URL=http://127.0.0.1:9/ "$jev" brief "$brief" 2>&1); rc=$?
-[ $rc = 0 ] && printf '%s' "$out" | grep -q '^jev: skipped'; check "brief with the API unreachable skips, exit 0" $?
-[ $(( $(date +%s) - start )) -le 20 ]; check "…and gives up within 20s" $?
-out=$(env -u TYPESAFE_API_KEY "$jev" outcome "$brief" clean 2>&1); check "outcome needs no key" $?
-[ ! -e "$JEV_LOG_DIR/log.jsonl" ] || ! grep -q '"kind":"brief"' "$JEV_LOG_DIR/log.jsonl"; check "skipped calls log no verdict" $?
+if want "caller env cleared"; then
+  echo "caller env cleared"
+  [ -z "${JARVIS_ROLE:-}${JARVIS_BRIEF:-}${JARVIS_RUN:-}${REX_BLOCK:-}${TMUX:-}${TMUX_PANE:-}${SUPERSET_TERMINAL_ID:-}" ]
+  check "no JARVIS_ROLE/BRIEF/RUN, REX_BLOCK, TMUX or SUPERSET_* reaches the tests" $?
+fi
 
-if command -v jq >/dev/null 2>&1; then
+if want "selftest --list and --filter"; then
+  echo "selftest --list and --filter"
+  mkdir -p "$tmp/st-tmp"
+  out=$(TMPDIR="$tmp/st-tmp" "$BASH" "$here/selftest.sh" --list); rc=$?
+  [ $rc = 0 ] && printf '%s\n' "$out" | grep -qx 'bin/jarvis (throwaway repo, fake superset)' && printf '%s\n' "$out" | grep -qx 'setup permission allowlist' \
+    && [ -z "$(ls -A "$tmp/st-tmp")" ] && ! printf '%s' "$out" | grep -q '  ok '; check "--list prints the section names, runs nothing and makes no temp dir" $?
+  TMPDIR="$tmp/st-tmp" "$BASH" "$here/selftest.sh" --filter no-such-section >/dev/null 2>&1; [ $? = 2 ] && [ -z "$(ls -A "$tmp/st-tmp")" ]; check "--filter matching no section exits 2 before any work" $?
+  out=$(JARVIS_ROLE=worker JARVIS_BRIEF=b.md JARVIS_RUN=r1 REX_BLOCK=block:abc TMUX=/tmp/x,1,0 "$BASH" "$here/selftest.sh" --filter 'CALLER ENV' 2>&1); rc=$?
+  [ $rc = 0 ] && [ "$(printf '%s\n' "$out" | grep -c '^  ok ')" = 1 ] && printf '%s' "$out" | grep -q '^selftest: all passed'; check "--filter runs only its section, any case; a worker's env is cleared" $?
+fi
+
+if want "fail-open"; then
+  echo "fail-open"
+  out=$(env -u TYPESAFE_API_KEY "$jev" brief "$brief" 2>&1); rc=$?
+  [ $rc = 0 ] && printf '%s' "$out" | grep -q '^jev: skipped'; check "brief without a key skips, exit 0" $?
+  out=$(env -u TYPESAFE_API_KEY "$jev" triage --file "$term" 2>&1); rc=$?
+  [ $rc = 0 ] && [ -n "$out" ]; check "triage without a key falls back to the raw tail, exit 0" $?
+  start=$(date +%s)
+  out=$(TYPESAFE_API_KEY=selftest TYPESAFE_API_URL=http://127.0.0.1:9/ "$jev" brief "$brief" 2>&1); rc=$?
+  [ $rc = 0 ] && printf '%s' "$out" | grep -q '^jev: skipped'; check "brief with the API unreachable skips, exit 0" $?
+  [ $(( $(date +%s) - start )) -le 20 ]; check "…and gives up within 20s" $?
+  out=$(env -u TYPESAFE_API_KEY "$jev" outcome "$brief" clean 2>&1); check "outcome needs no key" $?
+  [ ! -e "$JEV_LOG_DIR/log.jsonl" ] || ! grep -q '"kind":"brief"' "$JEV_LOG_DIR/log.jsonl"; check "skipped calls log no verdict" $?
+fi
+
+if want "request shape (--dry-run)" && command -v jq >/dev/null 2>&1; then
   echo "request shape (--dry-run)"
   p=$(env -u TYPESAFE_API_KEY "$jev" --dry-run brief "$brief" 2>/dev/null)
   printf '%s' "$p" | jq -e '(.questions | length) == 13 and (.state | type) == "string" and .model != null' >/dev/null; check "brief: 13 questions, string state, a model" $?
@@ -46,16 +99,17 @@ if command -v jq >/dev/null 2>&1; then
   printf '%s' "$p" | jq -e '[.questions[] | .type] | unique - ["noul","score","choice"] == []' >/dev/null; check "brief: only noul/score/choice questions" $?
   p=$(env -u TYPESAFE_API_KEY "$jev" --dry-run triage --file "$term" 2>/dev/null)
   printf '%s' "$p" | jq -es '.[0].questions | has("state") and has("repeating")' >/dev/null; check "triage: state + repeating questions" $?
-else
+elif picked "request shape (--dry-run)"; then
   echo "request shape: skipped (jq not installed)"
 fi
 
-echo "masking"
-# Token shapes are split with "" and joined at run time, so no token-shaped
-# literal sits in the repo.
-eval "$(awk '/^clean\(\) \{/{p=1} p{print} p&&/^}/{exit}' "$jev")"
-export SELFTEST_DEPLOY_TOKEN="literal-env-value-xyz123"
-masked=$(sed 's/""//g' <<EOT | clean
+if want "masking"; then
+  echo "masking"
+  # Token shapes are split with "" and joined at run time, so no token-shaped
+  # literal sits in the repo.
+  eval "$(awk '/^clean\(\) \{/{p=1} p{print} p&&/^}/{exit}' "$jev")"
+  export SELFTEST_DEPLOY_TOKEN="literal-env-value-xyz123"
+  masked=$(sed 's/""//g' <<EOT | clean
 DATABASE_URL=postgres://app:hunter2secret@db.internal:5432/notes
 password: "correct horse battery"
   "api_key": "abcd1234efgh",
@@ -72,19 +126,19 @@ echo literal-env-value-xyz123
 Keybindings: src/keys.ts and tokenizer: fast-bpe-v2
 Tests: 12 passed, 0 failed
 EOT
-)
-for leak in hunter2secret "correct horse" abcd1234efgh qqqq1111wwww MIIEow FAKE AIzaSy abcdefghijklmnop123456 s3ss10nvalue123 literal-env-value; do
-  printf '%s' "$masked" | grep -q -- "$leak"; [ $? != 0 ]; check "masks $leak" $?
-done
-for keep in "src/keys.ts" "fast-bpe-v2" "12 passed" "db.internal:5432/notes"; do
-  printf '%s' "$masked" | grep -q -- "$keep"; check "keeps $keep" $?
-done
+  )
+  for leak in hunter2secret "correct horse" abcd1234efgh qqqq1111wwww MIIEow FAKE AIzaSy abcdefghijklmnop123456 s3ss10nvalue123 literal-env-value; do
+    printf '%s' "$masked" | grep -q -- "$leak"; [ $? != 0 ]; check "masks $leak" $?
+  done
+  for keep in "src/keys.ts" "fast-bpe-v2" "12 passed" "db.internal:5432/notes"; do
+    printf '%s' "$masked" | grep -q -- "$keep"; check "keeps $keep" $?
+  done
+fi
 
-if command -v jq >/dev/null 2>&1; then
-  echo "bin/jarvis (throwaway repo, fake superset)"
-  tpl="$here/../plugins/jarvis/skills/setup/templates"
-  sb="$tmp/sb"; mkdir -p "$sb" "$tmp/fake"
-  git init -q --bare "$tmp/origin.git"
+# The fake `superset` that bin/jarvis and spawn overlap both drive
+fake_superset() {
+  [ ! -e "$tmp/fake/superset" ] || return 0
+  mkdir -p "$tmp/fake"
   cat > "$tmp/fake/superset" <<'EOT'
 #!/bin/bash
 echo "superset $*" >> "$FAKE_LOG"
@@ -116,6 +170,13 @@ EOT
   chmod +x "$tmp/fake/superset"
   # Make env-bash shebangs (including jarvis) use this suite's interpreter too.
   ln -s "$BASH" "$tmp/fake/bash"
+}
+
+if want "bin/jarvis (throwaway repo, fake superset)" && command -v jq >/dev/null 2>&1; then
+  echo "bin/jarvis (throwaway repo, fake superset)"
+  sb="$tmp/sb"; mkdir -p "$sb"
+  git init -q --bare "$tmp/origin.git"
+  fake_superset
   (
     cd "$sb" || exit 1
     export PATH="$tmp/fake:$PATH" FAKE_LOG="$tmp/fake.log" SUPERSET_WORKSPACE_ID=ws SUPERSET_TERMINAL_ID=jarvis-t JARVIS_SEND_RETRY_SEC=0
@@ -1634,15 +1695,16 @@ EOF
     )
   ) | tee "$tmp/jarvis.out"
   n=$(grep -c '^  FAIL' "$tmp/jarvis.out"); fails=$((fails + n))
-else
+elif picked "bin/jarvis (throwaway repo, fake superset)"; then
   echo "bin/jarvis: skipped (jq not installed)"
 fi
 
 # Spawn overlap: a throwaway repo of its own, with its own JARVIS_HOME (lease, pending
 # spawns) and fake-superset log. Running workers are run records and OPEN.md lines
 # written by hand; the new brief is spawned for real.
-if command -v jq >/dev/null 2>&1 && command -v perl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+if want "spawn overlap" && command -v jq >/dev/null 2>&1 && command -v perl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
   echo "spawn overlap"
+  fake_superset
   (
     ov="$tmp/ov"; mkdir -p "$ov" && cd "$ov" || exit 1
     export PATH="$tmp/fake:$PATH" FAKE_LOG="$tmp/fake-ov.log" SUPERSET_WORKSPACE_ID=ws SUPERSET_TERMINAL_ID=jarvis-ov \
@@ -1760,106 +1822,110 @@ if command -v jq >/dev/null 2>&1 && command -v perl >/dev/null 2>&1 && command -
     check "…a lease that can't be taken still says so" $?
   ) | tee "$tmp/ov.out"
   n=$(grep -c '^  FAIL' "$tmp/ov.out"); fails=$((fails + n))
-else
+elif picked "spawn overlap"; then
   echo "spawn overlap: skipped (jq, perl or python3 not installed)"
 fi
 
 # Two helpers of bin/jarvis, run on their own from the template's source: the OpenCode
 # plugin's URL in a launch line (a checkout path with a space, # ? and %), and which
 # handoffs count for a run's brief.
-echo "launch URL and handoff_since"
-fn() { awk -v n="$1" 'index($0, n "() {") == 1 {p=1; one = /\}( *#.*)?$/} p {print} p && (one || /^}$/) {exit}' "$jbin" "${jbin%/*}/lib"/*.sh; }  # a function of the script or its lib/, whole
-jbin="$here/../plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis"
-if command -v node >/dev/null 2>&1; then
+if want "launch URL and handoff_since"; then
+  echo "launch URL and handoff_since"
+  fn() { awk -v n="$1" 'index($0, n "() {") == 1 {p=1; one = /\}( *#.*)?$/} p {print} p && (one || /^}$/) {exit}' "$jbin" "${jbin%/*}/lib"/*.sh; }  # a function of the script or its lib/, whole
+  jbin="$here/../plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis"
+  if command -v node >/dev/null 2>&1; then
+    # shellcheck disable=SC2034 # the variables are read by the functions eval'd inside
+    (
+      ROOT="$tmp/we ird#q?p%25/repo"; H=handoffs; STATE=$H/.jarvis; BIN=$H/bin; SPAWN_BRIEF=handoffs/briefs/x.md
+      mkdir -p "$ROOT/$STATE/launch" && cd "$ROOT" || exit 1
+      eval "$(fn tmux_sq)"; eval "$(fn url_path)"; eval "$(fn tmux_opencode_plugin)"; eval "$(fn tmux_event_lines)"
+      tmux_event_lines opencode > "$tmp/oc-line.sh"
+      unset OPENCODE_CONFIG_CONTENT; . "$tmp/oc-line.sh"
+      got=$(node --input-type=module -e '
+        import { fileURLToPath } from "node:url";
+        const u = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT).plugin[0];
+        const m = await import(u);
+        console.log(fileURLToPath(u) + "|" + typeof m.JarvisEvents);')
+      [ "$got" = "$ROOT/$STATE/launch/opencode-events.js|function" ]
+      check "opencode plugin URL: a checkout path with a space, #, ? and % loads the plugin file" $?
+    ) | tee "$tmp/ocurl.out"
+    n=$(grep -c '^  FAIL' "$tmp/ocurl.out"); fails=$((fails + n))
+  else
+    echo "  (plugin URL check skipped: no node)"
+  fi
+  (
+    eval "$(fn url_path)"
+    tb=$(printf '\t'); cr=$(printf '\r'); lf='
+'
+    [ "$(url_path "/a${tb}b")" = "/a%09b" ] && [ "$(url_path "/a${cr}b")" = "/a%0Db" ] \
+      && [ "$(url_path "/a${lf}b")" = "/a%0Ab" ] && [ "$(url_path "/a b#c?d%e")" = "/a%20b%23c%3Fd%25e" ]
+    check "url_path: a tab, CR and LF are percent-encoded, % first (no %25 of the new %0A)" $?
+  ) | tee "$tmp/up.out"
+  n=$(grep -c '^  FAIL' "$tmp/up.out"); fails=$((fails + n))
   # shellcheck disable=SC2034 # the variables are read by the functions eval'd inside
   (
-    ROOT="$tmp/we ird#q?p%25/repo"; H=handoffs; STATE=$H/.jarvis; BIN=$H/bin; SPAWN_BRIEF=handoffs/briefs/x.md
-    mkdir -p "$ROOT/$STATE/launch" && cd "$ROOT" || exit 1
-    eval "$(fn tmux_sq)"; eval "$(fn url_path)"; eval "$(fn tmux_opencode_plugin)"; eval "$(fn tmux_event_lines)"
-    tmux_event_lines opencode > "$tmp/oc-line.sh"
-    unset OPENCODE_CONFIG_CONTENT; . "$tmp/oc-line.sh"
-    got=$(node --input-type=module -e '
-      import { fileURLToPath } from "node:url";
-      const u = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT).plugin[0];
-      const m = await import(u);
-      console.log(fileURLToPath(u) + "|" + typeof m.JarvisEvents);')
-    [ "$got" = "$ROOT/$STATE/launch/opencode-events.js|function" ]
-    check "opencode plugin URL: a checkout path with a space, #, ? and % loads the plugin file" $?
-  ) | tee "$tmp/ocurl.out"
-  n=$(grep -c '^  FAIL' "$tmp/ocurl.out"); fails=$((fails + n))
-else
-  echo "  (plugin URL check skipped: no node)"
+    ROOT="$tmp/hs/repo"; ROOTP=$ROOT; H=handoffs
+    mkdir -p "$ROOT/$H" && cd "$ROOT" || exit 1
+    eval "$(fn field)"; eval "$(fn mtime)"; eval "$(fn handoff_since)"
+    hs() { # $1 = the handoff's brief: value; true when it counts for handoffs/briefs/x.md
+      printf '# t\nstatus: done\nbrief: %s\n' "$1" > "$H/2026-10-20-1200-h.md"; handoff_since handoffs/briefs/x.md 0
+    }
+    hs handoffs/briefs/x.md && hs ./handoffs/briefs/x.md && hs "\`handoffs/briefs/x.md\` (rerun)"
+    check "handoff_since: the repo-relative path, with ./ or a note, counts" $?
+    hs "$ROOT/handoffs/briefs/x.md" && hs "$ROOT/handoffs/briefs/x.md (rerun)" && hs "/handoffs/briefs/x.md"
+    check "…an absolute path under the checkout counts, and a leading / alone" $?
+    ! hs handoffs/briefs/x.md.old && ! hs "$ROOT/handoffs/briefs/x.md.old" && ! hs handoffs/briefs/y.md \
+      && ! hs "$ROOT/handoffs/briefs/y.md" && ! hs "$tmp/other/repo/handoffs/briefs/x.md"
+    check "…x.md.old, another brief and another checkout's path don't" $?
+    hs "//handoffs/briefs/x.md" && hs "//handoffs/briefs/x.md (rerun)"
+    check "…a doubled leading // counts like a single one" $?
+    # ROOT is a symlink to the real directory; ROOTP, as pwd -P names it, is the real one
+    ln -s "$ROOT" "$tmp/hs/link" && ROOT="$tmp/hs/link" && ROOTP=$(cd "$tmp/hs/repo" && pwd -P)
+    hs "$ROOTP/handoffs/briefs/x.md" && hs "$ROOTP/handoffs/briefs/x.md (rerun)" && ! hs "$ROOTP/handoffs/briefs/x.md.old" \
+      && ! hs "$ROOTP/handoffs/briefs/y.md" && hs "$ROOT/handoffs/briefs/x.md"
+    check "…where ROOT and ROOTP differ, the ROOTP spelling counts on its own" $?
+  ) | tee "$tmp/hs.out"
+  n=$(grep -c '^  FAIL' "$tmp/hs.out"); fails=$((fails + n))
 fi
-(
-  eval "$(fn url_path)"
-  tb=$(printf '\t'); cr=$(printf '\r'); lf='
-'
-  [ "$(url_path "/a${tb}b")" = "/a%09b" ] && [ "$(url_path "/a${cr}b")" = "/a%0Db" ] \
-    && [ "$(url_path "/a${lf}b")" = "/a%0Ab" ] && [ "$(url_path "/a b#c?d%e")" = "/a%20b%23c%3Fd%25e" ]
-  check "url_path: a tab, CR and LF are percent-encoded, % first (no %25 of the new %0A)" $?
-) | tee "$tmp/up.out"
-n=$(grep -c '^  FAIL' "$tmp/up.out"); fails=$((fails + n))
-# shellcheck disable=SC2034 # the variables are read by the functions eval'd inside
-(
-  ROOT="$tmp/hs/repo"; ROOTP=$ROOT; H=handoffs
-  mkdir -p "$ROOT/$H" && cd "$ROOT" || exit 1
-  eval "$(fn field)"; eval "$(fn mtime)"; eval "$(fn handoff_since)"
-  hs() { # $1 = the handoff's brief: value; true when it counts for handoffs/briefs/x.md
-    printf '# t\nstatus: done\nbrief: %s\n' "$1" > "$H/2026-10-20-1200-h.md"; handoff_since handoffs/briefs/x.md 0
-  }
-  hs handoffs/briefs/x.md && hs ./handoffs/briefs/x.md && hs "\`handoffs/briefs/x.md\` (rerun)"
-  check "handoff_since: the repo-relative path, with ./ or a note, counts" $?
-  hs "$ROOT/handoffs/briefs/x.md" && hs "$ROOT/handoffs/briefs/x.md (rerun)" && hs "/handoffs/briefs/x.md"
-  check "…an absolute path under the checkout counts, and a leading / alone" $?
-  ! hs handoffs/briefs/x.md.old && ! hs "$ROOT/handoffs/briefs/x.md.old" && ! hs handoffs/briefs/y.md \
-    && ! hs "$ROOT/handoffs/briefs/y.md" && ! hs "$tmp/other/repo/handoffs/briefs/x.md"
-  check "…x.md.old, another brief and another checkout's path don't" $?
-  hs "//handoffs/briefs/x.md" && hs "//handoffs/briefs/x.md (rerun)"
-  check "…a doubled leading // counts like a single one" $?
-  # ROOT is a symlink to the real directory; ROOTP, as pwd -P names it, is the real one
-  ln -s "$ROOT" "$tmp/hs/link" && ROOT="$tmp/hs/link" && ROOTP=$(cd "$tmp/hs/repo" && pwd -P)
-  hs "$ROOTP/handoffs/briefs/x.md" && hs "$ROOTP/handoffs/briefs/x.md (rerun)" && ! hs "$ROOTP/handoffs/briefs/x.md.old" \
-    && ! hs "$ROOTP/handoffs/briefs/y.md" && hs "$ROOT/handoffs/briefs/x.md"
-  check "…where ROOT and ROOTP differ, the ROOTP spelling counts on its own" $?
-) | tee "$tmp/hs.out"
-n=$(grep -c '^  FAIL' "$tmp/hs.out"); fails=$((fails + n))
 
 # bin/jarvis sources lib/ from beside its real file: called through symlinks that live
 # elsewhere (no lib/ next to them) and by a relative path, it still finds it; with no
 # lib/ at all, commands stop with a pointer to setup and the hooks' fast paths stay silent.
-echo "lib/ beside bin/jarvis"
-(
-  tpl="$here/../plugins/jarvis/skills/setup/templates"; lr="$tmp/lr/repo"; export JARVIS_HOME="$tmp/lr/jh"
-  mkdir -p "$lr/sub" "$tmp/lr/links" "$JARVIS_HOME" && cd "$lr" || exit 1
-  git init -q && cp -R "$tpl/handoffs" . \
-    && sed -e 's/{{MAX_CLAUDE}}/3/' -e 's/{{AMBER}}/50/' -e 's/{{RED}}/75/' "$tpl/handoffs/jarvis.conf" > handoffs/jarvis.conf
-  now=$(date +%s)
-  echo "{\"five_hour\":{\"used_percentage\":30,\"resets_at\":$((now + 2 * 3600))},\"ts\":$now}" > "$JARVIS_HOME/usage.json"
-  ln -s ../repo/handoffs/bin/jarvis "$tmp/lr/links/rel"; ln -s "$lr/handoffs/bin/jarvis" "$tmp/lr/links/abs"
-  ln -s rel "$tmp/lr/links/rel2"
-  for l in rel abs rel2; do
-    out=$(cd sub && "$BASH" "$tmp/lr/links/$l" band 2>&1); rc=$?
-    [ $rc = 0 ] && printf '%s' "$out" | grep -Eq '^(green|amber|red) '; check "band through the $l symlink, from a subdirectory: lib/ found beside the real file" $?
-  done
-  out=$(cd handoffs && "$BASH" bin/jarvis band 2>&1); rc=$?
-  [ $rc = 0 ] && printf '%s' "$out" | grep -Eq '^(green|amber|red) '; check "band as bin/jarvis from handoffs/" $?
-  rm -rf handoffs/bin/lib
-  out=$("$BASH" handoffs/bin/jarvis status 2>&1); rc=$?
-  [ $rc = 1 ] && [ "$out" = "jarvis: no $PWD/handoffs/bin/lib/ beside bin/jarvis — re-run jarvis:setup" ]
-  check "no lib/: status exits 1, pointing at jarvis:setup" $?
-  out=$(echo '{"hook_event_name":"Stop"}' | JARVIS_ROLE=worker JARVIS_BRIEF=handoffs/briefs/x.md "$BASH" handoffs/bin/jarvis hook event stop 2>&1); rc=$?
-  [ $rc = 0 ] && [ -z "$out" ]; check "no lib/: hook event stop exits 0, silent" $?
-  out=$(echo '{"tool_name":"Edit","tool_input":{"file_path":"app.txt"}}' | "$BASH" handoffs/bin/jarvis hook pretool 2>&1); rc=$?
-  [ $rc = 0 ] && [ -z "$out" ]; check "no lib/: hook pretool on other input exits 0, silent" $?
-  err=$(echo '{"prompt":"hi"}' | "$BASH" handoffs/bin/jarvis hook prompt 2>&1 >/dev/null); rc=$?
-  [ $rc = 1 ] && printf '%s' "$err" | grep -q 're-run jarvis:setup$'; check "no lib/: hook prompt exits 1, the message on stderr" $?
-) | tee "$tmp/lib.out"
-n=$(grep -c '^  FAIL' "$tmp/lib.out"); fails=$((fails + n))
+if want "lib/ beside bin/jarvis"; then
+  echo "lib/ beside bin/jarvis"
+  (
+    tpl="$here/../plugins/jarvis/skills/setup/templates"; lr="$tmp/lr/repo"; export JARVIS_HOME="$tmp/lr/jh"
+    mkdir -p "$lr/sub" "$tmp/lr/links" "$JARVIS_HOME" && cd "$lr" || exit 1
+    git init -q && cp -R "$tpl/handoffs" . \
+      && sed -e 's/{{MAX_CLAUDE}}/3/' -e 's/{{AMBER}}/50/' -e 's/{{RED}}/75/' "$tpl/handoffs/jarvis.conf" > handoffs/jarvis.conf
+    now=$(date +%s)
+    echo "{\"five_hour\":{\"used_percentage\":30,\"resets_at\":$((now + 2 * 3600))},\"ts\":$now}" > "$JARVIS_HOME/usage.json"
+    ln -s ../repo/handoffs/bin/jarvis "$tmp/lr/links/rel"; ln -s "$lr/handoffs/bin/jarvis" "$tmp/lr/links/abs"
+    ln -s rel "$tmp/lr/links/rel2"
+    for l in rel abs rel2; do
+      out=$(cd sub && "$BASH" "$tmp/lr/links/$l" band 2>&1); rc=$?
+      [ $rc = 0 ] && printf '%s' "$out" | grep -Eq '^(green|amber|red) '; check "band through the $l symlink, from a subdirectory: lib/ found beside the real file" $?
+    done
+    out=$(cd handoffs && "$BASH" bin/jarvis band 2>&1); rc=$?
+    [ $rc = 0 ] && printf '%s' "$out" | grep -Eq '^(green|amber|red) '; check "band as bin/jarvis from handoffs/" $?
+    rm -rf handoffs/bin/lib
+    out=$("$BASH" handoffs/bin/jarvis status 2>&1); rc=$?
+    [ $rc = 1 ] && [ "$out" = "jarvis: no $PWD/handoffs/bin/lib/ beside bin/jarvis — re-run jarvis:setup" ]
+    check "no lib/: status exits 1, pointing at jarvis:setup" $?
+    out=$(echo '{"hook_event_name":"Stop"}' | JARVIS_ROLE=worker JARVIS_BRIEF=handoffs/briefs/x.md "$BASH" handoffs/bin/jarvis hook event stop 2>&1); rc=$?
+    [ $rc = 0 ] && [ -z "$out" ]; check "no lib/: hook event stop exits 0, silent" $?
+    out=$(echo '{"tool_name":"Edit","tool_input":{"file_path":"app.txt"}}' | "$BASH" handoffs/bin/jarvis hook pretool 2>&1); rc=$?
+    [ $rc = 0 ] && [ -z "$out" ]; check "no lib/: hook pretool on other input exits 0, silent" $?
+    err=$(echo '{"prompt":"hi"}' | "$BASH" handoffs/bin/jarvis hook prompt 2>&1 >/dev/null); rc=$?
+    [ $rc = 1 ] && printf '%s' "$err" | grep -q 're-run jarvis:setup$'; check "no lib/: hook prompt exits 1, the message on stderr" $?
+  ) | tee "$tmp/lib.out"
+  n=$(grep -c '^  FAIL' "$tmp/lib.out"); fails=$((fails + n))
+fi
 
 # The tmux host, on a tmux server of its own (its own socket), with a stand-in
 # agent that echoes its launch and each line typed into it. The user's tmux
 # sessions are never touched.
-if command -v tmux >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+if want "tmux host" && command -v tmux >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
   echo "tmux host"
   tb="$tmp/tb"; mkdir -p "$tb"
   (
@@ -2017,7 +2083,7 @@ EOF
     rm -f "${tenv%%,*}"
   ) | tee "$tmp/tmux.out"
   n=$(grep -c '^  FAIL' "$tmp/tmux.out"); fails=$((fails + n))
-else
+elif picked "tmux host"; then
   echo "tmux host: skipped (tmux or jq not installed)"
 fi
 
@@ -2025,7 +2091,7 @@ fi
 # stand-in `claude` first on its PATH. A running Ultron is never touched. Needs an
 # `ultron` binary: on PATH, or ULTRON_BIN=<path>.
 ub=${ULTRON_BIN:-$(command -v ultron 2>/dev/null)}
-if [ -n "$ub" ] && command -v jq >/dev/null 2>&1; then
+if want "ultron host" && [ -n "$ub" ] && command -v jq >/dev/null 2>&1; then
   echo "ultron host"
   ux="$tmp/ux"; mkdir -p "$ux/home/bin" "$ux/shim" "$ux/repo"
   (
@@ -2069,13 +2135,13 @@ if [ -n "$ub" ] && command -v jq >/dev/null 2>&1; then
     ultron daemon stop --json >/dev/null 2>&1
   ) | tee "$tmp/ultron.out"
   n=$(grep -c '^  FAIL' "$tmp/ultron.out"); fails=$((fails + n))
-else
+elif picked "ultron host"; then
   echo "ultron host: skipped (no ultron binary: put it on PATH or set ULTRON_BIN; jq needed too)"
 fi
 
 # The Rex host, against a fake `rex` binary on PATH in a throwaway repo (offline, never
 # touches a running Rex server).
-if command -v jq >/dev/null 2>&1; then
+if want "rex host (fake rex)" && command -v jq >/dev/null 2>&1; then
   echo "rex host (fake rex)"
   rx="$tmp/rx"; mkdir -p "$rx/bin" "$rx/repo"
   (
@@ -2216,125 +2282,135 @@ EOF
     check "merge closes the worker's Rex block" $?
   ) | tee "$tmp/rex.out"
   n=$(grep -c '^  FAIL' "$tmp/rex.out"); fails=$((fails + n))
-else
+elif picked "rex host (fake rex)"; then
   echo "rex host: skipped (jq not installed)"
 fi
 
 # jarvis models: what each agent CLI offers, the tier map, check/accept/ignore, the status
 # line and its background refresh, against fake claude/codex/agy/opencode on a PATH that
 # hides the real ones (they'd go to the network).
-echo "jarvis models (fake CLIs)"
-(
-  tpl="$here/../plugins/jarvis/skills/setup/templates"; mr="$tmp/mr"; md="$tmp/mr-cli"; mb="$tmp/mr-bin"
-  mkdir -p "$mr" "$md" "$mb" && cd "$mr" || exit 1
-  for t in git jq perl python3; do c=$(command -v "$t") && ln -s "$c" "$mb/$t"; done
-  ln -s "$BASH" "$mb/bash"
-  export PATH="$md:$mb:/usr/bin:/bin:/usr/sbin:/sbin" MD="$md" JARVIS_MODELS_REFRESH_H=0
-  git init -q && cp -R "$tpl/handoffs" . \
-    && sed -e 's/{{MAX_CLAUDE}}/3/' -e 's/{{AMBER}}/50/' -e 's/{{RED}}/75/' "$tpl/handoffs/jarvis.conf" > handoffs/jarvis.conf
-  mkdir -p handoffs/.jarvis
-  fclaude() { printf '#!/bin/sh\n# ships with: %s\nexit 0\n' "$*" > "$md/claude"; chmod +x "$md/claude"; }
-  fclaude '"claude-opus-5-5" "claude-sonnet-5-5" "claude-haiku-5-5" "claude-fable-5-1" "claude-opus-4-8" "claude-opus-4-20250514"'
-  printf '#!/bin/sh\n[ "$1 $2" = "debug models" ] && cat "$MD/codex.json"\n' > "$md/codex"
-  printf '#!/bin/sh\n[ "$1" = models ] || exit 2\necho "Fetching available models..." >&2\n[ -f "$MD/agy.sleep" ] && sleep "$(cat "$MD/agy.sleep")"\necho ran >> "$MD/agy.ran"\ncat "$MD/agy.ids"\n' > "$md/agy"
-  printf '#!/bin/sh\n[ "$1" = models ] || exit 2\n[ -f "$MD/opencode.fail" ] && exit 1\ncat "$MD/opencode.ids"\n' > "$md/opencode"
-  chmod +x "$md/codex" "$md/agy" "$md/opencode"
-  cjson() { printf '{"models":['; for s in "$@"; do printf '%s{"slug":"%s","visibility":"%s"}' "${sep:-}" "${s%:*}" "${s#*:}"; sep=,; done; printf ']}\n'; sep=; }
-  cjson gpt-reserve:hide gpt-6-astra:list gpt-6-sol:list gpt-5.6-sol:list gpt-5.6-terra:list gpt-5.6-luna:list > "$md/codex.json"
-  printf 'gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\ngemini-4-carbon-high\tGemini 4 Carbon (High)\n' > "$md/agy.ids"
-  printf 'opencode/beam-free\nopencode/iceman-free\n' > "$md/opencode.ids"
-  J=handoffs/bin/jarvis
-  row() { printf '%s\n' "$out" | grep -Eq "^  $1 +$2\$"; }
+if want "jarvis models (fake CLIs)"; then
+  echo "jarvis models (fake CLIs)"
+  (
+    tpl="$here/../plugins/jarvis/skills/setup/templates"; mr="$tmp/mr"; md="$tmp/mr-cli"; mb="$tmp/mr-bin"
+    mkdir -p "$mr" "$md" "$mb" && cd "$mr" || exit 1
+    for t in git jq perl python3; do c=$(command -v "$t") && ln -s "$c" "$mb/$t"; done
+    ln -s "$BASH" "$mb/bash"
+    export PATH="$md:$mb:/usr/bin:/bin:/usr/sbin:/sbin" MD="$md" JARVIS_MODELS_REFRESH_H=0
+    git init -q && cp -R "$tpl/handoffs" . \
+      && sed -e 's/{{MAX_CLAUDE}}/3/' -e 's/{{AMBER}}/50/' -e 's/{{RED}}/75/' "$tpl/handoffs/jarvis.conf" > handoffs/jarvis.conf
+    mkdir -p handoffs/.jarvis
+    fclaude() { printf '#!/bin/sh\n# ships with: %s\nexit 0\n' "$*" > "$md/claude"; chmod +x "$md/claude"; }
+    fclaude '"claude-opus-5-5" "claude-sonnet-5-5" "claude-haiku-5-5" "claude-fable-5-1" "claude-opus-4-8" "claude-opus-4-20250514"'
+    printf '#!/bin/sh\n[ "$1 $2" = "debug models" ] && cat "$MD/codex.json"\n' > "$md/codex"
+    printf '#!/bin/sh\n[ "$1" = models ] || exit 2\necho "Fetching available models..." >&2\n[ -f "$MD/agy.sleep" ] && sleep "$(cat "$MD/agy.sleep")"\necho ran >> "$MD/agy.ran"\ncat "$MD/agy.ids"\n' > "$md/agy"
+    printf '#!/bin/sh\n[ "$1" = models ] || exit 2\n[ -f "$MD/opencode.fail" ] && exit 1\ncat "$MD/opencode.ids"\n' > "$md/opencode"
+    chmod +x "$md/codex" "$md/agy" "$md/opencode"
+    cjson() { printf '{"models":['; for s in "$@"; do printf '%s{"slug":"%s","visibility":"%s"}' "${sep:-}" "${s%:*}" "${s#*:}"; sep=,; done; printf ']}\n'; sep=; }
+    cjson gpt-reserve:hide gpt-6-astra:list gpt-6-sol:list gpt-5.6-sol:list gpt-5.6-terra:list gpt-5.6-luna:list > "$md/codex.json"
+    printf 'gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\ngemini-4-carbon-high\tGemini 4 Carbon (High)\n' > "$md/agy.ids"
+    printf 'opencode/beam-free\nopencode/iceman-free\n' > "$md/opencode.ids"
+    J=handoffs/bin/jarvis
+    row() { printf '%s\n' "$out" | grep -Eq "^  $1 +$2\$"; }
 
-  out=$($J models 2>&1); rc=$?
-  [ $rc = 0 ] && for c in claude codex opencode agy; do printf '%s\n' "$out" | grep -q "^$c — " || exit 1; done; check "models: a section per installed CLI" $?
-  printf '%s\n' "$out" | grep -qx 'claude — ids found in the installed Claude Code; nothing called' \
-    && ! printf '%s\n' "$out" | grep -q 20250514 && ! printf '%s\n' "$out" | grep -q gpt-reserve; check "…claude's ids read from the program (dated ids aside), codex's hidden ones left out" $?
-  row claude-opus-5-5 'top, workhorse' && row claude-sonnet-5-5 light && row claude-haiku-5-5 trivial \
-    && row gpt-6-astra top && row gpt-5.6-sol workhorse && row gpt-5.6-terra light && row gpt-5.6-luna trivial \
-    && row gemini-4-neon-high workhorse; check "…each mapped id shows its tiers from the default map" $?
-  row claude-fable-5-1 'gated: jarvis fable allow'; check "…Fable is listed as gated" $?
-  row gpt-6-sol 'new — suggest tier workhorse\?' && row claude-opus-4-8 unmapped && row gemini-4-neon-xhigh unmapped \
-    && row opencode/beam-free unmapped; check "…first listing is a quiet baseline: only a newer version of a mapped family is new" $?
-  out=$($J models check 2>&1); rc=$?
-  [ $rc = 0 ] && [ "$out" = "new: codex gpt-6-sol — suggest tier workhorse?" ]; check "check: only the change, exit 0" $?
+    out=$($J models 2>&1); rc=$?
+    [ $rc = 0 ] && for c in claude codex opencode agy; do printf '%s\n' "$out" | grep -q "^$c — " || exit 1; done; check "models: a section per installed CLI" $?
+    printf '%s\n' "$out" | grep -qx 'claude — ids found in the installed Claude Code; nothing called' \
+      && ! printf '%s\n' "$out" | grep -q 20250514 && ! printf '%s\n' "$out" | grep -q gpt-reserve; check "…claude's ids read from the program (dated ids aside), codex's hidden ones left out" $?
+    row claude-opus-5-5 'top, workhorse' && row claude-sonnet-5-5 light && row claude-haiku-5-5 trivial \
+      && row gpt-6-astra top && row gpt-5.6-sol workhorse && row gpt-5.6-terra light && row gpt-5.6-luna trivial \
+      && row gemini-4-neon-high workhorse; check "…each mapped id shows its tiers from the default map" $?
+    row claude-fable-5-1 'gated: jarvis fable allow'; check "…Fable is listed as gated" $?
+    row gpt-6-sol 'new — suggest tier workhorse\?' && row claude-opus-4-8 unmapped && row gemini-4-neon-xhigh unmapped \
+      && row opencode/beam-free unmapped; check "…first listing is a quiet baseline: only a newer version of a mapped family is new" $?
+    out=$($J models check 2>&1); rc=$?
+    [ $rc = 0 ] && [ "$out" = "new: codex gpt-6-sol — suggest tier workhorse?" ]; check "check: only the change, exit 0" $?
 
-  # a release on every CLI, one removed, one Fable
-  fclaude '"claude-opus-5-5" "claude-opus-6" "claude-sonnet-5-5" "claude-haiku-5-5" "claude-fable-5-1" "claude-fable-6" "claude-opus-4-8"'
-  cjson gpt-6-astra:list gpt-6-sol:list gpt-5.6-sol:list gpt-5.6-luna:list > "$md/codex.json"
-  printf 'gemini-5-neon-high\tx\ngemini-5-neon-low\tx\ngemini-4-neon-high\tx\ngemini-4-neon-xhigh\tx\ngemini-4-carbon-high\tx\n' > "$md/agy.ids"
-  printf 'opencode/beam-free\nopencode/iceman-free\nopencode/tidepool-free\n' > "$md/opencode.ids"
-  out=$($J models check 2>&1); rc=$?
-  exp='new: claude claude-fable-6 — gated: jarvis fable allow
+    # a release on every CLI, one removed, one Fable
+    fclaude '"claude-opus-5-5" "claude-opus-6" "claude-sonnet-5-5" "claude-haiku-5-5" "claude-fable-5-1" "claude-fable-6" "claude-opus-4-8"'
+    cjson gpt-6-astra:list gpt-6-sol:list gpt-5.6-sol:list gpt-5.6-luna:list > "$md/codex.json"
+    printf 'gemini-5-neon-high\tx\ngemini-5-neon-low\tx\ngemini-4-neon-high\tx\ngemini-4-neon-xhigh\tx\ngemini-4-carbon-high\tx\n' > "$md/agy.ids"
+    printf 'opencode/beam-free\nopencode/iceman-free\nopencode/tidepool-free\n' > "$md/opencode.ids"
+    out=$($J models check 2>&1); rc=$?
+    exp='new: claude claude-fable-6 — gated: jarvis fable allow
 new: claude claude-opus-6 — suggest tier top,workhorse?
 new: codex gpt-6-sol — suggest tier workhorse?
 new: opencode opencode/tidepool-free — suggest tier free?
 new: agy gemini-5-neon-high — suggest tier workhorse?
 new: agy gemini-5-neon-low — suggest ignore? (no mapped family)
 gone: codex gpt-5.6-terra — still mapped to light in jarvis.conf; accept a replacement'
-  [ $rc = 0 ] && [ "$out" = "$exp" ]; check "check: new ids with a suggested tier, Fable gated, a gone mapped id" $?
-  [ "$out" = "$exp" ] || printf '%s\n' "$out" | sed 's/^/        /'
-  out=$($J models check 2>&1)
-  [ "$(printf '%s\n' "$out" | grep -c '^new: ')" = 6 ] && ! printf '%s\n' "$out" | grep -q '^gone: '; check "check again: new lines repeat until dealt with, a gone line is said once" $?
-  n0=$(wc -l < "$md/agy.ran"); out=$($J status 2>&1); rc=$?
-  [ $rc = 0 ] && printf '%s\n' "$out" | grep -qx 'models: 6 new — jarvis models check' && [ "$(wc -l < "$md/agy.ran")" = "$n0" ]
-  check "status: one models line; with JARVIS_MODELS_REFRESH_H=0 it lists nothing itself" $?
+    [ $rc = 0 ] && [ "$out" = "$exp" ]; check "check: new ids with a suggested tier, Fable gated, a gone mapped id" $?
+    [ "$out" = "$exp" ] || printf '%s\n' "$out" | sed 's/^/        /'
+    out=$($J models check 2>&1)
+    [ "$(printf '%s\n' "$out" | grep -c '^new: ')" = 6 ] && ! printf '%s\n' "$out" | grep -q '^gone: '; check "check again: new lines repeat until dealt with, a gone line is said once" $?
+    n0=$(wc -l < "$md/agy.ran"); out=$($J status 2>&1); rc=$?
+    [ $rc = 0 ] && printf '%s\n' "$out" | grep -qx 'models: 6 new — jarvis models check' && [ "$(wc -l < "$md/agy.ran")" = "$n0" ]
+    check "status: one models line; with JARVIS_MODELS_REFRESH_H=0 it lists nothing itself" $?
 
-  out=$($J models accept codex gpt-6-sol --tier workhorse 2>&1); rc=$?
-  [ $rc = 0 ] && [ "$(grep -c '^JARVIS_TIER_workhorse_codex=' handoffs/jarvis.conf)" = 1 ] && grep -qx 'JARVIS_TIER_workhorse_codex=gpt-6-sol' handoffs/jarvis.conf \
-    && printf '%s\n' "$out" | grep -q '(was gpt-5.6-sol)'; check "accept: writes one JARVIS_TIER line into jarvis.conf" $?
-  $J models accept codex gpt-6-astra --tier workhorse >/dev/null 2>&1 && $J models accept codex gpt-6-sol --tier workhorse,light >/dev/null 2>&1
-  [ "$(grep -c '^JARVIS_TIER_workhorse_codex=' handoffs/jarvis.conf)" = 1 ] && grep -qx 'JARVIS_TIER_workhorse_codex=gpt-6-sol' handoffs/jarvis.conf \
-    && grep -qx 'JARVIS_TIER_light_codex=gpt-6-sol' handoffs/jarvis.conf; check "…replaces the line, never adds a second; a comma list sets several tiers" $?
-  $J models ignore agy gemini-5-neon-low >/dev/null 2>&1; check "ignore exits 0" $?
-  out=$($J models check 2>&1)
-  ! printf '%s\n' "$out" | grep -Eq 'gpt-6-sol|gemini-5-neon-low' && printf '%s\n' "$out" | grep -q '^new: agy gemini-5-neon-high'; check "…accepted and ignored ids are seen: check stops suggesting them" $?
-  out=$($J models 2>&1); row gemini-5-neon-low unmapped && row gpt-6-sol 'workhorse, light'; check "…and models lists them as unmapped / by their new tiers" $?
-  cp handoffs/jarvis.conf "$tmp/mr.conf"
-  out=$($J models accept claude claude-fable-6 --tier top 2>&1); rc=$?
-  [ $rc = 1 ] && printf '%s\n' "$out" | grep -q 'jarvis fable allow' && cmp -s handoffs/jarvis.conf "$tmp/mr.conf"; check "accept refuses a Fable id, jarvis.conf untouched" $?
-  $J models accept claude claude-opus-6 --tier huge >/dev/null 2>&1; [ $? = 2 ] && cmp -s handoffs/jarvis.conf "$tmp/mr.conf"; check "accept refuses an unknown tier" $?
-  $J models accept nope x --tier top >/dev/null 2>&1; [ $? = 2 ]; check "accept refuses an unknown CLI" $?
+    out=$($J models accept codex gpt-6-sol --tier workhorse 2>&1); rc=$?
+    [ $rc = 0 ] && [ "$(grep -c '^JARVIS_TIER_workhorse_codex=' handoffs/jarvis.conf)" = 1 ] && grep -qx 'JARVIS_TIER_workhorse_codex=gpt-6-sol' handoffs/jarvis.conf \
+      && printf '%s\n' "$out" | grep -q '(was gpt-5.6-sol)'; check "accept: writes one JARVIS_TIER line into jarvis.conf" $?
+    $J models accept codex gpt-6-astra --tier workhorse >/dev/null 2>&1 && $J models accept codex gpt-6-sol --tier workhorse,light >/dev/null 2>&1
+    [ "$(grep -c '^JARVIS_TIER_workhorse_codex=' handoffs/jarvis.conf)" = 1 ] && grep -qx 'JARVIS_TIER_workhorse_codex=gpt-6-sol' handoffs/jarvis.conf \
+      && grep -qx 'JARVIS_TIER_light_codex=gpt-6-sol' handoffs/jarvis.conf; check "…replaces the line, never adds a second; a comma list sets several tiers" $?
+    $J models ignore agy gemini-5-neon-low >/dev/null 2>&1; check "ignore exits 0" $?
+    out=$($J models check 2>&1)
+    ! printf '%s\n' "$out" | grep -Eq 'gpt-6-sol|gemini-5-neon-low' && printf '%s\n' "$out" | grep -q '^new: agy gemini-5-neon-high'; check "…accepted and ignored ids are seen: check stops suggesting them" $?
+    out=$($J models 2>&1); row gemini-5-neon-low unmapped && row gpt-6-sol 'workhorse, light'; check "…and models lists them as unmapped / by their new tiers" $?
+    cp handoffs/jarvis.conf "$tmp/mr.conf"
+    out=$($J models accept claude claude-fable-6 --tier top 2>&1); rc=$?
+    [ $rc = 1 ] && printf '%s\n' "$out" | grep -q 'jarvis fable allow' && cmp -s handoffs/jarvis.conf "$tmp/mr.conf"; check "accept refuses a Fable id, jarvis.conf untouched" $?
+    $J models accept claude claude-opus-6 --tier huge >/dev/null 2>&1; [ $? = 2 ] && cmp -s handoffs/jarvis.conf "$tmp/mr.conf"; check "accept refuses an unknown tier" $?
+    $J models accept nope x --tier top >/dev/null 2>&1; [ $? = 2 ]; check "accept refuses an unknown CLI" $?
 
-  : > "$md/opencode.fail"; out=$($J models check 2>&1); rc=$?
-  [ $rc = 0 ] && ! printf '%s\n' "$out" | grep -q '^gone: opencode' && printf '%s\n' "$out" | grep -q '^note: opencode: couldn.t list now'; check "a CLI that fails to list: no gone lines, a note, exit 0" $?
-  rm -f "$md/opencode.fail" "$md/agy"; out=$($J models 2>&1); rc=$?
-  [ $rc = 0 ] && ! printf '%s\n' "$out" | grep -q '^agy' && ! $J models check 2>&1 | grep -q '^gone: agy'; check "a CLI that isn't installed is skipped silently, its ids kept" $?
+    : > "$md/opencode.fail"; out=$($J models check 2>&1); rc=$?
+    [ $rc = 0 ] && ! printf '%s\n' "$out" | grep -q '^gone: opencode' && printf '%s\n' "$out" | grep -q '^note: opencode: couldn.t list now'; check "a CLI that fails to list: no gone lines, a note, exit 0" $?
+    rm -f "$md/opencode.fail" "$md/agy"; out=$($J models 2>&1); rc=$?
+    [ $rc = 0 ] && ! printf '%s\n' "$out" | grep -q '^agy' && ! $J models check 2>&1 | grep -q '^gone: agy'; check "a CLI that isn't installed is skipped silently, its ids kept" $?
 
-  # the refresh from status: in the background, never waited on, at most every N hours
-  printf 'gemini-6-neon-high\tx\n' > "$md/agy.ids"
-  printf '#!/bin/sh\n[ "$1" = models ] || exit 2\nsleep 3\necho ran >> "$MD/agy.bg"\ncat "$MD/agy.ids"\n' > "$md/agy"; chmod +x "$md/agy"
-  rm -f handoffs/.jarvis/models.checked; s=$(date +%s)
-  out=$(JARVIS_MODELS_REFRESH_H=24 $J status 2>&1); rc=$?
-  [ $rc = 0 ] && [ $(( $(date +%s) - s )) -lt 3 ] && [ -f handoffs/.jarvis/models.checked ]; check "status starts a refresh and doesn't wait for it" $?
-  i=0; while [ $i -lt 100 ] && { [ ! -f "$md/agy.bg" ] || [ -d handoffs/.jarvis/models.lock ] || ! grep -q gemini-6-neon-high handoffs/.jarvis/models.seen; }; do sleep 0.2; i=$((i + 1)); done
-  grep -q "gemini-6-neon-high$(printf '\t')new" handoffs/.jarvis/models.seen \
-    && JARVIS_MODELS_REFRESH_H=24 $J status 2>&1 | grep -qx 'models: 4 new, 5 gone — jarvis models check'; check "…which records the new id for the next status" $?
-  JARVIS_MODELS_REFRESH_H=24 $J status >/dev/null 2>&1; i=0; while [ $i -lt 20 ]; do sleep 0.2; i=$((i + 1)); done
-  [ "$(wc -l < "$md/agy.bg" | tr -d ' ')" = 1 ]; check "…and not again within JARVIS_MODELS_REFRESH_H" $?
-  printf 'garbage\n\n' > handoffs/.jarvis/models.seen; rm -f handoffs/.jarvis/models.checked; rm -f "$md/agy"
-  printf '#!/bin/sh\nexit 1\n' > "$md/codex"
-  JARVIS_MODELS_REFRESH_H=24 $J status >/dev/null 2>&1; check "status still exits 0 with a broken models.seen and failing CLIs" $?
-  i=0; while [ $i -lt 50 ] && [ -d handoffs/.jarvis/models.lock ]; do sleep 0.2; i=$((i + 1)); done
-) | tee "$tmp/models.out"
-n=$(grep -c '^  FAIL' "$tmp/models.out"); fails=$((fails + n))
+    # the refresh from status: in the background, never waited on, at most every N hours
+    printf 'gemini-6-neon-high\tx\n' > "$md/agy.ids"
+    printf '#!/bin/sh\n[ "$1" = models ] || exit 2\nsleep 3\necho ran >> "$MD/agy.bg"\ncat "$MD/agy.ids"\n' > "$md/agy"; chmod +x "$md/agy"
+    rm -f handoffs/.jarvis/models.checked; s=$(date +%s)
+    out=$(JARVIS_MODELS_REFRESH_H=24 $J status 2>&1); rc=$?
+    [ $rc = 0 ] && [ $(( $(date +%s) - s )) -lt 3 ] && [ -f handoffs/.jarvis/models.checked ]; check "status starts a refresh and doesn't wait for it" $?
+    i=0; while [ $i -lt 100 ] && { [ ! -f "$md/agy.bg" ] || [ -d handoffs/.jarvis/models.lock ] || ! grep -q gemini-6-neon-high handoffs/.jarvis/models.seen; }; do sleep 0.2; i=$((i + 1)); done
+    grep -q "gemini-6-neon-high$(printf '\t')new" handoffs/.jarvis/models.seen \
+      && JARVIS_MODELS_REFRESH_H=24 $J status 2>&1 | grep -qx 'models: 4 new, 5 gone — jarvis models check'; check "…which records the new id for the next status" $?
+    JARVIS_MODELS_REFRESH_H=24 $J status >/dev/null 2>&1; i=0; while [ $i -lt 20 ]; do sleep 0.2; i=$((i + 1)); done
+    [ "$(wc -l < "$md/agy.bg" | tr -d ' ')" = 1 ]; check "…and not again within JARVIS_MODELS_REFRESH_H" $?
+    printf 'garbage\n\n' > handoffs/.jarvis/models.seen; rm -f handoffs/.jarvis/models.checked; rm -f "$md/agy"
+    printf '#!/bin/sh\nexit 1\n' > "$md/codex"
+    JARVIS_MODELS_REFRESH_H=24 $J status >/dev/null 2>&1; check "status still exits 0 with a broken models.seen and failing CLIs" $?
+    i=0; while [ $i -lt 50 ] && [ -d handoffs/.jarvis/models.lock ]; do sleep 0.2; i=$((i + 1)); done
+  ) | tee "$tmp/models.out"
+  n=$(grep -c '^  FAIL' "$tmp/models.out"); fails=$((fails + n))
+fi
 
-echo "brief template"
-body=$(awk '/^```bash verify/ {on = 1; next} on && /^```/ {exit} on' "$here/../plugins/jarvis/skills/setup/templates/handoffs/briefs/TEMPLATE.md")
-printf '%s\n' "$body" | grep -qx '<.*>' && ! "$BASH" -n -c "$body" 2>/dev/null; check "its verify block is a placeholder bash won't run" $?
+if want "brief template"; then
+  echo "brief template"
+  body=$(awk '/^```bash verify/ {on = 1; next} on && /^```/ {exit} on' "$here/../plugins/jarvis/skills/setup/templates/handoffs/briefs/TEMPLATE.md")
+  printf '%s\n' "$body" | grep -qx '<.*>' && ! "$BASH" -n -c "$body" 2>/dev/null; check "its verify block is a placeholder bash won't run" $?
+fi
 
-echo "jarvis lock (eval/locktest.sh)"; "$BASH" "$here/locktest.sh" 2>&1 | tee "$tmp/lock.out"; grep -q '^locktest: all passed' "$tmp/lock.out" || { n=$(grep -c '^  FAIL' "$tmp/lock.out"); fails=$((fails + (n > 0 ? n : 1))); }
-echo "merge --verify (eval/verifytest.sh)"; "$BASH" "$here/verifytest.sh" 2>&1 | tee "$tmp/verify.out"; grep -q '^verifytest: all passed' "$tmp/verify.out" || { n=$(grep -c '^  FAIL' "$tmp/verify.out"); fails=$((fails + (n > 0 ? n : 1))); }
-echo "fable gate (eval/fabletest.sh)"; "$BASH" "$here/fabletest.sh" 2>&1 | tee "$tmp/fable.out"; grep -q '^fabletest: all passed' "$tmp/fable.out" || { n=$(grep -c '^  FAIL' "$tmp/fable.out"); fails=$((fails + (n > 0 ? n : 1))); }
-echo "claude caps and band (eval/captest.sh)"; "$BASH" "$here/captest.sh" 2>&1 | tee "$tmp/cap.out"; grep -q '^captest: all passed' "$tmp/cap.out" || { n=$(grep -c '^  FAIL' "$tmp/cap.out"); fails=$((fails + (n > 0 ? n : 1))); }
-echo "worker budgets (eval/budgettest.sh)"; "$BASH" "$here/budgettest.sh" 2>&1 | tee "$tmp/budget.out"; grep -q '^budgettest: all passed' "$tmp/budget.out" || { n=$(grep -c '^  FAIL' "$tmp/budget.out"); fails=$((fails + (n > 0 ? n : 1))); }
-echo "jarvis usage (eval/usagetest.sh)"; "$BASH" "$here/usagetest.sh" 2>&1 | tee "$tmp/usage.out"; grep -q '^usagetest: all passed' "$tmp/usage.out" || { n=$(grep -c '^  FAIL' "$tmp/usage.out"); fails=$((fails + (n > 0 ? n : 1))); }
-echo "installer (eval/installtest.sh)"; "$BASH" "$here/installtest.sh" 2>&1 | tee "$tmp/install.out"; grep -q '^installtest: all passed' "$tmp/install.out" || { n=$(grep -c '^  FAIL' "$tmp/install.out"); fails=$((fails + (n > 0 ? n : 1))); }
-echo "headless host (eval/headlesstest.sh)"; "$BASH" "$here/headlesstest.sh" 2>&1 | tee "$tmp/headless.out"; grep -q '^headlesstest: all passed' "$tmp/headless.out" || { n=$(grep -c '^  FAIL' "$tmp/headless.out"); fails=$((fails + (n > 0 ? n : 1))); }
+# A child suite: $1 its section name, $2 its script in eval/, $3 the stem of its output file
+suite() {
+  want "$1" || return 0
+  echo "$1"; "$BASH" "$here/$2" 2>&1 | tee "$tmp/$3.out"; grep -q "^${2%.sh}: all passed" "$tmp/$3.out" || { n=$(grep -c '^  FAIL' "$tmp/$3.out"); fails=$((fails + (n > 0 ? n : 1))); }
+}
+suite "jarvis lock (eval/locktest.sh)" locktest.sh lock
+suite "merge --verify (eval/verifytest.sh)" verifytest.sh verify
+suite "fable gate (eval/fabletest.sh)" fabletest.sh fable
+suite "claude caps and band (eval/captest.sh)" captest.sh cap
+suite "worker budgets (eval/budgettest.sh)" budgettest.sh budget
+suite "jarvis usage (eval/usagetest.sh)" usagetest.sh usage
+suite "installer (eval/installtest.sh)" installtest.sh install
+suite "headless host (eval/headlesstest.sh)" headlesstest.sh headless
 
 # Keep setup's no-prompt surface equal to the security-reviewed command set.
-echo "setup permission allowlist"
-python3 - "$tpl/.claude/settings.json" <<'PY'
+if want "setup permission allowlist"; then
+  echo "setup permission allowlist"
+  python3 - "$tpl/.claude/settings.json" <<'PY'
 import json, sys
 allow = json.load(open(sys.argv[1], encoding="utf-8"))["permissions"]["allow"]
 paths = ("handoffs/bin/jarvis ", "./handoffs/bin/jarvis ")
@@ -2343,8 +2419,10 @@ commands = ("start", "status", "band", "sessions", "resources", "doctor", "read 
 expected = ["Bash(" + path + command + ")" for command in commands for path in paths]
 raise SystemExit(0 if allow == expected else 1)
 PY
-check "only reviewed Jarvis commands are allowed without a prompt, in both path spellings" $?
+  check "only reviewed Jarvis commands are allowed without a prompt, in both path spellings" $?
+fi
 
+[ -z "$list" ] || exit 0
 rm -rf "$tmp"
 echo; [ "$fails" = 0 ] && echo "selftest: all passed" || { echo "selftest: $fails failed"; exit 1; }
 exit # inside the group: bash never reads past it

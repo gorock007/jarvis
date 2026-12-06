@@ -208,7 +208,7 @@ hook can't block a prompt or a stop.
 | `stop` | the turn finished (`detail`: its last message) | Claude and Codex `Stop`; OpenCode idle |
 | `permission` | waiting at an approval prompt | Claude `permission_prompt`; Codex `PermissionRequest`; OpenCode `permission.asked` |
 | `waiting` | waiting for the user's input | Claude `idle_prompt`, `agent_needs_input`, `elicitation_dialog`, `elicitation_url_dialog`; OpenCode `question.asked` |
-| `ended` | the session ended (`detail`: its reason) | `SessionEnd`; OpenCode: the launch script |
+| `ended` | the session ended (`detail`: its reason) | `SessionEnd`; OpenCode and agy: the launch script |
 
 Any other Claude notification type writes nothing. A `SessionEnd` with reason
 `clear` or `resume` writes nothing either: the terminal goes on in a new
