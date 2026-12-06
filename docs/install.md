@@ -98,14 +98,23 @@ Fable models, an OpenCode lead without `provider/model`, and a lead CLI absent
 from `PATH` are all refused.
 
 It replaces `handoffs/bin/lib/` as a whole, the other bin helpers (including
-`jarvis-headless.py`, marked executable), an existing
-run-skill copy, the Jarvis role paragraph in `AGENTS.md`, and the older agy
-paragraph in `handoffs/JARVIS.md`. It adds missing `jarvis.conf` blocks and
-keys (including `JARVIS_PLUGIN_VERSION`), the applicable `CLAUDE.md` and
-`JARVIS.md` paragraphs, missing template files, `.gitignore` lines, and
-`.claude/` when `claude` is installed. It keeps every existing `jarvis.conf`
-value, project rules, existing `TEMPLATE.md` files, `handoffs/bin/hosts/`, and
-your agents; it does not add `jev.sh` when it is absent.
+`jarvis-headless.py`, marked executable), and an existing run-skill copy. It
+adds missing `jarvis.conf` blocks and keys (including `JARVIS_PLUGIN_VERSION`),
+the applicable `CLAUDE.md` and `JARVIS.md` paragraphs, missing template files,
+`.gitignore` lines, and `.claude/` when `claude` is installed. It keeps every
+existing `jarvis.conf` value, project rules, `handoffs/bin/hosts/`, and your
+agents; it does not add `jev.sh` when it is absent.
+
+The Jarvis-owned sections of `AGENTS.md`, `CLAUDE.md`, `handoffs/JARVIS.md` and
+`handoffs/briefs/TEMPLATE.md` sit between `<!-- jarvis:begin <id> -->` and
+`<!-- jarvis:end <id> -->` lines (eight blocks in all). `--upgrade` makes each
+marked block match the template and leaves everything outside the markers
+alone, so keep your own text outside them. In a repo without markers it
+wraps the old sections by anchor; `## The loop` and `## Budget rules` in
+`JARVIS.md` are replaced whole and named in the summary, so check them with
+`git diff`. A file with malformed markers (unclosed, duplicate, or end before
+begin), or a customized `TEMPLATE.md` with no markers, is left untouched and
+listed under "do by hand".
 
 At the end it prints the changed-file list, any "do by hand" items, and the
 `jarvis:` line from `jarvis status`. For an agy lead, it also prints (but does

@@ -603,5 +603,12 @@ alone. It moves no worker to headless.
 - Keep the templates' voice: short rules, plain words, each rule with its
   reason. `CLAUDE.md` and `AGENTS.md` are read by every session, so every
   line in them has to earn its tokens.
+- The templates wrap Jarvis-owned sections in `<!-- jarvis:begin <id> -->` /
+  `<!-- jarvis:end <id> -->` blocks (`AGENTS.md`, `CLAUDE.md`,
+  `handoffs/JARVIS.md`, `handoffs/briefs/TEMPLATE.md`). `install.sh --upgrade`
+  refreshes marked blocks, wraps unmarked old repos by anchor, and lists
+  malformed markers under "do by hand". In a judgment upgrade, keep those
+  markers around the Jarvis-owned sections and leave the project's text
+  outside them as it is.
 - `bin/jarvis` and `bin/lib/` are one unit: every upgrade copies both, lib
   first, and replaces lib whole.

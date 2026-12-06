@@ -82,7 +82,9 @@ host you're on (on headless, a background job).
 ## Briefing and spawning
 
 Write the brief from `handoffs/briefs/TEMPLATE.md` as
-`handoffs/briefs/YYYY-MM-DD-HHMM-<slug>.md`. **One brief per phase.** A job
+`handoffs/briefs/YYYY-MM-DD-HHMM-<slug>.md`. You may drop its two
+`<!-- jarvis:begin/end brief-template -->` lines; they only mark the block for
+template upgrades. **One brief per phase.** A job
 with three phases is three briefs, spawned one after another, each starting
 from the previous handoff. A worker that carries a whole job grows to
 350–420k of context, and every turn past 150k costs far more. A fresh worker
