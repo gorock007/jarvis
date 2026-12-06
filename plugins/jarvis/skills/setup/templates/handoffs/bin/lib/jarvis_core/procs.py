@@ -9,6 +9,7 @@ import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import time
 
@@ -131,14 +132,76 @@ def _text(v):
     return json.dumps(v)
 
 
+WT_SCHEMA = "jarvis-worktree-1"
+
+
+def _names(d):
+    try:
+        return sorted(n for n in os.listdir(d) if not n.startswith("."))
+    except OSError:
+        return []
+
+
+def _first_keys(path, keys):
+    """{key: value} of each key's first "key: " line in a record; {} when it can't be read."""
+    out = {}
+    try:
+        lines = textio.read_lines(path)
+    except (OSError, UnicodeError):
+        return out
+    for line in lines:
+        k, sep, v = line.partition(": ")
+        if sep and k in keys and k not in out:
+            out[k] = v
+    return out
+
+
+def live_worktrees(ctx):
+    """The trees of this checkout's workers that aren't removed, as recorded and as realpath, in order: each
+    trusted manifest's (handoffs/.jarvis/worktrees/*/owner: a regular file of ours, jarvis-worktree-1, naming
+    this checkout, phase not removed) and each run record's worktree: while its worktree_state isn't removed.
+    lib/worktree.sh's wt_trees, for the core."""
+    roots = (ctx.root, ctx.rootp, os.path.realpath(ctx.root))
+    recs = {n: _first_keys(os.path.join(ctx.state, "runs", n), ("worktree", "worktree_state"))
+            for n in _names(os.path.join(ctx.state, "runs"))}
+    found = []
+    for n in _names(os.path.join(ctx.state, "worktrees")):
+        f = os.path.join(ctx.state, "worktrees", n, "owner")
+        try:
+            st = os.lstat(f)
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            continue
+        m = _first_keys(f, ("schema", "root", "tree", "phase", "run"))
+        if m.get("schema") != WT_SCHEMA or m.get("root") not in roots or m.get("phase") == "removed":
+            continue
+        if m.get("tree", "").startswith("/") and recs.get(m.get("run"), {}).get("worktree_state") != "removed":
+            found.append(m["tree"])
+    for n, r in sorted(recs.items()):
+        if r.get("worktree", "").startswith("/") and r.get("worktree_state") != "removed":
+            found.append(r["worktree"])
+    out = []
+    for t in found:
+        for p in (t, os.path.realpath(t)):
+            if p not in out:
+                out.append(p)
+    return out
+
+
 def claude_here(ctx):
     """(pid, start, session, status or "-") for each live Claude process of ours whose cwd is this
-    checkout, from Claude Code's session records. A record's procStart (UTC) must match the
-    process's start; a record without one matches only a process whose command runs claude."""
+    checkout or one of its workers' worktrees (live_worktrees), from Claude Code's session records.
+    A record's procStart (UTC) must match the process's start; a record without one matches only a
+    process whose command runs claude."""
     sid, start, st = {}, {}, {}
+    here = None
     for pid, s, cwd, ps, status in _session_records(ctx):
         if cwd not in (ctx.root, ctx.rootp):
-            continue
+            if here is None:
+                here = set(live_worktrees(ctx))
+            if cwd not in here:
+                continue
         sid[pid] = s
         ps = re.sub(r"[ \t]+", " ", ps)  # gsub(/[ \t]+/, " "), then one space off each end
         start[pid] = ps[1:] if ps.startswith(" ") else ps

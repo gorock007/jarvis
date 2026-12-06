@@ -263,10 +263,13 @@ def _sessions_naming(ctx, sid):
 
 def brief_of_session(ctx, sid):
     """The brief a session of this checkout worked from, if it was a worker: the spawn prompt
-    opening its transcript, else (after /clear) the brief started in the terminal it was seen in."""
-    proj = re.sub(r"[^A-Za-z0-9]", "-", ctx.root)
+    opening its transcript, else (after /clear) the brief started in the terminal it was seen in.
+    A worker in its own worktree has its transcript under the tree's project."""
     b = ""
-    f = os.path.join(ctx.claude_dir, "projects", proj, sid + ".jsonl")
+    for path in [ctx.root] + procs.live_worktrees(ctx):
+        f = os.path.join(ctx.claude_dir, "projects", re.sub(r"[^A-Za-z0-9]", "-", path), sid + ".jsonl")
+        if os.path.isfile(f):
+            break
     if os.path.isfile(f):
         for line in _head(f, 30):
             m = _SPAWN.search(line)

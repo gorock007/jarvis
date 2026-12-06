@@ -43,6 +43,10 @@ file:
   `jq`.
 - `handoffs/bin/jarvis-verify.py`: the engine behind `jarvis merge --check
   --verify` and doctor's verification block. It needs `python3`.
+- `handoffs/bin/jarvis-worktree.py`: makes, archives and removes a
+  worker's own git worktree, outside the checkout, for a brief spawned with
+  `worktree: yes`. It needs `python3` (3.9+); without `lsof` it never
+  removes a tree.
 - `handoffs/bin/jarvis-scope.py`: spawn's May-touch overlap check. It needs
   `python3`; without it spawn warns "unknown overlap".
 - `handoffs/bin/jarvis-lessons.py` and `handoffs/bin/lessons-prompt.txt` (the
@@ -230,9 +234,9 @@ Then:
 
 - Copy `templates/handoffs/` to `<repo>/handoffs/`, keeping the `.gitkeep`s
   (this includes `handoffs/bin/lib/`, which `bin/jarvis` sources and which
-  needs no `chmod`, and `handoffs/bin/jarvis-verify.py` and
-  `handoffs/bin/jarvis-scope.py`, which run through `python3` and need no
-  `chmod`, and so do `jarvis-lessons.py` and `lessons-prompt.txt`), and `chmod +x handoffs/bin/jarvis handoffs/bin/jarvis-lock.pl handoffs/bin/jarvis-headless.py handoffs/bin/jev.sh`.
+  needs no `chmod`, and `handoffs/bin/jarvis-verify.py`,
+  `handoffs/bin/jarvis-scope.py` and `handoffs/bin/jarvis-worktree.py`,
+  which run through `python3` and need no `chmod`, and so do `jarvis-lessons.py` and `lessons-prompt.txt`), and `chmod +x handoffs/bin/jarvis handoffs/bin/jarvis-lock.pl handoffs/bin/jarvis-headless.py handoffs/bin/jev.sh`.
   Skip `jev.sh` if the user said no to Jev. This also brings
   `handoffs/bin/lead-opencode.mjs`, the OpenCode lead's plugin.
 - Copy this plugin's `skills/run/SKILL.md` and `skills/run/references/` to

@@ -2433,6 +2433,7 @@ suite "jarvis usage (eval/usagetest.sh)" usagetest.sh usage
 suite "installer (eval/installtest.sh)" installtest.sh install
 suite "headless host (eval/headlesstest.sh)" headlesstest.sh headless
 suite "watch wake delivery (eval/waketest.sh)" waketest.sh wake
+suite "worker worktrees (eval/worktreetest.sh)" worktreetest.sh worktree
 
 # The Python core's unit and interop tests (lib/jarvis_core/), on this run's bash
 if want "core_py (eval/core_py_test.py)"; then

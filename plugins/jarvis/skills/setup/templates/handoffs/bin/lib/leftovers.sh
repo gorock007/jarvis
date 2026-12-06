@@ -26,21 +26,30 @@ handoff_of() { # the latest handoff written for a brief, merged or not
   grep -l "^brief:[[:space:]]*$1" "$H"/*.md "$H"/merged/*.md 2>/dev/null | tail -n 1
 }
 
-live_sids() { # this checkout's session ids that a process of this user names on its command line
-  ps -axww -o uid=,command= 2>/dev/null | J_UID=$(id -u) J_PROJ="$PROJ" awk '
+live_sids() { # this checkout's session ids (its workers' worktrees' too) that a process of this user names on its command line
+  ps -axww -o uid=,command= 2>/dev/null | J_UID=$(id -u) J_PROJS=$(wt_projs) awk '
+    BEGIN { n = split(ENVIRON["J_PROJS"], proj, "\n") }
     $1 == ENVIRON["J_UID"] {
-      s = $0; key = "/claude-" ENVIRON["J_UID"] "/" ENVIRON["J_PROJ"] "/"
-      while ((i = index(s, key)) > 0) {
-        s = substr(s, i + length(key)); id = substr(s, 1, 36)
-        if (length(id) == 36 && id ~ /^[0-9a-f-]+$/ && substr(s, 37, 1) == "/") print id
+      for (p = 1; p <= n; p++) {
+        if (proj[p] == "") continue
+        s = $0; key = "/claude-" ENVIRON["J_UID"] "/" proj[p] "/"
+        while ((i = index(s, key)) > 0) {
+          s = substr(s, i + length(key)); id = substr(s, 1, 36)
+          if (length(id) == 36 && id ~ /^[0-9a-f-]+$/ && substr(s, 37, 1) == "/") print id
+        }
       }
     }' | sort -u
 }
 
-brief_of_session() { # the brief a session of this checkout worked from, if it was a worker
-  local f="$CLAUDE_DIR/projects/$PROJ/$1.jsonl" b t
+brief_of_session() { # the brief a session of this checkout (or of a worker's worktree) worked from, if it was a worker
+  local f="" b t p
+  while read -r p; do
+    [ -n "$p" ] && [ -f "$CLAUDE_DIR/projects/$p/$1.jsonl" ] && { f="$CLAUDE_DIR/projects/$p/$1.jsonl"; break; }
+  done <<EOF
+$(wt_projs)
+EOF
   # the spawn prompt names the brief, and it opens the worker's transcript
-  [ -f "$f" ] && b=$(head -n 30 "$f" | grep -o "${SPAWN_RE}$H/briefs/[^ \"\\\\]*\\.md" | head -n 1 | sed 's/.* do the task in //')
+  [ -n "$f" ] && b=$(head -n 30 "$f" | grep -o "${SPAWN_RE}$H/briefs/[^ \"\\\\]*\\.md" | head -n 1 | sed 's/.* do the task in //')
   # a worker that ran /clear has a new transcript; the prompt hook saw it in the worker's terminal
   if [ -z "${b:-}" ] && t=$(grep -lxF "$1" "$STATE"/sessions/* 2>/dev/null | head -n 1) && [ -n "$t" ]; then
     b=$(grep -l "^started:.*terminal:[[:space:]]*$(basename "$t")" "$H"/briefs/*.md 2>/dev/null | head -n 1)

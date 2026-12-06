@@ -33,6 +33,8 @@ JARVIS_BUDGET_ATTEMPTS=2 # runs per brief before a respawn needs --after
 JARVIS_BUDGET_SEC=300    # the watcher reads a worker's transcript at most this often
 JARVIS_BUDGET_GRACE_MIN=10  # after the ask, minutes without a handoff before Escape
 JARVIS_OVERLAP=warn      # a running worker's May-touch scope meets the new brief's: warn and spawn, or refuse (--force doesn't pass it)
+JARVIS_WORKTREE_DIR=""   # where a `worktree: yes` brief's tree goes, under <repo>-<key>/; empty = $JARVIS_HOME/worktrees (~/.jarvis/worktrees)
+JARVIS_WORKTREE_KEEP_DAYS=7  # days doctor keeps a closed run's tree (its changes saved as a patch) before doctor --apply removes it
 JARVIS_PUSH=1
 JARVIS_REAP=1            # merge stops what the closed worker left running (0 = only list it)
 JARVIS_STOP_GRACE=10     # seconds merge/close wait for a closed worker's terminal and agent to go

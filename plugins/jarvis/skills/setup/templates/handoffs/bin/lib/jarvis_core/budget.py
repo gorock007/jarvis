@@ -144,8 +144,10 @@ def find_session(ctx, run):
             st = st if isinstance(st, (int, float)) and not isinstance(st, bool) else 0
             if st >= t:
                 found.append((st, _jq(rec["sessionId"]), _jq(rec.get("cwd")) if rec.get("cwd") is not None else ""))
+    wt = rs.get(run, "worktree")  # a worker in its own worktree: its session's cwd is the tree
+    ok = {ctx.rootp} | ({wt, os.path.realpath(wt)} if wt else set())
     for _, sid, cwd in sorted(found, key=lambda x: x[0]):
-        if not cwd or caps.proj_of(ctx, cwd) != ctx.rootp:
+        if not cwd or caps.proj_of(ctx, cwd) not in ok:
             continue
         if runs.brief_of_session(ctx, sid) == brief:
             return sid
@@ -165,10 +167,17 @@ def transcript_files(ctx, run):
         if sid:
             bud(ctx).update(run, [("sid", sid)])
             sids = textio.words(sid)
-    proj = _PROJ.sub("-", ctx.root)
+    wt = runs.store(ctx).get(run, "worktree")  # a worker in its own worktree: the tree's project, as recorded or real
+    paths = [wt, os.path.realpath(wt), ctx.root] if wt else [ctx.root]
+    projs = []
+    for p in paths:
+        if _PROJ.sub("-", p) not in projs:
+            projs.append(_PROJ.sub("-", p))
+    dirs = [os.path.join(base, "projects", proj) for proj in projs
+            for base in (ctx.claude_dir, os.path.join(caps.home(), ".claude"))]
     out = []
     for sid in sids:
-        for d in (os.path.join(ctx.claude_dir, "projects", proj), os.path.join(caps.home(), ".claude", "projects", proj)):
+        for d in dirs:
             f = os.path.join(d, sid + ".jsonl")
             if not os.path.isfile(f):
                 continue

@@ -31,6 +31,9 @@ if [ "${1:-} ${2:-}" = "hook event" ]; then
     case "$k" in working|stop|notification|ended|permission|waiting) ;; *) exit 0 ;; esac
     r=${CLAUDE_PROJECT_DIR:-}
     [ -n "$r" ] && [ -d "$r/handoffs" ] || r=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+    # a worker's own worktree: its events go to the main checkout (lib/worktree.sh: git and sed only)
+    # shellcheck disable=SC1091
+    . "$JARVIS_LIB/worktree.sh" && wt_find "$r" && r=$WT_MAIN
     if [ "${JARVIS_ROLE:-}" = worker ] && [ -n "${JARVIS_BRIEF:-}" ]; then b=$JARVIS_BRIEF; w=${JARVIS_RUN:-}
     else
       for t in "${SUPERSET_TERMINAL_ID:-}" "${ULTRON_SESSION_ID:-}" "${REX_BLOCK:+${REX_BLOCK#block:}}"; do

@@ -143,6 +143,7 @@ verify_ctx() { # prints the original checkout; 3 = called from outside the workt
     | awk '$1 !~ /^Z/ && NF >= 6 {print $2 "_" $3 "_" $4 "_" $5 "_" $6}')" = "$start" ] || return 1
   printf '%s' "$root"
 }
+JARVIS_VERIFY_ROOT=""
 case "${1:-}" in lock|_verify-lock)
   if [ -n "${JARVIS_VERIFY_CONTEXT:-}" ]; then
     JARVIS_VERIFY_ROOT=$(verify_ctx "$1")
@@ -155,6 +156,18 @@ case "${1:-}" in lock|_verify-lock)
     echo "jarvis: _verify-lock is merge --verify's own; use jarvis lock" >&2; exit 2
   fi ;;
 esac
+# In a worker's own worktree (jarvis-worktree-1: spawn checks HEAD's bin/jarvis has this
+# marker) the hooks, a lock, resources, the statusline tap and leftovers --mine are the
+# main checkout's; anything else is Jarvis's, run there (lib/worktree.sh's wt_ctx).
+# Without lib/ there's no redirect: the module check below says to re-run jarvis:setup.
+# shellcheck disable=SC1091
+if [ -z "$JARVIS_VERIFY_ROOT" ] && [ -f "$JARVIS_LIB/worktree.sh" ] && . "$JARVIS_LIB/worktree.sh" && wt_ctx; then
+  case "${1:-}" in
+    ""|hook|lock|resources|statusline) ;;
+    leftovers) case " $* " in *" --mine "*) ;; *) echo "jarvis: jarvis leftovers runs in the main checkout $ROOT; this is worker worktree $WT_ID (a worker's own: jarvis leftovers --mine)" >&2; exit 1 ;; esac ;;
+    *) echo "jarvis: jarvis ${1:-} runs in the main checkout $ROOT; this is worker worktree $WT_ID" >&2; exit 1 ;;
+  esac
+fi
 cd "$ROOT" || exit 0
 H=handoffs
 # shellcheck disable=SC2034 # read only by lib/*.sh

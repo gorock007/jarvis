@@ -4976,6 +4976,86 @@ class WatchBinTest(Temp):
         self.assertEqual(p.wait(10), 143)
 
 
+class WorktreeAttributionTest(WatchBase):
+    """A worker in its own worktree (jarvis-worktree.py): claude_here, brief_of_session and the budget's
+    transcripts find it under the tree, from trusted manifests and run records' worktree: (procs.live_worktrees)."""
+
+    BRIEF = "handoffs/briefs/w.md"
+    SPAWN = "You are a Jarvis worker. Read AGENTS.md, then do the task in handoffs/briefs/w.md."
+
+    def setUp(self):
+        WatchBase.setUp(self)
+        self.tree = os.path.join(os.path.realpath(self.tmp), "wt", "repo-1", "w-20261206T000000-abcdef")
+        os.makedirs(self.tree)
+        write(os.path.join(self.tree, ".git"), "gitdir: %s/.git/worktrees/w\n" % self.root)
+        write(os.path.join(self.root, self.BRIEF), "# w\n")
+        self.manifest("w-20261206T000000-abcdef", self.tree, run="w1")
+        records.RecordStore(self.state).update("w1", [("brief", self.BRIEF), ("agent", "claude"), ("state", "running"),
+                                                      ("spawned", str(int(time.time()) - 3600)), ("worktree", self.tree),
+                                                      ("worktree_state", "active")])
+
+    def manifest(self, wid, tree, **kv):
+        m = {"schema": "jarvis-worktree-1", "id": wid, "root": self.ctx.rootp, "tree": tree, "run": "-", "phase": "bound"}
+        m.update(kv)
+        p = os.path.join(self.state, "worktrees", wid, "owner")
+        write(p, "".join("%s: %s\n" % x for x in m.items()))
+        return p
+
+    def proj(self, path):
+        return os.path.join(self.ctx.claude_dir, "projects", re.sub(r"[^A-Za-z0-9]", "-", path))
+
+    def test_live_worktrees(self):
+        good2 = os.path.join(self.tmp, "wt", "repo-1", "good2")
+        self.manifest("good2", good2)
+        self.manifest("other-root", "/x/other-root", root="/elsewhere")
+        self.manifest("old-schema", "/x/old-schema", schema="jarvis-worktree-0")
+        self.manifest("removed", "/x/removed", phase="removed")
+        self.manifest("rel", "x/rel")
+        self.manifest("run-removed", "/x/run-removed", run="w9")
+        records.RecordStore(self.state).update("w9", [("worktree", "/x/run-removed"), ("worktree_state", "removed")])
+        records.RecordStore(self.state).update("w8", [("worktree", "/x/rec-only"), ("worktree_state", "kept")])
+        link = os.path.join(self.state, "worktrees", "linked")
+        os.makedirs(link)
+        os.symlink(self.manifest("real", "/x/via-link"), os.path.join(link, "owner"))
+        os.unlink(os.path.join(self.state, "worktrees", "real", "owner"))
+        got = procs.live_worktrees(self.ctx)
+        self.assertEqual(got, [good2, os.path.realpath(good2), self.tree, "/x/rec-only"])
+
+    def test_claude_here_sees_tree_session(self):
+        sess = os.path.join(self.ctx.claude_dir, "sessions")
+        p, q = self.spawn("sleep", "30"), self.spawn("sleep", "30")
+        for n, pid, cwd in (("1", p.pid, self.tree), ("2", q.pid, "/x/not-a-tree")):
+            write(os.path.join(sess, n + ".json"), json.dumps({"pid": pid, "sessionId": "sid-" + n, "cwd": cwd,
+                                                              "procStart": procs.lstart_of(pid).replace("_", " ")}))
+        self.assertEqual(procs.claude_here(self.ctx), [(str(p.pid), procs.lstart_of(p.pid), "sid-1", "-")])
+        records.RecordStore(self.state).update("w1", [("worktree_state", "removed")])
+        self.manifest("w-20261206T000000-abcdef", self.tree, run="w1", phase="removed")
+        self.assertEqual(procs.claude_here(self.ctx), [], "a removed tree isn't this checkout's any more")
+
+    def test_brief_of_session_under_tree(self):
+        write(os.path.join(self.proj(self.tree), "s-tree.jsonl"), json.dumps({"message": self.SPAWN}) + "\n")
+        write(os.path.join(self.proj(self.root), "s-root.jsonl"), json.dumps({"message": self.SPAWN}) + "\n")
+        self.assertEqual(runs.brief_of_session(self.ctx, "s-tree"), self.BRIEF)
+        self.assertEqual(runs.brief_of_session(self.ctx, "s-root"), self.BRIEF)
+        self.assertEqual(runs.brief_of_session(self.ctx, "s-none"), "")
+
+    def test_transcript_files_and_find_session(self):
+        sp = int(records.RecordStore(self.state).get("w1", "spawned"))
+        write(os.path.join(self.proj(self.tree), "s-tree.jsonl"), json.dumps({"message": self.SPAWN}) + "\n")
+        write(os.path.join(self.proj(self.tree), "s-tree/subagents/a.jsonl"), "")
+        sdir = os.path.join(self.ctx.claude_dir, "sessions")
+        os.makedirs(os.path.join(self.tree, "src"))
+        write(os.path.join(sdir, "1.json"), json.dumps({"sessionId": "s-tree", "startedAt": (sp + 5) * 1000,
+                                                        "cwd": os.path.join(self.tree, "src")}))
+        self.assertEqual(budget.find_session(self.ctx, "w1"), "s-tree")
+        self.assertEqual(budget.transcript_files(self.ctx, "w1"),
+                         [os.path.join(self.proj(self.tree), "s-tree.jsonl"),
+                          os.path.join(self.proj(self.tree), "s-tree/subagents/a.jsonl")])
+        records.RecordStore(self.state).update("w1", [("worktree", "")])
+        budget.bud(self.ctx).update("w1", [("sid", "")])
+        self.assertEqual(budget.find_session(self.ctx, "w1"), "", "without worktree: a tree's session isn't the run's")
+
+
 class ZZPycacheTest(unittest.TestCase):
     def test_no_pycache(self):
         found = [str(p) for p in (HERE.parent / "plugins").rglob("__pycache__")] + [str(p) for p in HERE.rglob("__pycache__")]
