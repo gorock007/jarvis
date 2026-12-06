@@ -1700,6 +1700,37 @@ elif picked "bin/jarvis (throwaway repo, fake superset)"; then
   echo "bin/jarvis: skipped (jq not installed)"
 fi
 
+# merge with file names bash's old word splitting broke: spaces, a quote, a directory with
+# a space, a leading dash and a staged rename (git mv). Its own repo, no host, no remote.
+if want "merge filename safety"; then
+  echo "merge filename safety"
+  (
+    mf="$tmp/mf"; mkdir -p "$mf" && cd "$mf" || exit 1
+    export JARVIS_HOST=none
+    git init -q && cp -R "$tpl/handoffs" . \
+      && sed -e 's/{{MAX_CLAUDE}}/3/' -e 's/{{AMBER}}/50/' -e 's/{{RED}}/75/' "$tpl/handoffs/jarvis.conf" > handoffs/jarvis.conf
+    echo 'handoffs/.jarvis/' > .gitignore
+    echo a > 'a b.txt'; echo q > "it's.md"; echo o > old.txt; echo k > keep.txt
+    git add -A && git commit -qm init
+    J=handoffs/bin/jarvis
+    echo a2 >> 'a b.txt'; echo q2 >> "it's.md"; mkdir -p 'dir with space' && echo x > 'dir with space/x'; echo d > ./-dash.md
+    git mv old.txt 'new name.txt'; echo other > bystander.txt
+    printf '# Awkward names\nstatus: done\nagent: claude claude-opus-5-5\n## Files\n- `a b.txt` — modified\n- it'"'"'s.md — modified\n- dir with space/x — created\n- -dash.md — created\n- new name.txt — renamed from old.txt\n- old.txt — renamed\n' > handoffs/hw.md
+    out=$($J merge handoffs/hw.md --check 2>&1); rc=$?
+    [ $rc = 0 ] && ! printf '%s' "$out" | grep -q '✗'; check "merge --check: awkward names and a rename are all seen as changed (exit 0)" $?
+    printf '%s\n' "$out" | grep -q '^    bystander.txt$' && [ "$(printf '%s\n' "$out" | grep -c '^    ')" = 1 ]; check "…only the unlisted file is an other change" $?
+    printf '%s\n' "$out" | grep -q '^   a b\.txt *| *1 +$' && printf '%s\n' "$out" | grep -q "^   it's\.md *| *1 +\$" \
+      && printf '%s\n' "$out" | grep -q '^   new: dir with space/x (1 lines)$' && printf '%s\n' "$out" | grep -q '^   new: -dash.md (1 lines)$'
+    check "…the diff stat names the changed files and the new: lines the new ones" $?
+    out=$($J merge handoffs/hw.md --no-push 2>&1); rc=$?
+    [ $rc = 0 ] && printf '%s' "$out" | grep -q '^merged [0-9a-f]* · 6 files · not pushed'; check "merge --no-push commits them" $?
+    [ "$(git -c core.quotepath=false show --no-renames --name-only --format= HEAD | LC_ALL=C sort | tr '\n' '|')" = "-dash.md|a b.txt|dir with space/x|handoffs/merged/hw.md|it's.md|new name.txt|old.txt|" ]
+    check "…exactly the listed files, the rename's both sides and the handoff" $?
+    [ "$(git status --porcelain)" = '?? bystander.txt' ]; check "…and leaves the bystander alone, nothing else pending" $?
+  ) | tee "$tmp/mf.out"
+  n=$(grep -c '^  FAIL' "$tmp/mf.out"); fails=$((fails + n))
+fi
+
 # Spawn overlap: a throwaway repo of its own, with its own JARVIS_HOME (lease, pending
 # spawns) and fake-superset log. Running workers are run records and OPEN.md lines
 # written by hand; the new brief is spawned for real.

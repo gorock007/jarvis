@@ -1,0 +1,315 @@
+"""jarvis merge: lib/merge.sh's cmd_merge, its output and exit codes unchanged, with the
+listed files a list end to end (a name with spaces, quotes, a leading - or any byte is one
+path). Closing the worker, its leftovers and its brief's runs go through the bridge until
+runs move here: _bridge brief-runs, stop-run and merge-leftovers."""
+import os
+import subprocess
+import sys
+import time
+
+from jarvis_core import Die, bridge, gitio, handoff, logs, openmd, records, textio
+
+H = "handoffs"
+USAGE = ("usage: jarvis merge <handoffs/file.md> [--check] [-m msg] [--outcome clean|corrected|escalated|respawned "
+         "[--reason checks|scope|logic|other]] [--no-push] [--keep-open]")
+OUTCOMES = ("clean", "corrected", "escalated", "respawned")
+REASONS = ("checks", "scope", "logic", "other")
+TRAILERS = (("claude", "Claude Code"), ("codex", "Codex"), ("opencode", "OpenCode"), ("agy", "Antigravity"))
+
+
+def log_file(ctx, ym):
+    """jarvis log's month file; team mode's owner gets one of their own."""
+    owner = ctx.config.raw("JARVIS_OWNER") or ""
+    return "%s/log/%s%s.md" % (H, ym, "." + owner if owner else "")
+
+
+def verify_die(msg):
+    sys.stdout.flush()
+    sys.stderr.write("jarvis merge: %s\n" % msg)
+    sys.stderr.flush()
+    raise SystemExit(2)
+
+
+def verify_exec(ctx, ho, reuse):
+    """--check --verify: its brief's verify blocks on HEAD + its listed changes, in a worktree
+    of their own (jarvis-verify.py, which replaces this process)."""
+    cfg = ctx.config
+    age = cfg.raw("JARVIS_REUSE_MAX_AGE") or "7200"
+    if not age.isdigit() or not age.isascii():
+        verify_die("JARVIS_REUSE_MAX_AGE takes whole seconds (0 = never reuse), not '%s'" % age)
+    d = os.path.dirname(ctx.runner)
+    py = os.path.join(d, "jarvis-verify.py")
+    if not os.path.isfile(py):
+        verify_die("no %s — re-run jarvis:setup (nothing run)" % py)
+    argv = [sys.executable, "-I", py, "run", "--root", ctx.root, "--handoff", ho, "--runner", ctx.runner,
+            "--bash", ctx.bash, "--max-sec", cfg.raw("JARVIS_VERIFY_MAX_SEC") or "7200",
+            "--lock-wait", cfg.raw("JARVIS_LOCK_WAIT") or "3600", "--grace", cfg.raw("JARVIS_STOP_GRACE", ""),
+            "--reuse=%d" % reuse, "--max-age", age, "--reuse-env", cfg.raw("JARVIS_REUSE_ENV") or "",
+            "--lock-dir", cfg.raw("JARVIS_LOCK_DIR") or os.path.join(os.environ.get("HOME", ""), ".jarvis/locks")]
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execve(sys.executable, argv, bridge.bridge_env(os.environ))
+
+
+def _args(args):
+    o = {"ho": "", "check": 0, "verify": 0, "reuse": 0, "msg": "", "outcome": "", "reason": "",
+         "push": None, "keep": 0, "force": 0, "copt": ""}
+    i = 0
+    while i < len(args):
+        a = args[i]
+        val = args[i + 1] if i + 1 < len(args) else ""
+        if a in ("-m", "--outcome", "--reason"):
+            o[{"-m": "msg", "--outcome": "outcome", "--reason": "reason"}[a]] = val
+            o["copt"] = o["copt"] or a
+            i += 2
+            continue
+        if a in ("--no-push", "--keep-open"):
+            o["copt"] = o["copt"] or a
+        if a == "--check":
+            o["check"] = 1
+        elif a == "--verify":
+            o["verify"] = 1
+        elif a == "--reuse":
+            o["reuse"] = 1
+        elif a == "--no-push":
+            o["push"] = "0"
+        elif a == "--keep-open":
+            o["keep"] = 1
+        elif a == "--force":
+            o["force"] = 1
+        else:
+            o["ho"] = a
+        i += 1
+    return o
+
+
+def _first_word(s):
+    w = textio.words(s)
+    return w[0] if w else ""
+
+
+def _new_lines(path):
+    with open(path, "rb") as f:
+        return f.read().count(b"\n")
+
+
+def _say(s):
+    sys.stdout.write(s + "\n")
+
+
+def cmd_merge(ctx, args):
+    o = _args(args)
+    ho, check, verify, reuse = o["ho"], o["check"], o["verify"], o["reuse"]
+    outcome, reason, keep, force = o["outcome"], o["reason"], o["keep"], o["force"]
+    push = o["push"] if o["push"] is not None else ctx.config.raw("JARVIS_PUSH", "")
+    root, cfg = ctx.root, ctx.config
+    at = lambda p: os.path.join(root, p)  # noqa: E731 (bash ran in the checkout: paths as given)
+    if verify or reuse:
+        if not check:
+            verify_die("--verify goes with --check: jarvis merge <handoff> --check --verify")
+        if not verify:
+            verify_die("--reuse goes with --check --verify: jarvis merge <handoff> --check --verify --reuse")
+        if o["copt"]:
+            verify_die("%s is for a merge; --check --verify commits nothing" % o["copt"])
+        if not os.path.isfile(at(ho)):
+            verify_die("usage: jarvis merge <handoffs/file.md> --check --verify")
+    if not ho or not os.path.isfile(at(ho)):
+        raise Die(USAGE)
+    if outcome not in ("",) + OUTCOMES:
+        raise Die("--outcome %s: give clean, corrected, escalated or respawned" % outcome)
+    if reason not in ("",) + REASONS:
+        raise Die("--reason %s: give checks, scope, logic or other" % reason)
+    if outcome == "corrected" and not reason:
+        raise Die("--outcome corrected needs --reason checks|scope|logic|other")
+    if reason and outcome != "corrected":
+        raise Die("--reason goes only with --outcome corrected")
+    status = _first_word(handoff.field("status", at(ho)))
+    brief = _first_word(handoff.field("brief", at(ho)))
+    agent = handoff.field("agent", at(ho))
+    files = handoff.listed_files(at(ho))
+    if not files:
+        raise Die("%s lists no files under ## Files" % ho)
+    for f in files:
+        if "\n" in f:
+            raise Die("%s lists a path with a newline in it under ## Files (%r): fix the list (nothing merged)" % (ho, f))
+
+    _say("%s · status: %s · brief: %s" % (ho, status, brief or "none"))
+    entries = gitio.status_entries(root)
+    changed = [p for _, p, _ in entries]
+    # a staged rename (git mv) shows only its new path; its old one is a change all the same
+    # (unless a new file now stands at the old path: then it is an ordinary change, added as one)
+    gone = {orig for xy, _, orig in entries if orig and xy[0] == "R"} - set(changed)
+    seen = set(changed) | gone
+    bad = 0
+    for f in files:
+        if verify:
+            break  # the verifier's strict reading of ## Files gives the verdict
+        if f in seen:
+            pass
+        elif os.path.exists(at(f)) and gitio.check_ignore(root, f):
+            _say("  · git-ignored, won't be committed: %s" % f)  # merge skips it, as git add would refuse it
+        else:
+            _say("  ✗ listed but not changed: %s" % f)
+            bad = 1
+    listed = set(files)
+    other = [p for p in changed if not p.startswith(H + "/") and p not in listed]
+    if other:
+        _say("  other changes in the checkout (another worker's, or missing from this list):")
+        for p in other[:12]:
+            _say("    " + p)
+    for line in textio.split_lines(gitio.diff_stat(root, files)):
+        _say("  " + line)
+    for f in files:
+        if not gitio.is_tracked(root, f) and os.path.isfile(at(f)):
+            _say("   new: %s (%d lines)" % (f, _new_lines(at(f))))
+    if verify:
+        verify_exec(ctx, ho, reuse)
+    if check:
+        return bad
+
+    if status == "blocked":
+        raise Die("status is blocked — answer its questions first")
+    if bad and not force:
+        raise Die("file list doesn't match git status — send it back, or --force")
+    owner = cfg.raw("JARVIS_OWNER") or "<name>"
+    if ctx.team_role == "contributor":
+        b, cur = gitio.default_branch(root), gitio.current_branch(root)
+        if not cur:
+            raise Die("contributor Jarvis: HEAD is detached. Start a branch first: git switch -c %s/<topic> origin/%s" % (owner, b))
+        if cur == b:
+            raise Die("contributor Jarvis: never commit on %s. Start a branch first: git switch -c %s/<topic> origin/%s" % (b, owner, b))
+    elif ctx.team_role != "lead":
+        raise Die("JARVIS_ROLE=%s in %s: give lead or contributor" % (ctx.team_role, ctx.team_conf))
+    has_remote = bool(gitio.remotes(root))
+    if push == "1" and has_remote:
+        msg, err = gitio.catch_up(root)
+        if err:
+            raise Die(err)
+        if msg:
+            _say(msg)
+
+    os.makedirs(at(H + "/merged"), exist_ok=True)
+    dest = "%s/merged/%s" % (H, os.path.basename(ho))
+    old_tracked = gitio.is_tracked(root, ho)
+    openp = os.environ.get("JARVIS_CORE_OPEN") or ctx.open  # as bash names it, in what it prints
+    # a handoff that lists itself would be staged at the path it just left
+    paths = [f for f in files if f != ho] + [dest]
+    if old_tracked:
+        paths.append(ho)
+    if brief and os.path.isfile(at(brief)):
+        paths.append(brief)
+    if os.path.isfile(at(openp)):
+        # an absolute OPEN inside the checkout goes to git relative, as a :(literal) pathspec needs
+        inside = os.path.isabs(openp) and (openp + "/").startswith(root.rstrip("/") + "/")
+        paths.append(os.path.relpath(openp, root) if inside else openp)
+    lf = log_file(ctx, time.strftime("%Y-%m"))
+    if os.path.isfile(at(lf)):
+        paths.append(lf)  # jarvis log's month file (an owner's own in team mode)
+    # git add refuses an ignored, untracked path (a repo keeping handoffs/ local):
+    # leave those out, before anything moves; check-ignore skips tracked ones
+    skipped = [p for p in paths if gitio.check_ignore(root, p)]
+    paths = [p for p in paths if p not in skipped]
+    skipped_s = "".join(" " + p for p in skipped)
+    br = bridge.Bridge(ctx)
+    runs = []
+    if brief:
+        rc, out, err = br.run("brief-runs", brief)
+        sys.stderr.write(err)
+        runs = textio.words(out)
+    if brief:
+        openmd.drop(ctx.open, brief)
+    openmd.drop(ctx.open, os.path.basename(ho))
+    try:
+        os.replace(at(ho), at(dest))
+    except OSError as e:
+        sys.stderr.write("mv: %s → %s: %s\n" % (ho, dest, e.strerror or e))
+
+    sha = ""
+    if paths:
+        if skipped:
+            _say("merge: not committed (git-ignored):" + skipped_s)
+        # git mv's old path is in neither the tree nor the index: git add would refuse it, commit takes it
+        if not gitio.add(root, [p for p in paths if p not in gone]):
+            raise Die("git add failed")
+        title = ""
+        try:
+            first = textio.read_lines(at(dest))[:1]
+        except OSError:
+            first = []
+        if first and first[0].startswith("#"):
+            title = first[0][1:].lstrip(" \t\n\v\f\r")
+        msg = o["msg"] or title
+        trailer = None
+        for prefix, name in TRAILERS:
+            if agent.startswith(prefix):
+                w = textio.words(agent)
+                trailer = "Co-Authored-By: %s <%s> worker" % (name, w[1] if len(w) > 1 else "")
+                break
+        if not gitio.commit(root, msg, paths, trailer):
+            raise Die("commit failed")
+        sha = gitio.head_short(root)
+        line = "merged %s · %d files" % (sha, len(files))
+        stop_detail = "merged " + sha
+        if push == "1":
+            if not has_remote:
+                line += " · not pushed (no remote)"
+            elif ctx.team_role == "contributor":
+                if gitio.push(root, contributor=True):
+                    line += " · pushed " + gitio.current_branch(root)
+                else:
+                    line += " · push FAILED (run git push -u origin HEAD)"
+            elif gitio.push(root):
+                line += " · pushed"
+            else:
+                line += " · push FAILED (run git push)"
+        else:
+            line += " · not pushed"
+    else:
+        line = "merge: filed %s with no commit (every path is git-ignored):%s" % (dest, skipped_s)
+        stop_detail = "filed with no commit"
+
+    closed, note = 0, ""
+    open_list = "".join(r + " " for r in runs)
+    store = records.RecordStore(ctx.state)
+    if not runs:
+        note = ("no worker terminal recorded for %s: nothing closed. If one is open: handoffs/bin/jarvis close <terminal>"
+                % (brief or "this handoff (it names no brief)"))
+    elif keep:
+        note = "--keep-open: nothing closed; still open: %s. Later: handoffs/bin/jarvis close <terminal>" % open_list
+    elif not ctx.host:
+        note = "no host here, so nothing closed: " + open_list
+    else:
+        closed = 1
+        for r in runs:
+            # a terminal from before the registry gets a record, so the close is verified and kept
+            if records.run_ok(r) and not os.path.isfile(store.path(r)):
+                store.update(r, [("run", r), ("brief", brief), ("host", ctx.host), ("state", "running")])
+            rc, out, err = br.run("stop-run", r, "merged", stop_detail, dest)
+            sys.stderr.write(err)
+            if rc != 0:
+                closed = 0
+            line += " · " + out.rstrip("\n")
+    if outcome:
+        rec = []
+        for r in runs:
+            if not records.run_ok(r) or not os.path.isfile(store.path(r)):
+                continue
+            store.update(r, [("merge_outcome", outcome)] + ([("merge_reason", reason)] if reason else []))
+            rec.append(r)
+        logs.audit(ctx.state, "merge-outcome", ",".join(rec) or "-", brief,
+                   "outcome=%s reason=%s" % (outcome, reason or "-"), sha or "-")
+        jev = os.path.join(os.path.dirname(ctx.runner), "jev.sh")  # $BIN/jev.sh, beside the runner
+        if brief and os.access(jev, os.X_OK):
+            sys.stdout.flush()
+            subprocess.run([jev, "outcome", brief, outcome] + ([reason] if reason else []), cwd=root,
+                           env=bridge.bridge_env(os.environ), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    name = os.path.basename(openp)
+    _say("%s · %s updated %s" % (line, name, "in the same commit" if paths else "without a commit"))
+    if note:
+        _say(note)
+    if brief and os.path.isfile(at(brief)):
+        sys.stdout.flush()
+        sys.stderr.flush()
+        subprocess.run(br.argv("merge-leftovers", brief, dest, str(closed)), cwd=root, env=br.env,
+                       stdin=subprocess.DEVNULL)
+    return 0

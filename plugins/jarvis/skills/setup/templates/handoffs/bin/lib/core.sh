@@ -37,6 +37,7 @@ core_exec() { # a whole command handed to the core: same PID, its signals and it
   core_env; exec python3 -I -B -X utf8 "$JARVIS_LIB/jarvis_core/__main__.py" "$@"
 }
 models_status_line() { core_py models status-line; } # status: lib/jarvis_core/models.py
+listed_files() { core_py handoff files "$1"; } # the paths under "## Files" in a handoff: lib/jarvis_core/handoff.py
 
 # ---------------------------------------------------------------- OPEN.md
 

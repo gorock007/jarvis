@@ -31,7 +31,7 @@ MAIN = LIB / "jarvis_core/__main__.py"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(LIB))
 
-from jarvis_core import Die, bridge, cksum, context, fsutil, locks, logs, models, openmd, records, textio  # noqa: E402
+from jarvis_core import Die, bridge, cksum, context, fsutil, gitio, handoff, locks, logs, merge, models, openmd, records, textio  # noqa: E402
 
 BASH = os.environ.get("CORE_TEST_BASH") or shutil.which("bash")
 PY = sys.executable
@@ -862,6 +862,348 @@ class ModelsBinTest(Temp):
         self.assertEqual((rc, out), (0, "ignored: agy gemini-5-neon-low (seen, not mapped)\n"))
         rc, out, err = self.jarvis("models")
         self.assertEqual((rc, out), (0, "no agent CLI found (looked for: claude codex opencode agy)\n"))
+
+
+# lib/merge.sh's listed_files before the port, kept here as the reference the Python is held to
+OLD_LISTED_FILES = r'''awk '/^## /{on = ($0 ~ /^## Files/); next} on && /^[[:space:]]*[-*] /' "$1" \
+    | sed -E -e 's/^[[:space:]]*[-*][[:space:]]+//' -e 's/`//g' \
+             -e 's/[[:space:]]+(—|–|--|-|\().*$//' -e 's/[[:space:]]+$//' \
+    | grep -v '^path/relative' | grep -v '^$'
+'''
+HANDOFF_FIXTURES = [
+    "# T\nstatus: done\nagent: claude claude-opus-5-5\nbrief: handoffs/briefs/x.md\n## Files\n"
+    "- a.txt — created\n- b.txt – modified\n- c.txt -- deleted\n- d.txt - created\n- e.txt (new)\n"
+    "- `f g.txt` — created\n- path/relative/to/repo — created\n-\n- \n\n* star.md — modified\n"
+    "  - indented.md — x\n-\tnotab.md\n- it's.md\n- -dash.md — created\n- dir with space/x — created\n"
+    "- café — not cut by the em dash without a blank—x\n- trailing.md   \n- crlf.md\r\n"
+    "- a-b.md\n- ends-with -\n## Checks run\n- not.md — after the section\n",
+    "status:   blocked  extra\nbrief:\n## Filesystem\n- counted.md\n## Files\n## Files\n- again.md\n",
+    "no fields at all\n- loose.md\n",
+    "",
+]
+
+
+class HandoffParseTest(Temp):
+    """handoff.listed_files and handoff.field against the bash they replace (listed_files from
+    lib/merge.sh before the port, field from lib/core.sh)."""
+
+    def test_matches_bash(self):
+        for i, text in enumerate(HANDOFF_FIXTURES):
+            f = self.path("h%d.md" % i)
+            with open(f, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            for loc in ("C", "en_US.UTF-8"):
+                env = dict(os.environ, LC_ALL=loc)
+                want = bash_fn(OLD_LISTED_FILES, f, env=env, check=False).stdout.decode("utf-8", "surrogateescape")
+                self.assertEqual(textio.join_lines(handoff.listed_files(f)), want, "fixture %d, %s" % (i, loc))
+            for key in ("status", "brief", "agent", "nope"):
+                want = bash_fn('field "$1" "$2"', key, f).stdout.decode("utf-8", "surrogateescape")
+                self.assertEqual(handoff.field(key, f) + ("\n" if want else ""), want, "fixture %d %s" % (i, key))
+        self.assertEqual(handoff.listed_files(self.path("h0.md"))[:7],
+                         ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f g.txt", "star.md"])
+        self.assertIn("dir with space/x", handoff.listed_files(self.path("h0.md")))
+        self.assertEqual(handoff.listed_files(self.path("missing.md")), [])
+        self.assertEqual(handoff.field("status", self.path("missing.md")), "")
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", repo] + list(args), check=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE).stdout.decode("utf-8", "surrogateescape")
+
+
+def git_repo(path):
+    os.makedirs(path)
+    git(path, "init", "-q", "-b", "main")
+    git(path, "config", "user.email", "t@example.invalid")
+    git(path, "config", "user.name", "t")
+    git(path, "config", "commit.gpgsign", "false")
+    return path
+
+
+def write(path, text="x\n"):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+class GitioTest(Temp):
+    def setUp(self):
+        Temp.setUp(self)
+        self.repo = git_repo(self.path("repo"))
+        for f in ("old.txt", "keep.txt", "plain-old.txt", "*.md"):
+            write(os.path.join(self.repo, f), f + "\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "init")
+
+    def test_changed_paths(self):
+        r = self.repo
+        names = ["a b.txt", "it's.md", "dir with space/x", "-dash.md", 'q"uote.md', "café.md", "tab\there.md"]
+        for n in names:
+            write(os.path.join(r, n))
+        git(r, "mv", "old.txt", "new name.txt")               # staged rename: R  new\0old\0
+        os.rename(os.path.join(r, "plain-old.txt"), os.path.join(r, "plain new.txt"))  # a plain mv: D + ??
+        write(os.path.join(r, "keep.txt"), "changed\n")
+        got = gitio.changed_paths(r)
+        self.assertEqual(sorted(got), sorted(names + ["new name.txt", "plain-old.txt", "plain new.txt", "keep.txt"]))
+        self.assertNotIn("old.txt", got)
+        self.assertIn(("R ", "new name.txt", "old.txt"), gitio.status_entries(r))
+
+    def test_tracked_ignored_stat_literal(self):
+        r = self.repo
+        write(os.path.join(r, ".gitignore"), "ign*\n")
+        write(os.path.join(r, "ign.txt"))
+        write(os.path.join(r, "*.md"), "changed\n")
+        write(os.path.join(r, "x.md"))
+        self.assertTrue(gitio.check_ignore(r, "ign.txt"))
+        self.assertFalse(gitio.check_ignore(r, "keep.txt"))
+        self.assertTrue(gitio.is_tracked(r, "*.md"))
+        self.assertFalse(gitio.is_tracked(r, "x.md"))
+        self.assertFalse(gitio.is_tracked(r, "-dash.md"))
+        st = gitio.diff_stat(r, ["*.md"])
+        self.assertIn("*.md", st)
+        self.assertIn("1 file changed", st)  # the literal *.md only, not every .md
+
+    def test_branches_and_commit(self):
+        r = self.repo
+        self.assertEqual(gitio.default_branch(r), "main")
+        self.assertEqual(gitio.current_branch(r), "main")
+        self.assertEqual(gitio.remotes(r), [])
+        self.assertEqual(gitio.catch_up(r), ("", ""))  # no upstream: nothing to do
+        git(r, "checkout", "-q", "-b", "topic")
+        git(r, "branch", "-q", "-m", "main", "master")
+        self.assertEqual(gitio.default_branch(r), "master")
+        write(os.path.join(r, "-dash.md"))
+        write(os.path.join(r, "other.md"))
+        self.assertTrue(gitio.add(r, ["-dash.md"]))
+        self.assertTrue(gitio.commit(r, "subject", ["-dash.md"], "Co-Authored-By: X <m> worker"))
+        self.assertEqual(git(r, "show", "--name-only", "--format=%B", "HEAD"),
+                         "subject\n\nCo-Authored-By: X <m> worker\n\n\n-dash.md\n")
+        self.assertEqual(gitio.head_short(r), git(r, "rev-parse", "--short", "HEAD").strip())
+        git(r, "checkout", "-q", "--detach")
+        self.assertEqual(gitio.current_branch(r), "")
+
+    def test_empty_path_lists_touch_nothing(self):
+        r = self.repo
+        write(os.path.join(r, "keep.txt"), "changed\n")
+        write(os.path.join(r, "bystander.txt"))
+        head = git(r, "rev-parse", "HEAD")
+        self.assertEqual(gitio.diff_stat(r, []), "")  # not the whole checkout's stat
+        self.assertTrue(gitio.add(r, []))
+        self.assertFalse(gitio.commit(r, "m", []))
+        self.assertEqual(git(r, "status", "--porcelain"), " M keep.txt\n?? bystander.txt\n", "nothing staged")
+        self.assertEqual(git(r, "rev-parse", "HEAD"), head)
+
+    def test_catch_up(self):
+        origin = self.path("origin.git")
+        subprocess.run(["git", "clone", "-q", "--bare", self.repo, origin], check=True)
+        r = self.repo
+        git(r, "remote", "add", "origin", origin)
+        git(r, "fetch", "-q", "origin")
+        git(r, "branch", "-q", "-u", "origin/main")
+        other = self.path("other")
+        subprocess.run(["git", "clone", "-q", origin, other], check=True, stderr=subprocess.DEVNULL)
+        for k in ("user.email", "user.name"):
+            git(other, "config", k, "t")
+        write(os.path.join(other, "theirs.txt"))
+        git(other, "add", "-A")
+        git(other, "commit", "-q", "-m", "theirs")
+        git(other, "push", "-q")
+        self.assertEqual(gitio.catch_up(r), ("merge: fast-forwarded 1 commit(s) from origin/main first", ""))
+        self.assertTrue(os.path.isfile(os.path.join(r, "theirs.txt")))
+        write(os.path.join(other, "more.txt"))
+        git(other, "add", "-A")
+        git(other, "commit", "-q", "-m", "more")
+        git(other, "push", "-q")
+        write(os.path.join(r, "mine.txt"))
+        git(r, "add", "-A")
+        git(r, "commit", "-q", "-m", "mine")
+        msg, err = gitio.catch_up(r)
+        self.assertEqual(msg, "")
+        self.assertIn("can't fast-forward to (1 on origin/main)", err)
+
+
+class OpenmdDropTest(Temp):
+    TEXT = ("# Open\n\n## Running workers\n- now · claude/x high · term t1 · handoffs/briefs/a.md · a\n"
+            "- now · codex/y high · term t2 · handoffs/briefs/b.md · b\n## To-do\n- merge handoffs/a.md\n"
+            "  - handoffs/briefs/a.md (an indented item stays)\nprose naming handoffs/briefs/a.md stays\n- last, no newline a.md")
+
+    def test_drop_matches_open_drop(self):
+        f = self.path("OPEN.md")
+        g = self.path("OPEN.bash.md")
+        for p in (f, g):
+            write(p, self.TEXT)
+        os.chmod(f, 0o640)
+        ino = os.stat(f).st_ino
+        self.assertTrue(openmd.drop(f, "handoffs/briefs/a.md"))
+        self.assertTrue(openmd.drop(f, "a.md"))
+        bash_fn('OPEN=$1; open_drop handoffs/briefs/a.md && open_drop a.md', g)
+        with open(f, "rb") as a, open(g, "rb") as b:
+            self.assertEqual(a.read(), b.read())
+        with open(f, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "# Open\n\n## Running workers\n- now · codex/y high · term t2 · handoffs/briefs/b.md · b\n"
+                             "## To-do\n  - handoffs/briefs/a.md (an indented item stays)\nprose naming handoffs/briefs/a.md stays\n")
+        st = os.stat(f)
+        self.assertEqual((st.st_ino, stat.S_IMODE(st.st_mode)), (ino, 0o640))
+        self.assertEqual(sorted(os.listdir(self.tmp)), ["OPEN.bash.md", "OPEN.md"])
+        self.assertFalse(openmd.drop(self.path("none.md"), "x"))
+        self.assertFalse(os.path.exists(self.path("none.md")))
+
+
+class MergeUnitTest(Temp):
+    def test_log_file(self):
+        self.assertEqual(merge.log_file(models_ctx(self.tmp), "2026-12"), "handoffs/log/2026-12.md")
+        self.assertEqual(merge.log_file(models_ctx(self.tmp, JARVIS_OWNER=""), "2026-12"), "handoffs/log/2026-12.md")
+        self.assertEqual(merge.log_file(models_ctx(self.tmp, JARVIS_OWNER="ana"), "2026-12"), "handoffs/log/2026-12.ana.md")
+        want = bash_fn('H=handoffs; . "$L/status.sh"; log_file 2026-12', env=dict(os.environ, JARVIS_OWNER="ana")).stdout.decode()
+        self.assertEqual(want, "handoffs/log/2026-12.ana.md")
+
+    def test_newline_in_a_listed_path_is_refused(self):
+        repo = git_repo(self.path("repo"))
+        write(os.path.join(repo, "handoffs/h.md"), "# H\nstatus: done\n## Files\n- a.txt\n")
+        ctx = models_ctx(repo, JARVIS_PUSH="1")
+        real = handoff.listed_files
+        handoff.listed_files = lambda p: ["a.txt", "two\nlines.txt"]
+        try:
+            with self.assertRaises(Die) as e:
+                merge.cmd_merge(ctx, ["handoffs/h.md"])
+        finally:
+            handoff.listed_files = real
+        self.assertIn("a path with a newline in it", e.exception.msg)
+        self.assertEqual(e.exception.code, 1)
+
+
+class MergeBinTest(Temp):
+    """jarvis merge through bin/jarvis (core_exec): refusals, exit codes, and a clean merge of awkward names."""
+
+    def setUp(self):
+        Temp.setUp(self)
+        self.repo = git_repo(self.path("repo"))
+        shutil.copytree(str(TPL / "handoffs"), os.path.join(self.repo, "handoffs"))
+        os.makedirs(os.path.join(self.repo, "handoffs/.jarvis"))
+        write(os.path.join(self.repo, "old.txt"))
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "init")
+        for d in ("home", "jh", "cc"):
+            os.makedirs(self.path(d))
+        self.env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.path("home"), "JARVIS_HOME": self.path("jh"),
+                    "CLAUDE_CONFIG_DIR": self.path("cc"), "JARVIS_MODELS_REFRESH_H": "0", "LANG": "C", "JARVIS_HOST": "none",
+                    "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
+                    "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+
+    def jarvis(self, *args, **env):
+        p = subprocess.run([BASH, "handoffs/bin/jarvis"] + list(args), cwd=self.repo, env=dict(self.env, **env),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+        return p.returncode, p.stdout.decode("utf-8", "surrogateescape"), p.stderr.decode("utf-8", "surrogateescape")
+
+    def handoff(self, name, files, status="done"):
+        write(os.path.join(self.repo, "handoffs", name),
+              "# Awkward names\nstatus: %s\nagent: codex gpt-5.6-sol\n## Files\n%s" % (status, "".join("- %s — x\n" % f for f in files)))
+        return "handoffs/" + name
+
+    def test_refusals(self):
+        head = git(self.repo, "rev-parse", "HEAD")
+        write(os.path.join(self.repo, "a.txt"))
+        ho = self.handoff("h.md", ["a.txt"])
+        cases = [
+            (["merge"], 1, "jarvis: usage: jarvis merge <handoffs/file.md>"),
+            (["merge", "handoffs/nope.md"], 1, "jarvis: usage: jarvis merge"),
+            (["merge", ho, "--outcome", "bogus"], 1, "jarvis: --outcome bogus: give clean, corrected, escalated or respawned"),
+            (["merge", ho, "--outcome", "corrected"], 1, "jarvis: --outcome corrected needs --reason checks|scope|logic|other"),
+            (["merge", ho, "--outcome", "clean", "--reason", "checks"], 1, "jarvis: --reason goes only with --outcome corrected"),
+            (["merge", ho, "--outcome", "corrected", "--reason", "x"], 1, "jarvis: --reason x: give checks, scope, logic or other"),
+            (["merge", ho, "--verify"], 2, "jarvis merge: --verify goes with --check: jarvis merge <handoff> --check --verify"),
+            (["merge", ho, "--check", "--reuse"], 2, "jarvis merge: --reuse goes with --check --verify"),
+            (["merge", ho, "--check", "--verify", "--keep-open"], 2, "jarvis merge: --keep-open is for a merge; --check --verify commits nothing"),
+            (["merge", "handoffs/nope.md", "--check", "--verify"], 2, "jarvis merge: usage: jarvis merge <handoffs/file.md> --check --verify"),
+        ]
+        for args, code, err in cases:
+            rc, out, e = self.jarvis(*args)
+            self.assertEqual(rc, code, (args, out, e))
+            self.assertTrue(e.startswith(err), (args, e))
+        rc, out, e = self.jarvis("merge", ho, "--check", "--verify", "--reuse", JARVIS_REUSE_MAX_AGE="soon")
+        self.assertEqual((rc, e), (2, "jarvis merge: JARVIS_REUSE_MAX_AGE takes whole seconds (0 = never reuse), not 'soon'\n"))
+        blocked = self.handoff("hb.md", ["a.txt"], status="blocked")
+        rc, out, e = self.jarvis("merge", blocked, "--no-push")
+        self.assertEqual((rc, e), (1, "jarvis: status is blocked — answer its questions first\n"))
+        empty = os.path.join(self.repo, "handoffs/he.md")
+        write(empty, "# E\nstatus: done\n## Files\n- path/relative/to/repo — created\n")
+        self.assertEqual(self.jarvis("merge", "handoffs/he.md")[2], "jarvis: handoffs/he.md lists no files under ## Files\n")
+        bad = self.handoff("hx.md", ["a.txt", "unchanged.txt"])
+        rc, out, e = self.jarvis("merge", bad, "--check")
+        self.assertEqual(rc, 1)
+        self.assertIn("  ✗ listed but not changed: unchanged.txt\n", out)
+        rc, out, e = self.jarvis("merge", bad, "--no-push")
+        self.assertEqual((rc, e), (1, "jarvis: file list doesn't match git status — send it back, or --force\n"))
+        # a contributor never commits on the default branch, nor on a detached HEAD
+        write(os.path.join(self.repo, "handoffs/jarvis.local.conf"), "JARVIS_ROLE=contributor\n")
+        rc, out, e = self.jarvis("merge", ho, "--no-push", JARVIS_OWNER="ana")
+        self.assertEqual((rc, e), (1, "jarvis: contributor Jarvis: never commit on main. Start a branch first: git switch -c ana/<topic> origin/main\n"))
+        git(self.repo, "checkout", "-q", "--detach")
+        rc, out, e = self.jarvis("merge", ho, "--no-push")
+        self.assertEqual((rc, e), (1, "jarvis: contributor Jarvis: HEAD is detached. Start a branch first: git switch -c <name>/<topic> origin/main\n"))
+        write(os.path.join(self.repo, "handoffs/jarvis.local.conf"), "JARVIS_ROLE=boss\n")
+        rc, out, e = self.jarvis("merge", ho, "--no-push")
+        self.assertEqual((rc, e), (1, "jarvis: JARVIS_ROLE=boss in handoffs/jarvis.local.conf: give lead or contributor\n"))
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), head, "no refusal committed anything")
+        for h in (ho, blocked, bad):
+            self.assertTrue(os.path.isfile(os.path.join(self.repo, h)), h)
+
+    def test_awkward_names(self):
+        r = self.repo
+        names = ["a b.txt", "it's.md", "dir with space/x", "-dash.md", "café *.md"]
+        for n in names:
+            write(os.path.join(r, n))
+        git(r, "mv", "old.txt", "new name.txt")
+        write(os.path.join(r, "bystander.txt"))
+        ho = self.handoff("hw.md", names + ["new name.txt", "old.txt"])
+        rc, out, e = self.jarvis("merge", ho, "--check")
+        self.assertEqual((rc, e), (0, ""), out)
+        self.assertNotIn("✗", out)
+        self.assertIn("  other changes in the checkout (another worker's, or missing from this list):\n    bystander.txt\n", out)
+        self.assertIn("   new: a b.txt (1 lines)\n", out)
+        self.assertIn("   new: -dash.md (1 lines)\n", out)
+        rc, out, e = self.jarvis("merge", ho, "--no-push", "--outcome", "clean")
+        self.assertEqual((rc, e), (0, ""), out)
+        sha = git(r, "rev-parse", "--short", "HEAD").strip()
+        self.assertIn("merged %s · 7 files · not pushed · OPEN.md updated in the same commit\n" % sha, out)
+        got = git(r, "-c", "core.quotepath=false", "show", "--name-status", "-z", "--format=", "HEAD").split("\0")
+        self.assertEqual(sorted(x for x in got if x and not x.isupper() and not x.startswith("R")),
+                         sorted(names + ["new name.txt", "old.txt", "handoffs/merged/hw.md"]))  # OPEN.md: unchanged, so not in it
+        self.assertEqual(git(r, "status", "--porcelain", "--", ".", ":!handoffs/.jarvis"), "?? bystander.txt\n")
+        self.assertIn("Co-Authored-By: Codex <gpt-5.6-sol> worker", git(r, "log", "-1", "--format=%B"))
+        with open(os.path.join(r, "handoffs/.jarvis/audit.log")) as fh:
+            self.assertRegex(fh.read(), r"merge-outcome run=- brief=- outcome=clean reason=- result=%s\n" % sha)
+
+    def test_git_mv_then_a_new_file_at_the_old_path(self):
+        r = self.repo
+        git(r, "mv", "old.txt", "new.txt")
+        write(os.path.join(r, "old.txt"), "a new file where the old one was\n")
+        write(os.path.join(r, "bystander.txt"))
+        ho = self.handoff("hm.md", ["new.txt", "old.txt"])
+        rc, out, e = self.jarvis("merge", ho, "--check")
+        self.assertEqual((rc, e), (0, ""), out)
+        rc, out, e = self.jarvis("merge", ho, "--no-push")
+        self.assertEqual((rc, e), (0, ""), out)
+        self.assertEqual(git(r, "show", "--no-renames", "--name-status", "--format=", "HEAD"),
+                         "A\thandoffs/merged/hm.md\nA\tnew.txt\nM\told.txt\n")
+        self.assertEqual(git(r, "show", "HEAD:old.txt"), "a new file where the old one was\n")
+        self.assertEqual(git(r, "status", "--porcelain", "--", ".", ":!handoffs/.jarvis"), "?? bystander.txt\n")
+
+    def test_ignored_handoffs_and_only_a_git_mv_source(self):
+        r = self.repo
+        git(r, "rm", "-r", "-q", "--cached", "handoffs")
+        git(r, "commit", "-q", "-m", "handoffs kept local")
+        with open(os.path.join(r, ".git/info/exclude"), "a") as fh:
+            fh.write("handoffs/\n")
+        git(r, "mv", "old.txt", "new.txt")
+        write(os.path.join(r, "bystander.txt"))
+        ho = self.handoff("hz.md", ["old.txt"])
+        rc, out, e = self.jarvis("merge", ho, "--no-push")
+        self.assertEqual((rc, e), (0, ""), out)
+        self.assertIn("merge: not committed (git-ignored): handoffs/merged/hz.md", out)
+        self.assertEqual(git(r, "show", "--no-renames", "--name-status", "--format=", "HEAD"), "D\told.txt\n")
+        # nothing to git add, and no bare `git add -A --` across the checkout: the bystander stays untracked
+        self.assertEqual(git(r, "status", "--porcelain"), "A  new.txt\n?? bystander.txt\n")
 
 
 class ZZPycacheTest(unittest.TestCase):

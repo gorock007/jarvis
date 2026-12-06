@@ -1,8 +1,8 @@
-"""OPEN.md, read as lib/core.sh reads it (jarvis_terminal, jarvis_external, running_lines).
-The writers (open_add_running, open_drop, open_set) come with the first command that needs them."""
+"""OPEN.md, read as lib/core.sh reads it (jarvis_terminal, jarvis_external, running_lines),
+and open_drop, merge's writer. open_add_running and open_set come with the command that needs them."""
 import re
 
-from jarvis_core import textio
+from jarvis_core import fsutil, textio
 
 _SESSION = re.compile(r"Jarvis session:[ \t\n\r\v\f]*")  # sed's [[:space:]]*
 
@@ -47,3 +47,15 @@ def running_lines(path):
         if on and line.startswith("- "):
             out.append(line)
     return out
+
+
+def drop(path, needle):
+    """open_drop: the "- " items that mention needle go; the file keeps its inode and mode.
+    False when there is no file to rewrite (nothing changed), as open_drop's failed awk."""
+    try:
+        lines = textio.read_lines(path)
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+        return False
+    keep = [line for line in lines if not (needle and line.startswith("- ") and needle in line)]
+    fsutil.rewrite_in_place(path, textio.join_lines(keep))
+    return True
