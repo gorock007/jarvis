@@ -36,6 +36,7 @@ core_exec() { # a whole command handed to the core: same PID, its signals and it
   [ -z "${JARVIS_CORE_DEPTH:-}" ] || die "internal: the Python core called back into itself (${1:-})"
   core_env; exec python3 -I -B -X utf8 "$JARVIS_LIB/jarvis_core/__main__.py" "$@"
 }
+models_status_line() { core_py models status-line; } # status: lib/jarvis_core/models.py
 
 # ---------------------------------------------------------------- OPEN.md
 

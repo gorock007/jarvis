@@ -365,7 +365,7 @@ skill'"'"'s `references/hosts.md`, "Jarvis on agy".'
 oldrepo() {
   newrepo "Makefile=test:"; inst "$1" --yes --host tmux || return 1
   strip_marks AGENTS.md CLAUDE.md handoffs/JARVIS.md
-  rm -f "$R/handoffs/bin/lib/lead.sh" "$R/handoffs/bin/lib/models.sh" "$R/handoffs/bin/lead-opencode.mjs" "$R/handoffs/bin/jarvis-headless.py"
+  rm -f "$R/handoffs/bin/lib/lead.sh" "$R/handoffs/bin/lib/jarvis_core/models.py" "$R/handoffs/bin/lead-opencode.mjs" "$R/handoffs/bin/jarvis-headless.py"
   echo '# a module 1.0 had' > "$R/handoffs/bin/lib/retired.sh"
   printf '#!/usr/bin/env bash\necho jarvis 1.0\n' > "$R/handoffs/bin/jarvis"
   mkdir -p "$R/handoffs/bin/hosts" && echo '# my host' > "$R/handoffs/bin/hosts/mine.sh"
@@ -403,7 +403,7 @@ oldrepo "$F"; grep -q 'you are always a worker' "$R/AGENTS.md" && ! grep -q 'JAR
 cp "$R/AGENTS.md" "$tmp/agents.before"
 inst "$F" --upgrade --lead agy
 [ $RC = 0 ]; check "old layout, --upgrade --lead agy: exit 0" $?
-diff -r "$TPL/handoffs/bin/lib" "$R/handoffs/bin/lib" >/dev/null; check "handoffs/bin/lib/ replaced whole (lead.sh, models.sh back; the retired module gone)" $?
+diff -r "$TPL/handoffs/bin/lib" "$R/handoffs/bin/lib" >/dev/null; check "handoffs/bin/lib/ replaced whole (lead.sh, jarvis_core/models.py back; the retired module gone)" $?
 cmp -s "$TPL/handoffs/bin/jarvis" "$R/handoffs/bin/jarvis" && [ -x "$R/handoffs/bin/jarvis" ] && cmp -s "$TPL/handoffs/bin/lead-opencode.mjs" "$R/handoffs/bin/lead-opencode.mjs" \
   && [ -x "$R/handoffs/bin/jarvis-lock.pl" ] && [ -x "$R/handoffs/bin/jev.sh" ]; check "bin/jarvis and lead-opencode.mjs copied, modes kept" $?
 cmp -s "$TPL/handoffs/bin/jarvis-headless.py" "$R/handoffs/bin/jarvis-headless.py" && [ -x "$R/handoffs/bin/jarvis-headless.py" ] \

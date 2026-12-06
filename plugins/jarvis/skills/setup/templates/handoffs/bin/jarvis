@@ -207,7 +207,7 @@ HOST=$(host_pick)
 # shellcheck disable=SC1090
 [ -n "$HOST" ] && [ -f "$BIN/hosts/$HOST.sh" ] && . "$BIN/hosts/$HOST.sh"
 # shellcheck disable=SC1090
-for JARVIS_M in band caps status spawn leftovers runs merge doctor budget watch fable hooks usage lock models; do . "$JARVIS_LIB/$JARVIS_M.sh" || exit 1; done
+for JARVIS_M in band caps status spawn leftovers runs merge doctor budget watch fable hooks usage lock; do . "$JARVIS_LIB/$JARVIS_M.sh" || exit 1; done
 
 # ---------------------------------------------------------------- main
 
@@ -243,7 +243,7 @@ case "$cmd" in
   doctor) cmd_doctor "$@" ;;
   watch) cmd_watch "$@" ;;
   usage) cmd_usage "$@" ;;
-  models) cmd_models "$@" ;;
+  models) core_exec models "$@" ;; # lib/jarvis_core/models.py
   statusline) cmd_statusline ;;
   fable) cmd_fable "$@" ;;
   _core) core_exec "$@" ;; # the Python core (lib/jarvis_core/) by its own command name: _core selfcheck

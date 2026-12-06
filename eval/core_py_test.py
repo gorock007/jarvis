@@ -31,7 +31,7 @@ MAIN = LIB / "jarvis_core/__main__.py"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(LIB))
 
-from jarvis_core import Die, bridge, cksum, context, fsutil, locks, logs, openmd, records, textio  # noqa: E402
+from jarvis_core import Die, bridge, cksum, context, fsutil, locks, logs, models, openmd, records, textio  # noqa: E402
 
 BASH = os.environ.get("CORE_TEST_BASH") or shutil.which("bash")
 PY = sys.executable
@@ -551,6 +551,317 @@ class BinJarvisTest(Temp):
     def test_no_recursion(self):
         p = self.jarvis("_core", "selfcheck", env=dict(self.env, JARVIS_CORE_DEPTH="1"))
         self.assertEqual((p.returncode, p.stderr.decode()), (1, "jarvis: internal: the Python core called back into itself (selfcheck)\n"))
+
+
+def defaults_env():
+    """JARVIS_TIER_* and JARVIS_MODELS_* as lib/defaults.sh sets them."""
+    out = bash_fn('ROOT=/r; . "$L/defaults.sh"; for v in $(compgen -v JARVIS_TIER_) '
+                  '$(compgen -v JARVIS_MODELS_); do printf "%s=%s\\0" "$v" "${!v}"; done').stdout.decode()
+    return dict(kv.split("=", 1) for kv in out.split("\0") if kv)
+
+
+def models_ctx(tmp, **config):
+    """A Context on checkout tmp with config as its JARVIS_* snapshot."""
+    env = {"JARVIS_CORE_" + k: "" for k in context.CORE}
+    env.update({"JARVIS_CORE_ROOT": tmp, "JARVIS_CORE_OPEN": "handoffs/OPEN.md", "JARVIS_CORE_BASH": "/bin/bash",
+                "JARVIS_CORE_RUNNER": os.path.join(tmp, "handoffs/bin/jarvis"), "JARVIS_CORE_DEPTH": "1",
+                "JARVIS_CORE_ENVKEYS": "JARVIS_MODELS_REFRESH_H"})
+    env.update(config)
+    return context.Context.from_env(env)
+
+
+class ModelsParseTest(unittest.TestCase):
+    """models.py's parser and suggester (MODELS_AWK's parse/family/suggest/mapped/note)."""
+
+    def test_parse_every_shape(self):
+        want = {
+            "claude-opus-5-5": ("claude-opus", "5.5", ""), "claude-haiku-5-5": ("claude-haiku", "5.5", ""),
+            "claude-fable-5-1": ("claude-fable", "5.1", ""), "claude-opus-6": ("claude-opus", "6", ""),
+            "gpt-6-astra": ("gpt-astra", "6", ""), "gpt-5.6-sol": ("gpt-sol", "5.6", ""),
+            "gpt-5.6-luna": ("gpt-luna", "5.6", ""), "gpt-5.6-sol-high": ("gpt-sol", "5.6", "high"),
+            "gemini-4-neon-high": ("gemini-neon", "4", "high"), "gemini-4-neon-xhigh": ("gemini-neon", "4", "xhigh"),
+            "opencode/beam-free": ("beam-free", "", ""), "openrouter/anthropic/claude-sonnet-5-5": ("claude-sonnet", "5.5", ""),
+            "a--b-1": ("a--b", "1", ""), "x-max-high": ("x-max", "", "high"), "7": ("", "7", ""), "": ("", "", ""),
+        }
+        for i, w in want.items():
+            self.assertEqual(models.parse(i), w, i)
+        # every id defaults.sh names parses to a family
+        d = defaults_env()
+        ids = [v for k, v in d.items() if k.startswith("JARVIS_TIER_")] + \
+            [w for k, v in d.items() if k.startswith("JARVIS_MODELS_") and k[14:] in models.CLIS for w in v.split()]
+        self.assertGreater(len(ids), 10)
+        for i in ids:
+            self.assertTrue(models.parse(i)[0], i)
+
+    def test_newer(self):
+        self.assertTrue(models.newer("6", "5.6"))
+        self.assertTrue(models.newer("5.10", "5.9"))
+        self.assertFalse(models.newer("5.6", "5.6.0"))
+        self.assertFalse(models.newer("", "1"))
+        self.assertTrue(models.newer("1", ""))
+
+    def test_suggest_and_note_on_the_default_map(self):
+        d = defaults_env()
+        tm = models.TierMap.from_config(context.Config(d))
+        self.assertEqual(tm.mapped("claude", "claude-opus-5-5"), "top, workhorse")
+        self.assertEqual(tm.suggest("claude", "claude-opus-6"), "top,workhorse")
+        self.assertEqual(tm.suggest("claude", "claude-sonnet-6"), "light")
+        self.assertEqual(tm.suggest("claude", "claude-opus-4-8"), "")  # older
+        self.assertEqual(tm.suggest("codex", "gpt-6-sol"), "workhorse")
+        self.assertEqual(tm.suggest("codex", "gpt-6-sol-high"), "")  # another effort
+        self.assertEqual(tm.suggest("agy", "gemini-5-neon-high"), "workhorse")
+        self.assertEqual(tm.suggest("agy", "gemini-5-neon-low"), "")
+        self.assertEqual(tm.suggest("opencode", "opencode/tidepool-free"), "free")
+        for f in ("claude-fable-6", "CLAUDE-FABLE-5-1", "anthropic/claude-Fable-7", "opencode/fable"):
+            self.assertEqual(tm.suggest("claude", f), "gated", f)
+            self.assertEqual(tm.note("claude", f, "new"), "gated: jarvis fable allow")
+        self.assertEqual(tm.note("codex", "gpt-6-sol", "new"), "new — suggest tier workhorse?")
+        self.assertEqual(tm.note("codex", "gpt-6-sol", "seen"), "unmapped")
+        self.assertEqual(tm.note("agy", "gemini-5-neon-low", "new"), "new — suggest ignore? (no mapped family)")
+        self.assertEqual(tm.note("codex", "gpt-5.6-sol", "new"), "workhorse")
+
+    def test_well_formed(self):
+        self.assertEqual(models.well_formed(["a-1\tName", "bad id", "a-1", "", "-x", "x" * 101, "o/p@q:r+s"]), ["a-1", "o/p@q:r+s"])
+
+
+class ModelsSeenTest(Temp):
+    """models.seen: the fold, ignore (mark), the gone-once rewrite, and status's line."""
+
+    def setUp(self):
+        Temp.setUp(self)
+        os.makedirs(self.path("handoffs/.jarvis"))
+        self.ctx = models_ctx(self.tmp, JARVIS_MODELS_REFRESH_H="24", JARVIS_TIER_workhorse_codex="gpt-5.6-sol",
+                              JARVIS_TIER_light_codex="gpt-5.6-terra")
+        self.tm = models.TierMap.from_config(self.ctx.config)
+
+    def seen(self, text=None):
+        f = self.path("handoffs/.jarvis/models.seen")
+        if text is not None:
+            with open(f, "w") as fh:
+                fh.write(text)
+        with open(f) as fh:
+            return fh.read()
+
+    def listing(self, now, listed=None):
+        lst = models.Listing()
+        lst.now = now
+        lst.listed = sorted({c for c, _ in now}) if listed is None else listed
+        return lst
+
+    def test_fold(self):
+        tm = self.tm
+        # a first listing is a quiet baseline: only a newer version of a mapped family is new
+        rows = models.fold(tm, self.listing([("codex", "gpt-5.6-sol"), ("codex", "gpt-6-sol"), ("codex", "gpt-6-astra"),
+                                             ("codex", "gpt-7-fable"), ("codex", "gpt-6-sol")]), [])
+        self.assertEqual(rows, [("codex", "gpt-5.6-sol", "seen"), ("codex", "gpt-6-sol", "new"),
+                                ("codex", "gpt-6-astra", "seen"), ("codex", "gpt-7-fable", "seen")])
+        # later: anything unseen is new, a vanished id of a listed CLI is gone, a returning one seen again,
+        # an unlisted CLI's rows (and malformed rows) kept as they were
+        old = rows + [("codex", "gpt-old", "gone"), ("agy", "g-1", "new"), ("garbage", "", "")]
+        rows = models.fold(tm, self.listing([("codex", "gpt-old"), ("codex", "gpt-6-sol"), ("codex", "brand-new"),
+                                             ("codex", "gpt-5.6-terra")], listed=["codex"]), old)
+        self.assertEqual(rows, [("codex", "gpt-old", "seen"), ("codex", "gpt-6-sol", "new"), ("codex", "brand-new", "new"),
+                                ("codex", "gpt-5.6-terra", "seen"),
+                                ("codex", "gpt-5.6-sol", "gone"), ("codex", "gpt-6-astra", "gone"), ("codex", "gpt-7-fable", "gone"),
+                                ("agy", "g-1", "new"), ("garbage", "", "")])
+
+    def test_mark_ignore_and_gone_once(self):
+        self.seen("codex\ta\tnew\ncodex\tb\tgone\ncodex\ta\tnew\nodd line\n")
+        self.assertEqual(models.mark(self.ctx, "codex", "a"), 0)
+        self.assertEqual(self.seen(), "codex\ta\tseen\ncodex\tb\tgone\nodd line\t\t\n")
+        self.assertEqual(models.mark(self.ctx, "agy", "z"), 0)
+        self.assertTrue(self.seen().endswith("agy\tz\tseen\n"))
+        self.assertFalse(os.path.exists(self.path("handoffs/.jarvis/models.lock")))
+        out, err = self.capture(models.print_check, self.ctx, self.tm, self.listing([]))
+        self.assertEqual(out, "gone: codex b\n")
+        self.assertNotIn("\tgone", self.seen())
+        # a held, fresh lock: mark says so and fails, models.seen untouched
+        before = self.seen()
+        os.mkdir(self.path("handoffs/.jarvis/models.lock"))
+        real = locks.MkdirLock.models
+        locks.MkdirLock.models = classmethod(lambda cls, st: cls(os.path.join(st, "models.lock"), 120, tries=2, interval=0.01,
+                                                                 stale_each_try=True, stale_strict=True))
+        try:
+            out, err = self.capture(models.mark, self.ctx, "codex", "q")
+        finally:
+            locks.MkdirLock.models = real
+        self.assertEqual(err, "jarvis models: handoffs/.jarvis/models.lock is held; try again\n")
+        self.assertEqual(self.seen(), before)
+
+    def capture(self, fn, *args):
+        import io
+        o, e = io.StringIO(), io.StringIO()
+        so, se = sys.stdout, sys.stderr
+        sys.stdout, sys.stderr = o, e
+        try:
+            fn(*args)
+        finally:
+            sys.stdout, sys.stderr = so, se
+        return o.getvalue(), e.getvalue()
+
+    def status(self):
+        calls = []
+
+        class FakePopen:
+            def __init__(self, argv, **kw):
+                calls.append((argv, kw))
+        real = models.subprocess.Popen
+        models.subprocess.Popen = FakePopen
+        try:
+            out, err = self.capture(models.status_line, self.ctx)
+        finally:
+            models.subprocess.Popen = real
+        return out, calls
+
+    def test_status_line(self):
+        checked = self.path("handoffs/.jarvis/models.checked")
+        self.seen("codex\ta\tnew\ncodex\tb\tnew\nagy\tc\tgone\ngarbage\n\n")
+        out, calls = self.status()
+        self.assertEqual(out, "models: 2 new, 1 gone — jarvis models check\n")
+        # no models.checked: a refresh through bin/jarvis, detached, without the core's own environment
+        self.assertEqual(len(calls), 1)
+        argv, kw = calls[0]
+        self.assertEqual(argv, ["/bin/bash", self.ctx.runner, "models", "_refresh"])
+        self.assertTrue(kw["start_new_session"])
+        self.assertEqual(kw["stdin"], subprocess.DEVNULL)
+        self.assertEqual(kw["cwd"], self.tmp)
+        self.assertFalse([k for k in kw["env"] if k.startswith("JARVIS_CORE_")])
+        self.assertTrue(os.path.exists(checked))
+        self.assertTrue(os.path.exists(self.path("handoffs/.jarvis/models.log")))
+        # within JARVIS_MODELS_REFRESH_H: none
+        self.seen("codex\ta\tgone\n")
+        out, calls = self.status()
+        self.assertEqual((out, calls), ("models: 1 gone — jarvis models check\n", []))
+        # stale models.checked but models.lock present: none, and models.checked left as it was
+        old = time.time() - 25 * 3600
+        os.utime(checked, (old, old))
+        os.mkdir(self.path("handoffs/.jarvis/models.lock"))
+        self.seen("codex\ta\tseen\n")
+        out, calls = self.status()
+        self.assertEqual((out, calls), ("", []))
+        self.assertLess(os.stat(checked).st_mtime, time.time() - 24 * 3600)
+        os.rmdir(self.path("handoffs/.jarvis/models.lock"))
+        out, calls = self.status()
+        self.assertEqual(len(calls), 1)
+        # 0 (or not a number): never
+        os.utime(checked, (old, old))
+        for h in ("0", "x"):
+            self.ctx.config.values["JARVIS_MODELS_REFRESH_H"] = h
+            out, calls = self.status()
+            self.assertEqual(calls, [], h)
+
+
+class ModelsRunTest(Temp):
+    def test_timeout_stops_the_whole_group(self):
+        pidf = self.path("child.pid")
+        script = self.path("hang")
+        with open(script, "w") as fh:
+            fh.write('#!/bin/sh\necho first-id\nsleep 60 &\necho $! > "%s"\nwait\n' % pidf)
+        os.chmod(script, 0o755)
+        t = time.monotonic()
+        out = models.run_listing([script], 1)
+        self.assertLess(time.monotonic() - t, 10)
+        self.assertEqual(out, "first-id\n")  # what it printed before the cut is kept
+        with open(pidf) as fh:
+            child = int(fh.read())
+        for _ in range(50):
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(child, signal.SIGKILL)
+            self.fail("the listing's own child outlived the timeout")
+        self.assertEqual(models.run_listing([self.path("missing")], 1), "")
+
+
+class ModelsBinTest(Temp):
+    """jarvis models accept/ignore through bin/jarvis (core_exec): jarvis.conf before and after."""
+
+    def setUp(self):
+        Temp.setUp(self)
+        self.repo = self.path("repo")
+        subprocess.run(["git", "init", "-q", self.repo], check=True)
+        shutil.copytree(str(TPL / "handoffs"), os.path.join(self.repo, "handoffs"))
+        os.makedirs(os.path.join(self.repo, "handoffs/.jarvis"))
+        self.conf = os.path.join(self.repo, "handoffs/jarvis.conf")
+        for d in ("home", "jh", "cc", "nocli"):
+            os.makedirs(self.path(d))
+        mb = self.path("bin")
+        os.makedirs(mb)
+        for t in ("git", "jq", "perl", "python3"):
+            c = shutil.which(t)
+            if c:
+                os.symlink(c, os.path.join(mb, t))
+        # no agent CLI on PATH: nothing real is ever asked
+        self.env = {"PATH": mb + ":/usr/bin:/bin:/usr/sbin:/sbin", "HOME": self.path("home"), "JARVIS_HOME": self.path("jh"),
+                    "CLAUDE_CONFIG_DIR": self.path("cc"), "JARVIS_MODELS_REFRESH_H": "0", "LANG": "C"}
+
+    def write_conf(self, text):
+        with open(self.conf, "w") as fh:
+            fh.write(text)
+
+    def read_conf(self):
+        with open(self.conf) as fh:
+            return fh.read()
+
+    def jarvis(self, *args):
+        p = subprocess.run([BASH, "handoffs/bin/jarvis"] + list(args), cwd=self.repo, env=self.env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+        return p.returncode, p.stdout.decode(), p.stderr.decode()
+
+    BASE = ("JARVIS_MAX_CLAUDE=3\n# the tier map\n# JARVIS_TIER_top_codex=commented\n"
+            "JARVIS_TIER_workhorse_codex=gpt-5.6-sol\nJARVIS_OTHER=1\nJARVIS_TIER_workhorse_codex=dup\n")
+
+    def test_accept_goldens(self):
+        self.write_conf(self.BASE)
+        with open(os.path.join(self.repo, "handoffs/.jarvis/models.seen"), "w") as fh:
+            fh.write("codex\tgpt-6-sol\tnew\n")
+        rc, out, err = self.jarvis("models", "accept", "codex", "gpt-6-sol", "--tier", "workhorse")
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(out, "JARVIS_TIER_workhorse_codex=gpt-6-sol in handoffs/jarvis.conf (was dup)\n")
+        self.assertEqual(self.read_conf(), "JARVIS_MAX_CLAUDE=3\n# the tier map\n# JARVIS_TIER_top_codex=commented\n"
+                                           "JARVIS_TIER_workhorse_codex=gpt-6-sol\nJARVIS_OTHER=1\n")
+        with open(os.path.join(self.repo, "handoffs/.jarvis/models.seen")) as fh:
+            self.assertEqual(fh.read(), "codex\tgpt-6-sol\tseen\n")
+        # new keys, several tiers, a file with no final newline, a local conf that overrides
+        self.write_conf("JARVIS_MAX_CLAUDE=3")
+        with open(os.path.join(self.repo, "handoffs/jarvis.local.conf"), "w") as fh:
+            fh.write("  JARVIS_TIER_light_agy=mine\n")
+        ino = os.stat(self.conf).st_ino
+        rc, out, err = self.jarvis("models", "accept", "agy", "gemini-5-neon-high", "--tier=top,light")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out, "JARVIS_TIER_top_agy=gemini-5-neon-high in handoffs/jarvis.conf\n"
+                              "JARVIS_TIER_light_agy=gemini-5-neon-high in handoffs/jarvis.conf (was mine)\n")
+        self.assertEqual(err, "note: agy gemini-5-neon-high isn't in the last listing (jarvis models); mapping it anyway\n"
+                              "note: handoffs/jarvis.local.conf sets JARVIS_TIER_light_agy too, and wins for whoever uses it\n")
+        self.assertEqual(self.read_conf(), "JARVIS_MAX_CLAUDE=3\nJARVIS_TIER_top_agy=gemini-5-neon-high\n"
+                                           "JARVIS_TIER_light_agy=gemini-5-neon-high\n")
+        self.assertEqual(os.stat(self.conf).st_ino, ino, "jarvis.conf is rewritten in place")
+
+    def test_accept_refusals_leave_conf(self):
+        self.write_conf(self.BASE)
+        cases = [
+            (("accept", "claude", "Claude-FABLE-6", "--tier", "top"), 1, "is Fable: never mapped to a tier"),
+            (("accept", "claude", "anthropic/claude-fable-6", "--tier", "top"), 1, "jarvis fable allow"),
+            (("accept", "codex", "gpt-6-sol", "--tier", "huge"), 2, "unknown tier 'huge'"),
+            (("accept", "nope", "x", "--tier", "top"), 2, "unknown CLI 'nope'"),
+            (("accept", "codex", "a b", "--tier", "top"), 2, "'a b' isn't a model id"),
+            (("accept", "codex", "gpt-6-sol"), 2, "usage: jarvis models accept <cli> <model> --tier <top|workhorse|light|trivial|free>"),
+            (("accept", "codex", "gpt-6-sol", "x", "--tier", "top"), 2, "usage: jarvis models accept"),
+            (("ignore", "codex"), 2, "usage: jarvis models ignore <cli> <model>"),
+            (("bogus",), 2, "usage: jarvis models [check | accept"),
+        ]
+        for args, code, msg in cases:
+            rc, out, err = self.jarvis("models", *args)
+            self.assertEqual(rc, code, args)
+            self.assertIn(msg, err, args)
+            self.assertEqual(self.read_conf(), self.BASE, args)
+        rc, out, err = self.jarvis("models", "ignore", "agy", "gemini-5-neon-low")
+        self.assertEqual((rc, out), (0, "ignored: agy gemini-5-neon-low (seen, not mapped)\n"))
+        rc, out, err = self.jarvis("models")
+        self.assertEqual((rc, out), (0, "no agent CLI found (looked for: claude codex opencode agy)\n"))
 
 
 class ZZPycacheTest(unittest.TestCase):

@@ -6,7 +6,7 @@ import sys
 import time
 
 from jarvis_core import Die
-from jarvis_core import bridge, cksum, context, fsutil, locks, logs, openmd, records, textio  # noqa: F401
+from jarvis_core import bridge, cksum, context, fsutil, locks, logs, models, openmd, records, textio  # noqa: F401
 
 # set by bin/jarvis for itself, not settings: a fresh bash in the checkout sets them its own way
 RUNTIME = ("JARVIS_CALLER_PWD",)
@@ -36,6 +36,7 @@ def cmd_selfcheck(ctx, args):
 
 COMMANDS = {
     "selfcheck": cmd_selfcheck,
+    "models": models.cmd_models,
 }
 
 
