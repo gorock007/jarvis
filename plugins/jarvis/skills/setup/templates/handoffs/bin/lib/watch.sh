@@ -26,8 +26,26 @@ jarvis_idle_min() { # minutes since the Jarvis transcript last changed; empty if
   echo $(( ($(now) - $(mtime "$tp")) / 60 ))
 }
 
+# A wake that reached Jarvis: the send went through and, as `jarvis send` checks, its screen
+# then changed within JARVIS_WAKE_VERIFY_SEC (an agent that took the text redraws). A screen
+# that can't be read (or a headless run) has only the send's status; 0 disables the check.
+# Not delivered: 1, logged once as wake-failed, and never typed again in this call.
 send_jarvis() { # $1 = text
-  host send "$(jarvis_terminal)" "$1" >/dev/null 2>&1
+  local t before="" after="" n=0 sec=$JARVIS_WAKE_VERIFY_SEC
+  t=$(jarvis_terminal)
+  case "$sec" in ""|*[!0-9]*) sec=0 ;; esac
+  hl_is "$t" && sec=0
+  [ "$sec" = 0 ] || before=$(host read "$t" 40 2>/dev/null)
+  host send "$t" "$1" >/dev/null 2>&1 || { watch_log wake-failed send; return 1; }
+  [ -n "$before" ] || return 0
+  while [ "$n" -lt $((sec * 2)) ]; do
+    sleep 0.5; after=$(host read "$t" 40 2>/dev/null)
+    [ -n "$after" ] && [ "$after" != "$before" ] && return 0
+    n=$((n + 1))
+  done
+  watch_log wake-failed unchanged
+  echo "$(date +%H:%M) sent to Jarvis ($t), but its screen hasn't changed in ${sec}s: the wake didn't arrive"
+  return 1
 }
 
 # A non-Claude Jarvis's quota error, which the band (Claude's) can't see: each tick reads
@@ -686,15 +704,23 @@ EOF
     # a non-Claude Jarvis: its own clear command (a host's clear restarts the host's
     # agent), and a failed send keeps the batch
     watch_lead_wake "$idle" "$events" "$kinds" || return 0
-  elif [ -n "$idle" ] && [ "$idle" -ge "$JARVIS_IDLE_MIN" ]; then
-    if type "${HOST}_clear" >/dev/null 2>&1; then host clear "$term" && sleep 5
-    else send_jarvis "/clear"; sleep 3
+  elif [ -f "$STATE/claude-clear-pending" ] || { [ -n "$idle" ] && [ "$idle" -ge "$JARVIS_IDLE_MIN" ]; }; then
+    # cleared already but its fresh prompt didn't arrive (the marker holds the idle
+    # minutes): only the prompt goes again, never a second /clear
+    if [ -f "$STATE/claude-clear-pending" ]; then idle=$(cat "$STATE/claude-clear-pending" 2>/dev/null)
+    else
+      if type "${HOST}_clear" >/dev/null 2>&1; then host clear "$term" && sleep 5
+      else send_jarvis "/clear" && sleep 3
+      fi || { echo "$(date +%H:%M) couldn't clear Jarvis; the events wait for the next tick"; return 0; }
+      echo "$idle" > "$STATE/claude-clear-pending"
     fi
-    send_jarvis "[jarvis watch] Fresh session: Jarvis was idle ${idle} min, so its cache had expired. You are Jarvis — use the jarvis:run skill, read handoffs/JARVIS.md and $OPEN, run handoffs/bin/jarvis status, then handle:$events"
+    send_jarvis "[jarvis watch] Fresh session: Jarvis was idle ${idle} min, so its cache had expired. You are Jarvis — use the jarvis:run skill, read handoffs/JARVIS.md and $OPEN, run handoffs/bin/jarvis status, then handle:$events" \
+      || { echo "$(date +%H:%M) cleared Jarvis but couldn't wake it; the prompt goes again next tick"; return 0; }
+    rm -f "$STATE/claude-clear-pending"
     watch_log cleared "$kinds"
     echo "$(date +%H:%M) cleared Jarvis (idle ${idle} min) and woke it:$events"
   else
-    send_jarvis "[jarvis watch]$events"
+    send_jarvis "[jarvis watch]$events" || { echo "$(date +%H:%M) couldn't verify/reach Jarvis; the events wait for the next tick"; return 0; }
     watch_log woke "$kinds"
     echo "$(date +%H:%M) woke Jarvis:$events"
   fi

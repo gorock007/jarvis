@@ -180,6 +180,7 @@ if want "bin/jarvis (throwaway repo, fake superset)" && command -v jq >/dev/null
   (
     cd "$sb" || exit 1
     export PATH="$tmp/fake:$PATH" FAKE_LOG="$tmp/fake.log" SUPERSET_WORKSPACE_ID=ws SUPERSET_TERMINAL_ID=jarvis-t JARVIS_SEND_RETRY_SEC=0
+    export JARVIS_WAKE_VERIFY_SEC=0   # the fake screen is static: wake delivery is eval/waketest.sh's
     unset TYPESAFE_API_KEY
     git init -q && git remote add origin "$tmp/origin.git"
     cp -R "$tpl/handoffs" . && sed -e 's/{{MAX_CLAUDE}}/3/' -e 's/{{AMBER}}/50/' -e 's/{{RED}}/75/' "$tpl/handoffs/jarvis.conf" > handoffs/jarvis.conf
@@ -2413,6 +2414,7 @@ suite "worker budgets (eval/budgettest.sh)" budgettest.sh budget
 suite "jarvis usage (eval/usagetest.sh)" usagetest.sh usage
 suite "installer (eval/installtest.sh)" installtest.sh install
 suite "headless host (eval/headlesstest.sh)" headlesstest.sh headless
+suite "watch wake delivery (eval/waketest.sh)" waketest.sh wake
 
 # Keep setup's no-prompt surface equal to the security-reviewed command set.
 if want "setup permission allowlist"; then
