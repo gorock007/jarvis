@@ -34,7 +34,7 @@ MAIN = LIB / "jarvis_core/__main__.py"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(LIB))
 
-from jarvis_core import Die, bridge, caps, cksum, context, fsutil, gitio, handoff, locks, logs, merge, models, openmd, procs, records, runs, textio  # noqa: E402
+from jarvis_core import Die, bridge, caps, cksum, context, fsutil, gitio, handoff, locks, logs, merge, models, openmd, procs, prompt_guard, records, runs, textio, watch  # noqa: E402
 
 BASH = os.environ.get("CORE_TEST_BASH") or shutil.which("bash")
 PY = sys.executable
@@ -2676,6 +2676,621 @@ class CapsBinTest(CapsBase):
         self.assertEqual(out, "rc=3 keep\n")
         out = bash_fn('core_py() { printf "%s|" "$@"; return 7; }; cap_claim opus 0 "b c" e; echo " rc=$?"').stdout.decode()
         self.assertEqual(out, "claim|opus|0|b c|e| rc=7\n")
+
+
+WATCH_SH = (LIB / "watch.sh").read_text(encoding="utf-8")
+GUARD_HEREDOC = re.search(r"<<'PY'\n(.*?\n)PY\n", WATCH_SH, re.S).group(1)
+TERMINALS = HERE / "terminals"
+FP_RULE = "─" * 80
+FP_DASH = "╌" * 80
+
+
+def capture(n):
+    """eval/terminals/<n>-*.txt as the watcher holds a screen: no trailing newline."""
+    (f,) = TERMINALS.glob("%d-*.txt" % n)
+    return f.read_text(encoding="utf-8").rstrip("\n")
+
+
+def fp_box(header, path, question, rows="", title="Edit file", opt1=" ❯ 1. Yes"):
+    """selftest's fp_box: the live Claude Code 2.1.311 edit dialog at 80 columns."""
+    out = (header + "\n\n") if header else ""
+    out += "%s\n %s\n %s\n%s\n" % (FP_RULE, title, path, FP_DASH)
+    out += (rows + "\n") if rows else ""
+    out += " 1 -old = 1\n 1 +new = 1\n%s\n %s\n%s\n" % (FP_DASH, question, opt1)
+    out += ("   2. Yes, and switch to accept edits (auto-approve file edits and common file\n"
+            "      commands) for this session (shift+tab)\n   3. No\n\n Esc to cancel · Tab to amend")
+    return out
+
+
+def fp_edit(path, name=None):
+    return fp_box("⏺ Update(%s)" % path, path, "Do you want to make this edit to %s?" % (name or os.path.basename(path)))
+
+
+def fp_trust(folder_rows, option1="› 1. Trust and continue", extra=""):
+    """The live Codex 0.157.1 trust screen (eval/terminals/47), folder rows replaced."""
+    rows = capture(47).split("\n")
+    i = rows.index("  Folder access")
+    j = rows.index("", i)
+    rows[i + 1:j] = folder_rows
+    out = "\n".join(rows).replace("› 1. Trust and continue", option1)
+    return out + extra
+
+
+class PromptGuardTest(Temp):
+    """prompt_guard.evaluate on the live captures and on everything it must deny, each case
+    also run through lib/watch.sh's own heredoc: the two must agree on every screen."""
+
+    BRIEF = "handoffs/briefs/fp.md"
+
+    def setUp(self):
+        Temp.setUp(self)
+        self.root = os.path.join(os.path.realpath(self.tmp), "repo")
+        self.out = os.path.join(os.path.realpath(self.tmp), "outside")
+        for d in ("src", "config", ".claude", ".git/info", "handoffs/briefs"):
+            os.makedirs(os.path.join(self.root, d))
+        os.makedirs(self.out)
+        for f in ("src/widget.py", "src/private.py", "src/secret.py", "src/long.py", "config/settings.py"):
+            write(os.path.join(self.root, f))
+        os.symlink(self.out, os.path.join(self.root, "src/escape"))
+        os.symlink(os.path.join(self.root, "src"), os.path.join(self.out, "back"))
+        os.symlink("../.claude", os.path.join(self.root, "src/hidden"))
+        os.symlink("../config/settings.py", os.path.join(self.root, "src/alias.py"))
+        self.spawned = str(int(time.time()) - 100)
+
+    def scope(self, may, must="none"):
+        write(os.path.join(self.root, self.BRIEF), "# fast path\nworker: claude\n\n## Scope\n- May touch: %s\n- Must not touch: %s\n" % (may, must))
+
+    def heredoc(self, screen, agent):
+        p = subprocess.run([PY, "-I", "-", self.root, self.BRIEF, agent, self.spawned, screen], input=GUARD_HEREDOC.encode(),
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=self.root)
+        if p.returncode != 0:
+            return None
+        return tuple(p.stdout.decode().rstrip("\n").split("\t"))
+
+    def judge(self, screen, agent="claude"):
+        got = prompt_guard.evaluate(self.root, self.BRIEF, agent, self.spawned, screen)
+        if agent in ("claude", "codex"):  # watch_prompt_action never ran the heredoc for another agent
+            self.assertEqual(got, self.heredoc(screen, agent), "the Python guard and watch.sh's heredoc disagree on:\n" + screen)
+        return got
+
+    def allowed(self, screen, path, agent="claude"):
+        self.assertEqual(self.judge(screen, agent), ("edit", "enter", path), screen)
+
+    def denied(self, screen, agent="claude"):
+        self.assertIsNone(self.judge(screen, agent), screen)
+
+    def test_live_edit_captures(self):
+        for n, f in ((41, "widget"), (43, "helpers"), (44, "widget"), (46, "widget"), (49, "long")):
+            with self.subTest(capture=n):
+                self.scope("`src/`")
+                self.allowed(capture(n), "src/%s.py" % f)
+                self.scope("`src/%s.py`" % f)
+                self.allowed(capture(n), "src/%s.py" % f)
+                self.scope("`src/other.py`")
+                self.denied(capture(n))
+                self.scope("`src/`", "`src/%s.py`" % f)
+                self.denied(capture(n))
+                self.scope("`src/`", "`src/`")
+                self.denied(capture(n))
+                self.scope("`src/`")
+                self.denied(capture(n), agent="codex")
+                self.denied(capture(n), agent="opencode")
+
+    def test_live_captures_always_denied(self):
+        for may in ("`src/`", "`src/marker.txt`", "`src/`, `src/very/`"):
+            self.scope(may)
+            self.denied(capture(42))  # a path shortened to …tail
+            self.denied(capture(45))  # a Bash command
+            self.denied(capture(45), agent="codex")
+
+    def test_live_trust_captures(self):
+        self.scope("`src/`")
+        half = len(self.root) // 2
+        for rows in (["  " + self.root], ["  " + self.root[:half], "  " + self.root[half:]]):
+            self.assertEqual(self.judge(fp_trust(rows), "codex"), ("trust", "enter", "trust"))
+            self.denied(fp_trust(rows), agent="claude")
+            self.denied(fp_trust(rows, option1="  1. Trust and continue").replace("  2. Quit", "› 2. Quit"), agent="codex")
+            self.denied(fp_trust(rows, extra="\n  more text"), agent="codex")
+        for n in (47, 48):  # as captured: another machine's folder
+            self.denied(capture(n), agent="codex")
+        self.denied(fp_trust(["  " + self.out]), agent="codex")
+        self.denied(fp_trust(["  " + self.root + "/src"]), agent="codex")
+        self.denied(fp_trust(["  repo"]), agent="codex")
+        self.denied(fp_trust(["  " + self.root[:half], "   " + self.root[half:]]), agent="codex")
+        link = os.path.join(self.out, "link")
+        os.symlink(self.root, link)
+        self.assertEqual(self.judge(fp_trust(["  " + link]), "codex"), ("trust", "enter", "trust"), "the same folder by another name")
+
+    def test_synthetic_layouts(self):
+        self.scope("`src/`")
+        self.allowed(fp_edit("src/widget.py"), "src/widget.py")
+        self.allowed(fp_box("⏺ Write(src/new.py)", "src/new.py", "Do you want to create new.py?", title="Create file"), "src/new.py")
+        self.allowed(fp_box("", "src/new.py", "Do you want to make this edit to new.py?"), "src/new.py")
+        rows = "\n".join(" %d  ctx = %d" % (i, i) for i in range(2, 22))
+        self.allowed(fp_box("⏺ Update(src/widget.py)", "src/widget.py", "Do you want to make this edit to widget.py?", rows), "src/widget.py")
+        self.allowed(fp_edit(self.root + "/src/widget.py"), "src/widget.py")
+        self.allowed(fp_edit("src/widget.py") + "\n   \n\n", "src/widget.py")
+        for screen in (
+            capture(44).replace("⏺ Write(", "⏺ Update("),
+            fp_box("⏺ Update(src/new.py)", "src/new.py", "Do you want to create new.py?", title="Create file"),
+            fp_box("⏺ Update(src/new.py)", "src/new.py", "Do you want to create new.py?"),
+            fp_box("⏺ Update(src/widget.py)", "src/widget.py", "Do you want to make this edit to widget.py?", opt1=" ❯ 1. Yes, allow all edits during this session"),
+            fp_edit("src/widget.py").replace("switch to accept edits", "allow all edits"),
+            fp_edit("src/widget.py").replace(" ❯ 1. Yes\n", "   1. Yes\n").replace("   3. No", " ❯ 3. No"),
+            fp_edit("src/widget.py").replace("\n src/widget.py\n", "\n src/widget.py\n src/other.py\n"),
+            "\n".join(fp_edit("src/widget.py").split("\n")[5:]),
+            fp_edit("src/widget.py").replace(" 1 +new = 1\n", " 1 +new = 1\n continued text\n"),
+            "Edit file: src/new.py\nDo you want to make this edit to new.py?\n❯ 1. Yes",
+            fp_edit("src/widget.py", "other.py"),
+            "Do you want to make this edit to widget.py?\n❯ 1. Yes",
+            fp_box("⏺ Update(src/widget.py)", "src/private.py", "Do you want to make this edit to private.py?"),
+            "⏺ Update(src/widget.py)\n⏺ Bash(echo hello)\nDo you want to proceed?\n❯ 1. Yes",
+            fp_edit("src/widget.py") + "\n  some text below the dialog",
+            fp_box("⏺ Update(scripts/foo.sh)", "scripts/foo.sh", "Do you want to make this edit to foo.sh?", "⏺ Update(src/foo.sh)"),
+            fp_box("⏺ Update(src/x.py)", "src/x.py", "Do you want to make this edit to x.py?", " 3 +⏺ Update(src/foo.sh)"),
+            fp_box("⏺ Update(src/x.py)", "src/x.py", "Do you want to make this edit to x.py?",
+                   "⏺ Update(src/foo.sh)\n\n%s\n Edit file\n src/foo.sh\n%s" % (FP_RULE, FP_DASH)),
+            fp_box("⏺ Update(src/x.py)", "src/x.py", "Do you want to make this edit to x.py?",
+                   "".join(" %d +x\n" % i for i in (3, 4, 5, 6)) + FP_DASH + "\n Do you want to make this edit to x.py?\n ❯ 1. Yes"),
+            "⏺ Update(src/a.py)\n\n" + fp_edit("src/widget.py"),
+            "",
+        ):
+            with self.subTest(screen=screen[-200:]):
+                self.denied(screen)
+
+    def test_control_characters(self):
+        self.scope("`src/`")
+        for bad in ("\x1b[0m", "\x07", "\r", "\x1f", "\x0b"):
+            self.denied(fp_edit("src/widget.py").replace(" Edit file", " Edit file" + bad))
+        self.denied(fp_edit("src/widget.py").replace("src/widget.py", "src/\x1b[1mwidget.py"))
+        self.denied(fp_trust(["  " + self.root], extra="\x1b[0m"), agent="codex")
+
+    def test_paths_outside_or_protected(self):
+        self.scope("`src/`, `.claude/`, `.git/`, `config/`, `handoffs/`")
+        for path in ("other.py", "src/../src/widget.py", ".claude/rules.md", ".git/info/exclude", "config/settings.py",
+                     "config/settings.local.json", "config/.env.local", "config/server.pem", "config/server.key",
+                     "config/jarvis.conf", "config/Jarvis.conf", "config/.ENV", "handoffs/OPEN.md", "src/escape/new.py",
+                     "src/escape/back/widget.py", "src/hidden/new.py", "src/alias.py", self.out + "/new.py", "src/a;b.py",
+                     "src/$x.py"):
+            with self.subTest(path=path):
+                self.denied(fp_edit(path))
+
+    def test_case_folded_exclusions(self):
+        os.link(os.path.join(self.root, "src/private.py"), os.path.join(self.root, "src/hard.py"))
+        for may, must, path in (("`src/`", "`src/secret.py`", "src/Secret.py"), ("`src/`", "`SRC/`", "src/widget.py"),
+                                ("`src/widget.py`", "none", "src/Widget.py"), ("`src/`", "`src/private.py`", "src/hard.py"),
+                                ("`src/`", "`src/escape/`", "src/escape/x.py")):
+            with self.subTest(must=must, path=path):
+                self.scope(may, must)
+                self.denied(fp_edit(path))
+
+    def test_scope_parsing(self):
+        for scope in ("`src/`\n- May touch: `src/`", "src/ and more", "`src/` `x`", "", "none"):
+            self.scope(scope)
+            self.denied(fp_edit("src/widget.py"))
+        self.scope("new files in `src/`")  # prose around a grant grants nothing
+        self.denied(fp_edit("src/widget.py"))
+        self.scope("`src/`", "root `src/widget.py` itself")  # as an exclusion it still excludes
+        self.denied(fp_edit("src/widget.py"))
+        self.scope("src/widget.py")  # a bare path, no prose
+        self.allowed(fp_edit("src/widget.py"), "src/widget.py")
+        write(os.path.join(self.root, self.BRIEF), "## Scope\n- May touch: `src/`\n## Scope\n- May touch: `src/`\n")
+        self.denied(fp_edit("src/widget.py"))
+        os.unlink(os.path.join(self.root, self.BRIEF))
+        self.denied(fp_edit("src/widget.py"))
+
+    def test_handoff_edits(self):
+        mine = os.path.join(self.root, "handoffs/mine.md")
+        self.scope("`handoffs/mine.md`")
+        write(mine, "# phase\nstatus: blocked\nbrief: %s\n" % self.BRIEF)
+        self.allowed(fp_edit("handoffs/mine.md"), "handoffs/mine.md")
+        self.scope("`handoffs/`")
+        self.denied(fp_edit("handoffs/mine.md"))  # only as a listed file
+        self.scope("`handoffs/mine.md`")
+        write(mine, "# phase\nbrief: handoffs/briefs/other.md\n")
+        self.denied(fp_edit("handoffs/mine.md"))
+        write(mine, "# phase\nbrief: %s\nbrief: %s\n" % (self.BRIEF, self.BRIEF))
+        self.denied(fp_edit("handoffs/mine.md"))
+        write(mine, "# phase\nbrief: %s\n" % self.BRIEF)
+        old = int(self.spawned) - 50
+        os.utime(mine, (old, old))
+        self.denied(fp_edit("handoffs/mine.md"))  # written before this run
+        os.utime(mine, None)
+        self.scope("`handoffs/new.md`")
+        self.denied(fp_edit("handoffs/new.md"))  # unknown: wakes
+        self.scope("`handoffs/briefs/fp.md`")
+        self.denied(fp_edit("handoffs/briefs/fp.md"))
+        self.spawned = "soon"
+        self.scope("`handoffs/mine.md`")
+        self.denied(fp_edit("handoffs/mine.md"))
+
+    def test_tail_matches(self):
+        full = fp_edit("src/widget.py")
+        tail15 = "\n".join(full.split("\n")[-15:])
+        moved = full.replace("+new = 1", "+newer = 1")
+        cases = [(full, tail15, True), (full, "\n".join(moved.split("\n")[-15:]), False), (full, "", False),
+                 (tail15, full, False), (full, full, True), ("", "x", False), ("a\nb", "b", True), ("a\nb\n", "b", False),
+                 ("a\nb", "b\n", False), ("a\nb", "a", False)]
+        for screen, seen, want in cases:
+            self.assertIs(prompt_guard.tail_matches(screen, seen), want, (screen[-40:], seen[-40:]))
+            p = bash_fn('[ -n "$2" ] && [ "$(printf \'%s\\n\' "$1" | tail -n "$(printf \'%s\\n\' "$2" | wc -l | tr -d \' \')")" = "$2" ]',
+                        screen, seen, check=False)
+            self.assertEqual(p.returncode == 0, want, "watch.sh's re-read check: %r" % seen[-40:])
+
+    def test_screen_text(self):
+        raw = "a  \nb\t\r\n\n  c \x0b\n\n\n"
+        self.assertEqual(prompt_guard.screen_text(raw), "a\nb\n\n  c")
+        p = bash_fn('x=$(printf \'%s\' "$1" | sed -e \'s/[[:space:]]*$//\'); printf \'%s\' "$x"', raw)
+        self.assertEqual(p.stdout.decode(), prompt_guard.screen_text(raw))
+
+    def test_heredoc_is_the_source(self):
+        """The ported body is the heredoc's, line for line, apart from the documented seams."""
+        src = (LIB / "jarvis_core/prompt_guard.py").read_text(encoding="utf-8")
+        for line in GUARD_HEREDOC.split("\n"):
+            s = line.strip()
+            if not s or s in ('print("trust\\tenter\\ttrust")', "sys.exit(0)", "sys.exit(1)", "def deny():", "import os, re, sys",
+                              "root, brief, agent, spawned, screen = sys.argv[1:]", "content = Path(brief).read_text()",
+                              'print("edit\\tenter\\t" + os.path.relpath(lexical, root))', "from pathlib import Path"):
+                continue
+            self.assertIn(s, src, "watch.sh's guard line missing from prompt_guard.py")
+
+
+WATCH_PRELUDE = ('cd "$1" || exit 1; ROOT=$2; ROOTP=$3; shift 3; H=handoffs; STATE=handoffs/.jarvis; OPEN=handoffs/OPEN.md; '
+                 '. "$L/runs.sh"; . "$L/watch.sh"\n')
+
+
+def watch_ctx(root, rootp=None, **config):
+    cfg = {"JARVIS_FASTPATH": "trust edit nudge"}
+    cfg.update(config)
+    return context.Context(root, rootp or os.path.realpath(root), "handoffs/OPEN.md", "fakeh", "lead", "", os.path.join(root, "jh"),
+                           os.path.join(root, "cc"), BASH, os.path.join(root, "handoffs/bin/jarvis"), root, str(LIB), [],
+                           context.Config(cfg))
+
+
+class WatchBase(ProcTemp):
+    def setUp(self):
+        ProcTemp.setUp(self)
+        self.root = os.path.join(os.path.realpath(self.tmp), "repo")
+        os.makedirs(os.path.join(self.root, "handoffs/.jarvis"))
+        self.ctx = watch_ctx(self.root)
+        self.state = self.ctx.state
+
+    def sh(self, script, *args, ctx=None, check=True):
+        ctx = ctx or self.ctx
+        return bash_fn(WATCH_PRELUDE + script, self.root, ctx.root, ctx.rootp, *args, check=check)
+
+    def py_ack(self, tok):
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                rc = watch.watch_pending_ack(self.ctx, tok)
+            err = ""
+        except Die as e:
+            rc, err = e.code, "jarvis: %s\n" % e.msg
+        return rc, out.getvalue(), err
+
+
+class WatchHandoffTest(WatchBase):
+    CHECKS = [
+        ("## Checks run\n- all passed\n", False),
+        ("## Checks run\nRESULTS PENDING\n", True),
+        ("## Checks run\n- selftest: results pending (full_brew2)\n", True),
+        ("## Checks run\n  * TBD  \n", True),
+        ("## Checks run\n+ todo\n", True),
+        ("## Checks run\n- In progress...\n", True),
+        ("## Checks run\n- in progress\n", True),
+        ("## Checks run\n- running...\n", True),
+        ("## Checks run\n- running\n", False),
+        ("## Checks run\n\n   \n## Notes\nx\n", True),
+        ("## Checks run\n", True),
+        ("## Checks run   \n- ok\n", False),
+        ("## Checks run (partial)\n", False),
+        ("## Checks\nTBD\n", False),
+        ("no heading at all\n", False),
+        ("## Checks run\n- ok\n## Notes\nchecks pending\n", False),
+        ("## Checks run\n- pending review: ok\n", False),
+        ("## Checks run\n- check_pending\n", True),
+        ("## Checks run\r\n- ok\r\n", False),
+        ("## Checks run\n- caf\xe9 tbd\n", False),
+    ]
+
+    def test_checks_pending_parity(self):
+        f = os.path.join(self.root, "handoffs/h.md")
+        for body, want in self.CHECKS:
+            with self.subTest(body=body):
+                write(f, "# t\nstatus: done\nbrief: x\n\n" + body)
+                self.assertIs(watch.handoff_checks_pending(f), want)
+                self.assertEqual(self.sh('handoff_checks_pending "$1"', f, check=False).returncode == 0, want)
+        self.assertFalse(watch.handoff_checks_pending(os.path.join(self.root, "handoffs/none.md")))
+
+    def since(self, value, brief="handoffs/briefs/x.md", epoch="0", status="done", name="2026-10-20-1200-h.md", ctx=None, extra=""):
+        ctx = ctx or self.ctx
+        h = os.path.join(self.root, "handoffs")
+        for n in os.listdir(h):
+            if n.endswith(".md"):
+                os.unlink(os.path.join(h, n))
+        write(os.path.join(h, name), "# t\nstatus: %s\nbrief: %s\n%s" % (status, value, extra))
+        got = watch.handoff_since(ctx, brief, epoch)
+        self.assertEqual(self.sh('handoff_since "$1" "$2"', brief, epoch, ctx=ctx, check=False).returncode == 0, got,
+                         "handoff_since parity: brief: %s" % value)
+        return got
+
+    def test_since_selftest_cases(self):
+        R = self.root
+        for v in ("handoffs/briefs/x.md", "./handoffs/briefs/x.md", "`handoffs/briefs/x.md` (rerun)", '"handoffs/briefs/x.md"',
+                  R + "/handoffs/briefs/x.md", R + "/handoffs/briefs/x.md (rerun)", "/handoffs/briefs/x.md",
+                  "//handoffs/briefs/x.md", "//handoffs/briefs/x.md (rerun)", "handoffs/briefs/x.md, again", "handoffs/briefs/x.md\t# note"):
+            self.assertTrue(self.since(v), v)
+        for v in ("handoffs/briefs/x.md.old", R + "/handoffs/briefs/x.md.old", "handoffs/briefs/y.md", R + "/handoffs/briefs/y.md",
+                  self.tmp + "/other/repo/handoffs/briefs/x.md", "handoffs/briefs/x.mdx", "handoffs/briefs/x.md-2", "handoffs/briefs/x.md_b",
+                  "", "x.md", "sub/handoffs/briefs/x.md"):
+            self.assertFalse(self.since(v), v)
+        self.assertTrue(self.since("handoffs/briefs/x.md", brief="./handoffs/briefs/x.md"))
+        self.assertFalse(self.since("handoffs/briefs/x.md", brief=""))
+
+    def test_since_root_and_rootp(self):
+        link = os.path.join(os.path.realpath(self.tmp), "link")
+        os.symlink(self.root, link)
+        ctx = watch_ctx(link, self.root)
+        for v, want in ((self.root + "/handoffs/briefs/x.md", True), (self.root + "/handoffs/briefs/x.md (rerun)", True),
+                        (self.root + "/handoffs/briefs/x.md.old", False), (self.root + "/handoffs/briefs/y.md", False),
+                        (link + "/handoffs/briefs/x.md", True)):
+            self.assertIs(self.since(v, ctx=ctx), want, v)
+
+    def test_since_skips_and_mtime(self):
+        for name in ("OPEN.md", "OPEN.team.md", "OPEN-b.md", "TEMPLATE.md", "JARVIS.md", "LESSONS.md", "NOTES.md", ".hidden.md", "h.txt"):
+            self.assertFalse(self.since("handoffs/briefs/x.md", name=name), name)
+        self.assertTrue(self.since("handoffs/briefs/x.md", name="open.md"))
+        self.assertFalse(self.since("handoffs/briefs/x.md", extra="## Checks run\nRESULTS PENDING\n"))
+        self.assertFalse(self.since("handoffs/briefs/x.md", status="done (with notes)", extra="## Checks run\nTBD\n"))
+        self.assertTrue(self.since("handoffs/briefs/x.md", status="blocked", extra="## Checks run\nTBD\n"))
+        self.assertTrue(self.since("handoffs/briefs/x.md", status="doneish", extra="## Checks run\nTBD\n"))
+        self.assertTrue(self.since("handoffs/briefs/x.md", extra="## Checks run\n- all passed\n"))
+        f = os.path.join(self.root, "handoffs/h.md")
+        for epoch, want in ((1000, True), (999, True), (1001, False), ("1000", True), ("x", False), ("", False)):
+            self.since("handoffs/briefs/x.md", name="h.md")
+            os.utime(f, (1000, 1000))
+            self.assertEqual(watch.handoff_since(self.ctx, "handoffs/briefs/x.md", epoch), want, epoch)
+            self.assertEqual(self.sh('handoff_since "$1" "$2"', "handoffs/briefs/x.md", str(epoch), check=False).returncode == 0, want)
+
+    def test_names_and_fastpath(self):
+        for name, want in (("OPEN.md", False), ("OPEN.team.md", False), ("OPEN-x.md", False), ("TEMPLATE.md", False),
+                           ("JARVIS.md", False), ("LESSONS.md", False), ("NOTES.md", False), ("open.md", True),
+                           ("2026-12-06-1906-x.md", True), ("OPENER.md", True)):
+            self.assertIs(watch.is_handoff_name(name), want, name)
+        for value in ("trust edit nudge", "edit", "", "trusted edits", " edit ", "nudge\tedit", "trust  edit"):
+            for word in ("edit", "trust", "nudge"):
+                ctx = watch_ctx(self.root, JARVIS_FASTPATH=value)
+                p = bash_fn('JARVIS_FASTPATH=$1; . "$L/watch.sh"; fastpath_on "$2"', value, word, check=False)
+                self.assertEqual(watch.fastpath_on(ctx, word), p.returncode == 0, (value, word))
+
+
+class WatchEventTest(WatchBase):
+    LINES = [
+        '{"t":900,"kind":"working","run":"r1"}',
+        '{"t":1000,"kind":"working","run":"r1","invocation":"1","generation":"g1"}',
+        '{"t":1005,"kind":"stop","run":"r2"}',
+        'not json at all',
+        '{"t":1010,"kind":"permission","run":"r1","generation":"g2"}',
+        '{"t":1020,"kind":"bogus","run":"r1"}',
+        '{"t": 1030,"kind":"stop","run":"r1"}',
+        '{"t":1015,"kind":"stop","run":"r1","generation":"g10"}',
+        '{"t":1016,"kind":"waiting","run":"r1x"}',
+        '{"kind":"stop","t":1040,"run":"r1"}',
+    ]
+
+    def record(self, run, **kv):
+        records.RecordStore(self.state).update(run, list(kv.items()))
+
+    def both(self, run, gen=""):
+        got = watch.watch_event(self.ctx, run, gen)
+        out = self.sh('watch_event "$1" "$2"', run, gen).stdout.decode().rstrip("\n")
+        self.assertEqual(" ".join(got) if got else "", out, (run, gen))
+        return got
+
+    def test_parity(self):
+        self.record("r1", brief="handoffs/briefs/x.md", agent="claude", spawned="1000")
+        os.makedirs(os.path.join(self.state, "events"))
+        f = os.path.join(self.state, "events/x.jsonl")
+        write(f, "\n".join(self.LINES) + "\n")
+        self.assertEqual(self.both("r1"), ("1015", "stop", "1000", "8"))
+        self.assertEqual(self.both("r1", "g1"), ("1000", "working", "1000", "2"))
+        self.assertEqual(self.both("r1", "g2"), ("1010", "permission", "1000", "5"))
+        self.assertEqual(self.both("r1", "g10"), ("1015", "stop", "1000", "8"))
+        self.assertIsNone(self.both("r1", "g3"))
+        self.assertIsNone(self.both("r2"), "r2 has no record: no agent")
+        self.record("r2", brief="handoffs/briefs/x.md", agent="codex", spawned="1001")
+        self.assertEqual(self.both("r2"), ("1005", "stop", "1001", "3"))
+        self.record("r2", spawned="1006")
+        self.assertIsNone(self.both("r2"), "an event before the spawn is the old worker's")
+        self.record("r2", spawned="soon")
+        self.assertEqual(self.both("r2"), ("1005", "stop", "0", "3"))
+        for agent in ("aider", "", "Claude"):
+            self.record("r1", agent=agent)
+            self.assertIsNone(self.both("r1"), agent)
+        self.record("r1", agent="agy", brief="")
+        self.assertIsNone(self.both("r1"))
+        self.record("r1", brief="handoffs/briefs/none.md")
+        self.assertIsNone(self.both("r1"))
+        write(f, '{"t":0,"kind":"working","run":"r0"}\n{"t":007,"kind":"stop","run":"r0"}')
+        self.record("r0", brief="x.md", agent="opencode", spawned="0")
+        self.assertEqual(self.both("r0"), ("007", "stop", "0", "2"))
+        self.record("r9", brief="handoffs/briefs/x.md/", agent="claude", spawned="1")
+        self.assertEqual(self.both("r9"), None)
+        write(f, '{"t":5,"kind":"waiting","run":"r9"}\n')
+        self.assertEqual(self.both("r9"), ("5", "waiting", "1", "1"))
+
+    def test_slug(self):
+        for brief in ("handoffs/briefs/x.md", "x", "a/.md", "a/b.md/", ".md", "", "a.md.md"):
+            want = bash_fn('basename "${1:-@}" .md', brief).stdout.decode().rstrip("\n")
+            self.assertEqual(watch._brief_slug(brief), want, brief)
+
+
+class WatchPendingTest(WatchBase):
+    def pending(self):
+        with open(watch.pending_path(self.state), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_put_get_token_parity(self):
+        self.assertEqual(watch.pending_token(self.state), self.sh("pending_token").stdout.decode().strip())
+        self.assertTrue(watch.pending_put(self.state, "1700000000", "prompt stall", "worker a — waiting;\nworker b: café;", "", ""))
+        self.assertEqual(self.pending(), "opened: 1700000000\nkinds: prompt stall\nevents: worker a — waiting; worker b: café;\nnojarvis: \ntold: \n")
+        self.assertEqual(stat.S_IMODE(os.stat(watch.pending_path(self.state)).st_mode), 0o600)
+        self.assertEqual(sorted(os.listdir(self.state)), ["watch.pending"])
+        for key in ("opened", "kinds", "events", "nojarvis", "told", "missing"):
+            self.assertEqual(watch.pending_get(self.state, key), self.sh('pending_get "$1"', key).stdout.decode().rstrip("\n"), key)
+        tok = watch.pending_token(self.state)
+        self.assertEqual(tok, self.sh("pending_token").stdout.decode().strip())
+        self.assertEqual(tok, str(cksum.crc("1700000000|worker a — waiting; worker b: café;")))
+        os.unlink(watch.pending_path(self.state))
+        self.sh('pending_put "$@"', "17", "limit", "one\ntwo\n", "1", "123")
+        for key in ("opened", "kinds", "events", "nojarvis", "told"):
+            self.assertEqual(watch.pending_get(self.state, key), self.sh('pending_get "$1"', key).stdout.decode().rstrip("\n"), key)
+        self.assertEqual(watch.pending_get(self.state, "events"), "one two ")
+        self.assertEqual(watch.pending_token(self.state), self.sh("pending_token").stdout.decode().strip())
+        bash_text = self.pending()
+        watch.pending_put(self.state, "17", "limit", "one\ntwo\n", "1", "123")
+        self.assertEqual(self.pending(), bash_text, "the same bytes as bash's pending_put")
+
+    def test_lock_shape(self):
+        lk = watch.pending_lock(self.state)
+        self.assertEqual((lk.path, lk.stale_sec, lk.tries, lk.interval, lk.stale_each_try, lk.stale_strict),
+                         (os.path.join(self.state, "watch.pending.lock"), 30, 50, 0.1, False, False))
+
+    def ack_both(self, setup, tok):
+        """The same fixture acked by watch.sh and by watch.py: rc, stdout, stderr, files and watch.log agree."""
+        res = []
+        for side in ("bash", "py"):
+            shutil.rmtree(self.state)
+            os.makedirs(self.state)
+            setup()
+            if side == "bash":
+                p = self.sh('watch_pending_ack "$1"', tok, check=False)
+                r = (p.returncode, p.stdout.decode(), p.stderr.decode())
+            else:
+                r = self.py_ack(tok)
+            try:
+                with open(os.path.join(self.state, "watch.log")) as fh:
+                    log = [STAMP.sub("T", x, 1) for x in fh.read().splitlines()]
+            except FileNotFoundError:
+                log = []
+            res.append((r, sorted(os.listdir(self.state)), log))
+        self.assertEqual(res[0], res[1])
+        return res[1]
+
+    def test_ack_parity(self):
+        put = lambda: watch.pending_put(self.state, "100", "prompt stall prompt", "a; b;", "1", "")  # noqa: E731
+        tok = str(cksum.crc("100|a; b;"))
+        r = self.ack_both(put, tok)
+        self.assertEqual(r, ((0, "acknowledged the alerts (%s)\n" % tok, ""), ["watch.log"], ["T\tacked\tprompt,stall\t3"]))
+        r = self.ack_both(put, "123")
+        self.assertEqual(r[0], (1, "", "jarvis: stale ack: alerts arrived after the ones you saw (kept, all of them): run jarvis status again\n"))
+        self.assertEqual(r[1:], (["watch.pending"], []), "a stale ack keeps the batch")
+        r = self.ack_both(lambda: None, tok)
+        self.assertEqual(r, ((0, "no alerts waiting\n", ""), [], []))
+        r = self.ack_both(put, "")
+        self.assertEqual(r[0], (1, "", "jarvis: usage: jarvis watch --ack <token> (jarvis status shows it beside the alerts)\n"))
+        self.assertEqual(r[1], ["watch.pending"])
+
+    def test_ack_lock(self):
+        watch.pending_put(self.state, "100", "prompt", "a;", "", "")
+        tok = watch.pending_token(self.state)
+        lk = os.path.join(self.state, "watch.pending.lock")
+        os.mkdir(lk)
+        orig = watch.pending_lock
+        watch.pending_lock = lambda state: locks.MkdirLock(os.path.join(state, "watch.pending.lock"), 30, tries=3, interval=0.01)
+        try:
+            self.assertEqual(self.py_ack(tok), (1, "", "jarvis: can't lock handoffs/.jarvis/watch.pending.lock: try again\n"))
+            self.assertTrue(os.path.isfile(watch.pending_path(self.state)) and os.path.isdir(lk), "a held lock: nothing touched")
+            old = time.time() - 31
+            os.utime(lk, (old, old))
+            self.assertEqual(self.py_ack(tok), (0, "acknowledged the alerts (%s)\n" % tok, ""), "a 30 s old lock is stale")
+            self.assertFalse(os.path.exists(lk) or os.path.exists(watch.pending_path(self.state)))
+        finally:
+            watch.pending_lock = orig
+
+
+class WatchRunningTest(WatchBase):
+    def owner(self, pid, start):
+        write(os.path.join(self.state, "watch.owner.json"), json.dumps({"job": "w", "pid": pid, "start": start, "generation": "g"}))
+
+    def pidfile(self, text):
+        write(os.path.join(self.state, "watch.pid"), text)
+
+    def bash_running(self):
+        return self.sh("watch_running", check=False).returncode == 0
+
+    def test_owner_and_pid_files(self):
+        self.assertIsNone(watch.watch_running(self.ctx))
+        p = self.spawn("sleep", "30")
+        st = procs.lstart_of(p.pid)
+        self.owner(p.pid, st)
+        self.assertEqual(watch.watch_running(self.ctx), p.pid)
+        if shutil.which("jq"):
+            self.assertTrue(self.bash_running())
+        self.owner(str(p.pid), st)
+        self.assertEqual(watch.watch_running(self.ctx), p.pid)
+        self.owner(p.pid, "Mon_Jan_1_00:00:00_2001")
+        self.assertIsNone(watch.watch_running(self.ctx), "a reused PID is not the owner")
+        self.owner(None, st)
+        self.assertIsNone(watch.watch_running(self.ctx))
+        write(os.path.join(self.state, "watch.owner.json"), "{not json")
+        self.assertIsNone(watch.watch_running(self.ctx))
+        self.pidfile("%d %s\n" % (p.pid, st))
+        self.assertEqual(watch.read_watch_pid(self.state), (str(p.pid), st))
+        self.assertEqual(watch.watch_running(self.ctx), p.pid)
+        self.pidfile("%d Mon_Jan_1_00:00:00_2001\n" % p.pid)
+        self.assertIsNone(watch.watch_running(self.ctx), "same PID, another start: not our watcher")
+        self.pidfile("%d\n" % p.pid)
+        self.assertIsNone(watch.watch_running(self.ctx), "a bare PID whose command isn't jarvis watch")
+        self.assertFalse(self.bash_running())
+        for text in ("", "\n", "abc", "-1", " %d" % p.pid):
+            self.pidfile(text)
+            self.assertIsNone(watch.watch_running(self.ctx), repr(text))
+        p.kill()
+        p.wait()
+        self.pidfile("%d %s\n" % (p.pid, st))
+        self.assertIsNone(watch.watch_running(self.ctx), "a dead watcher")
+
+    def test_legacy_bash_watcher(self):
+        p = self.spawn(PY, "-c", "import time; time.sleep(30)", "jarvis", "watch")
+        self.pidfile("%d\n" % p.pid)
+        self.assertEqual(watch.read_watch_pid(self.state), (str(p.pid), ""))
+        self.assertEqual(watch.watch_running(self.ctx), p.pid)
+        self.assertTrue(self.bash_running())
+        self.owner(p.pid, "Mon_Jan_1_00:00:00_2001")  # a stale owner falls through to watch.pid
+        self.assertEqual(watch.watch_running(self.ctx), p.pid)
+
+    def test_pid_line(self):
+        line = watch.watch_pid_line()
+        self.assertEqual(line, "%d %s" % (os.getpid(), procs.lstart_of(os.getpid())))
+        self.pidfile(line + "\n")
+        self.assertEqual(watch.watch_running(self.ctx), os.getpid())
+
+    def test_pkg_stamps(self):
+        self.assertIn("watch.py", watch.pkg_stamps())
+        self.assertIn("cli.py", watch.pkg_stamps())
+        pkg = self.path("pkg")
+        shutil.copytree(str(LIB / "jarvis_core"), pkg, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        a = watch.pkg_stamps(pkg)
+        self.assertEqual(sorted(a), sorted(n for n in os.listdir(pkg) if n.endswith(".py")))
+        self.assertEqual(a, watch.pkg_stamps(pkg))
+        os.makedirs(os.path.join(pkg, "__pycache__"))
+        write(os.path.join(pkg, "__pycache__/x.py"))
+        write(os.path.join(pkg, "notes.txt"))
+        self.assertEqual(a, watch.pkg_stamps(pkg), "only the package's own .py files")
+        with open(os.path.join(pkg, "watch.py"), "a") as fh:
+            fh.write("\n")
+        b = watch.pkg_stamps(pkg)
+        self.assertNotEqual(a["watch.py"], b["watch.py"])
+        f = os.path.join(pkg, "cli.py")
+        shutil.copy2(f, f + ".new")
+        st = os.stat(f)
+        os.replace(f + ".new", f)
+        os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.assertNotEqual(b["cli.py"], watch.pkg_stamps(pkg)["cli.py"], "replaced with the same mtime and size")
+        write(os.path.join(pkg, "budget.py"))
+        self.assertIn("budget.py", watch.pkg_stamps(pkg))
 
 
 class ZZPycacheTest(unittest.TestCase):

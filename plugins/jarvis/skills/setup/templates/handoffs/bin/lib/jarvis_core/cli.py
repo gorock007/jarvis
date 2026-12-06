@@ -6,7 +6,7 @@ import sys
 import time
 
 from jarvis_core import Die
-from jarvis_core import bridge, caps, cksum, context, fsutil, gitio, handoff, locks, logs, merge, models, openmd, procs, records, runs, textio  # noqa: F401
+from jarvis_core import bridge, caps, cksum, context, fsutil, gitio, handoff, locks, logs, merge, models, openmd, procs, prompt_guard, records, runs, textio, watch  # noqa: F401
 
 # set by bin/jarvis for itself, not settings: a fresh bash in the checkout sets them its own way
 RUNTIME = ("JARVIS_CALLER_PWD",)
