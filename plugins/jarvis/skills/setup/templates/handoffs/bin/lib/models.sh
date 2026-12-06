@@ -92,6 +92,10 @@ models_claude_bin() { # the ids an installed Claude Code ships with, from the fi
   done
 }
 
+models_has_saved() { # models_has_saved <cli>: models.seen already holds a row for it
+  [ -f "$STATE/models.seen" ] && awk -F '\t' -v c="$1" '$1 == c {f = 1; exit} END {exit !f}' "$STATE/models.seen"
+}
+
 # models_list <dir>: <dir>/now gets "<cli> TAB <id>" for each CLI it could list, <dir>/listed
 # those CLIs, <dir>/notes "<cli> TAB <how it was listed or why it wasn't>". Not installed: skipped.
 # shellcheck disable=SC2086 # $static is a space-separated list of ids, split on purpose
@@ -110,11 +114,14 @@ models_list() {
           out=$(models_run codex debug models 2>/dev/null | jq -r '.models[]? | select((.visibility // "list") == "list") | .slug // empty' 2>/dev/null | models_ids)
           how="codex debug models"
         fi
-        [ -n "$out" ] || { out=$(printf '%s\n' $static | models_ids)
-          how="can't be checked automatically (codex debug models$(command -v jq >/dev/null 2>&1 || echo ' needs jq')): ids from JARVIS_MODELS_codex"; } ;;
+        [ -n "$out" ] || { if models_has_saved codex; then
+            how="couldn't list now (codex debug models $(command -v jq >/dev/null 2>&1 && echo failed || echo 'needs jq')); last saved list kept"
+          else out=$(printf '%s\n' $static | models_ids)
+            how="can't be checked automatically (codex debug models$(command -v jq >/dev/null 2>&1 || echo ' needs jq')): ids from JARVIS_MODELS_codex"
+          fi; } ;;
       agy|opencode) out=$(models_run "$c" models 2>/dev/null | models_ids); how="$c models"
-        [ -n "$out" ] || { out=$(printf '%s\n' $static | models_ids)
-          how="couldn't list now ($c models failed); last saved list kept"
+        [ -n "$out" ] || { how="couldn't list now ($c models failed); last saved list kept"
+          models_has_saved "$c" || out=$(printf '%s\n' $static | models_ids)
           [ -z "$out" ] || how="couldn't list ($c models failed): ids from JARVIS_MODELS_$c"; } ;;
     esac
     printf '%s\t%s\n' "$c" "$how" >> "$d/notes"

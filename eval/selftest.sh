@@ -2365,6 +2365,13 @@ gone: codex gpt-5.6-terra — still mapped to light in jarvis.conf; accept a rep
 
     : > "$md/opencode.fail"; out=$($J models check 2>&1); rc=$?
     [ $rc = 0 ] && ! printf '%s\n' "$out" | grep -q '^gone: opencode' && printf '%s\n' "$out" | grep -q '^note: opencode: couldn.t list now'; check "a CLI that fails to list: no gone lines, a note, exit 0" $?
+    cp "$md/codex" "$tmp/codex.ok"; printf '#!/bin/sh\n[ "$1 $2" = "debug models" ] && exit 1\n' > "$md/codex"
+    out=$($J models check 2>&1); rc=$?
+    [ $rc = 0 ] && ! printf '%s\n' "$out" | grep -Eq '^(gone|new): codex' && printf '%s\n' "$out" | grep -q '^note: codex: couldn.t list now'; check "codex debug models fails with a saved list: kept, no gone/new lines, a note" $?
+    cp handoffs/.jarvis/models.seen "$tmp/seen.keep"; grep -v '^codex	' "$tmp/seen.keep" > handoffs/.jarvis/models.seen
+    out=$(JARVIS_MODELS_codex='gpt-6-sol' $J models 2>&1); rc=$?
+    [ $rc = 0 ] && printf '%s\n' "$out" | grep -q '^codex — .*ids from JARVIS_MODELS_codex' && row gpt-6-astra top; check "…with nothing saved yet, the static JARVIS_MODELS_codex list is still the fallback" $?
+    cp "$tmp/seen.keep" handoffs/.jarvis/models.seen; cp "$tmp/codex.ok" "$md/codex"; chmod +x "$md/codex"
     rm -f "$md/opencode.fail" "$md/agy"; out=$($J models 2>&1); rc=$?
     [ $rc = 0 ] && ! printf '%s\n' "$out" | grep -q '^agy' && ! $J models check 2>&1 | grep -q '^gone: agy'; check "a CLI that isn't installed is skipped silently, its ids kept" $?
 
