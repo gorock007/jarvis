@@ -26,6 +26,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 HERE = Path(__file__).resolve().parent
 TPL = HERE.parent / "plugins/jarvis/skills/setup/templates"
@@ -2678,8 +2679,325 @@ class CapsBinTest(CapsBase):
         self.assertEqual(out, "claim|opus|0|b c|e| rc=7\n")
 
 
-WATCH_SH = (LIB / "watch.sh").read_text(encoding="utf-8")
-GUARD_HEREDOC = re.search(r"<<'PY'\n(.*?\n)PY\n", WATCH_SH, re.S).group(1)
+# lib/watch.sh's watcher functions as bash ran them before P5b moved the watcher to the core
+# (lib/jarvis_core/watch.py and prompt_guard.py): the parity reference, frozen here, as OLD_RUNS is.
+OLD_WATCH = r'''
+fastpath_on() { case " $JARVIS_FASTPATH " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+
+# Return kind<TAB>key<TAB>path only for a fully recognized, allowlisted prompt.
+# Python supplies realpath (including missing files below symlinked parents). Missing
+# Python, malformed scope, truncated headers and unknown UI shapes all fail closed.
+watch_prompt_action() { # $1 run, $2 screen
+  local agent brief screen=$2
+  agent=$(run_get "$1" agent); brief=$(run_get "$1" brief)
+  [ "$(run_get "$1" state)" = running ] && [ -f "$brief" ] && have python3 || return 1
+  case "$agent" in codex) fastpath_on trust ;; claude) fastpath_on edit ;; *) return 1 ;; esac || return 1
+  # detection saw watch_tick's WATCH_READ_LINES rows; the edit attempt alone re-reads 80, for
+  # the header above a full diff. A failed read is an empty screen, which fails closed. The
+  # re-read must end with the very rows detection saw (the dedupe key comes from them): if the
+  # screen moved between the reads, fail closed and let the prompt path wake Jarvis once.
+  if [ "$agent" = claude ]; then
+    screen=$(host read "$1" 80 2>/dev/null | sed -e 's/[[:space:]]*$//')
+    [ -n "$2" ] && [ "$(printf '%s\n' "$screen" | tail -n "$(printf '%s\n' "$2" | wc -l | tr -d ' ')")" = "$2" ] || return 1
+  fi
+  python3 -I - "$ROOTP" "$brief" "$agent" "$(run_get "$1" spawned)" "$screen" <<'PY'
+import os, re, sys
+from pathlib import Path
+
+root, brief, agent, spawned, screen = sys.argv[1:]
+def deny():
+    sys.exit(1)
+
+# Do not interpret terminal escape/control sequences as a path or an approval.
+if any(ord(c) < 32 and c not in "\n\t" for c in screen):
+    deny()
+raw_lines = [s.rstrip() for s in screen.splitlines()]
+# Both layouts below are copied from live screens (Claude Code 2.1.311, Codex
+# 0.157.1; eval/terminals/41-48). Any other shape, wording or width fails closed.
+if agent == "codex":
+    # The trust prompt is a full screen of its own: blank rows, then exactly
+    #   Folder access / <checkout path, maybe wrapped> / blank / the paragraph /
+    #   blank / › 1. Trust and continue / 2. Quit / blank / enter continue · esc quit
+    rows = raw_lines
+    while rows and not rows[0]:
+        rows = rows[1:]
+    gaps = [i for i, s in enumerate(rows) if not s]
+    if len(gaps) != 3 or rows[0] != "  Folder access" or gaps[0] < 2:
+        deny()
+    folder, para, menu, foot = rows[1:gaps[0]], rows[gaps[0] + 1:gaps[1]], rows[gaps[1] + 1:gaps[2]], rows[gaps[2] + 1:]
+    text = "Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. " \
+        "Folder settings can run code automatically, even without a model request. " \
+        "Continue only if you trust these files. Your trust decision will be saved."
+    if any(not s.startswith("  ") or s[2:3] == " " for s in folder + para) or " ".join(s[2:] for s in para) != text \
+            or menu != ["› 1. Trust and continue", "  2. Quit"] or foot != ["  enter continue · esc quit"]:
+        deny()
+    # A wrapped path is split mid-word, so its rows join with nothing between them.
+    shown = "".join(s[2:] for s in folder)
+    try:
+        if not os.path.isabs(shown) or not os.path.samefile(shown, root):
+            deny()
+    except OSError:
+        deny()
+    # Trust highlighted: Enter confirms it. A digit only moves the highlight in
+    # this menu, so with Quit highlighted nothing is sent (the menu check above).
+    print("trust\tenter\ttrust")
+    sys.exit(0)
+
+# Claude's edit dialog ends the screen, nothing in a box or gutter:
+#   ⏺ Update|Write(<path>)        the tool header, if it hasn't scrolled off
+#   ──────────                    full-width rule
+#    Edit file | Create file | Overwrite file
+#    <path>                       one row; a long one is shortened to …<tail>
+#   ╌╌╌╌╌╌╌╌╌╌                    then diff rows, then ╌╌╌╌╌╌╌╌╌╌ again
+#    Do you want to make this edit to <name>? | create <name>? | overwrite <name>?
+#    ❯ 1. Yes / 2. Yes, and switch to accept edits (…) / 3. No / blank / footer
+# The path comes only from the row under the title. Diff rows are untrusted text,
+# but each starts with its line number or, wrapped, with 3+ spaces, so none can
+# pass for a rule or title row (column 0 or 1).
+kinds = {"Edit file": ("Update", r"make this edit to"), "Create file": ("Write", r"create"),
+         "Overwrite file": ("Write", r"overwrite")}
+tail = raw_lines
+while tail and not tail[-1]:
+    tail = tail[:-1]
+if len(tail) < 12 or tail[-1] != " Esc to cancel · Tab to amend" or tail[-2] != "":
+    deny()
+end = len(tail) - 2
+opts = [i for i in range(end) if tail[i].startswith(" ❯ 1. ")]
+if len(opts) != 1 or tail[end - 1] != "   3. No":
+    deny()
+idx = opts[0] - 1   # the question, and the only prompt-like row on the screen
+if any(re.search(r"(?i)would you like|do you want|bash command|allow once", s) for i, s in enumerate(tail) if i != idx):
+    deny()
+option2 = " ".join(s.strip() for s in tail[opts[0] + 1:end - 1])
+if tail[opts[0]] != " ❯ 1. Yes" or not tail[opts[0] + 1].startswith("   2. ") \
+        or any(not s.startswith("      ") for s in tail[opts[0] + 2:end - 1]) \
+        or option2 != "2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)":
+    deny()
+low = idx - 1
+if low < 5 or not re.fullmatch(r"╌{20,}", tail[low]):
+    deny()
+high = low - 1
+while high >= 0 and re.match(r" {0,6}\d+(?: |$)| {3,}\S", tail[high]):
+    # A row that echoes a tool header or dialog title is not trusted as plain diff.
+    if re.search(r"⏺|(?:Edit|Create|Overwrite) file", tail[high]):
+        deny()
+    high -= 1
+if high < 3 or tail[high] != tail[low] or len(tail[high - 3]) != len(tail[low]) \
+        or not re.fullmatch(r"─+", tail[high - 3]) or high == low - 1:
+    deny()
+title, path = tail[high - 2][1:], tail[high - 1][1:]
+if tail[high - 2][:1] != " " or tail[high - 1][:1] != " " or title not in kinds:
+    deny()
+tool, ask = kinds[title]
+prompt = re.fullmatch(r" Do you want to " + ask + r" ([^/?]+)\?", tail[idx])
+if not prompt or not path or path != path.strip() or os.path.basename(path) != prompt[1]:
+    deny()
+# Above the dialog: no rule or title row (dialog chrome there means this
+# "dialog" sits inside another one), and the nearest line, if any is visible, is
+# the matching tool header, not itself under another pending edit header.
+if any(re.fullmatch(r"─{20,}|╌{20,}| (?:Edit|Create|Overwrite) file", s) for s in tail[:high - 3]):
+    deny()
+above = [s.strip() for s in tail[:high - 3] if s.strip()]
+if above:
+    head = re.fullmatch(r"⏺ (Update|Write)\(([^()]+)\)", above[-1])
+    if not head or head[1] != tool or head[2] != path or (len(above) > 1 and re.match(r"⏺ (?:Update|Write)\(", above[-2])):
+        deny()
+
+def resolve(p):
+    if not re.fullmatch(r"[A-Za-z0-9_./@+ -]+", p) or ".." in p.split("/"):
+        deny()
+    lexical = os.path.abspath(os.path.join(root, p))
+    try:
+        real = str(Path(lexical).resolve())
+        # Even an intermediate symlink outside followed by one back inside is
+        # outside this allowlist. Check each prefix, including missing parents.
+        prefix = lexical
+        while prefix != root and os.path.commonpath([root, prefix]) == root:
+            if os.path.commonpath([root, str(Path(prefix).resolve())]) != root:
+                deny()
+            prefix = os.path.dirname(prefix)
+    except (OSError, RuntimeError):
+        deny()
+    if any(os.path.commonpath([root, x]) != root for x in (lexical, real)):
+        deny()
+    return lexical, real
+
+lexical, real = resolve(path)
+try:
+    content = Path(brief).read_text()
+    scopes = re.findall(r"(?ms)^## Scope\s*\n(.*?)(?=^## |\Z)", content)
+    if len(scopes) != 1:
+        deny()
+    def entries(label):
+        rows = re.findall(r"(?m)^- " + label + r":(.*)$", scopes[0])
+        if len(rows) > 1 or (label == "May touch" and not rows):
+            deny()
+        if not rows or rows[0].strip().lower() in ("", "none"):
+            return []
+        result = []
+        for entry in rows[0].split(","):
+            entry = entry.strip()
+            spans = re.findall(r"`([^`]*)`", entry)
+            if re.fullmatch(r"`[^`]*`", entry):
+                entry = spans[0]
+            elif len(spans) == 1 and entry.count("`") == 2:
+                # Prose around one backticked path ("root `handoffs/`", "new files in `x/`").
+                # As an exclusion it names the whole path, which only widens it; as a
+                # grant the prose may narrow it, so the entry grants nothing.
+                if label == "May touch":
+                    continue
+                entry = spans[0]
+            elif "`" in entry or re.search(r"\s", entry):
+                deny()
+            a, b = resolve(entry)
+            result.append((a, b, entry.endswith("/") or os.path.isdir(a)))
+        return result
+    allow, block = entries("May touch"), entries("Must not touch")
+    def matches(entry, folded=False):
+        a, b, directory = entry
+        xs, ys = (lexical, real), (a, b)
+        if folded:
+            xs, ys = [x.casefold() for x in xs], [y.casefold() for y in ys]
+        return any(x == y or (directory and x.startswith(y.rstrip("/") + "/"))
+                   for x in xs for y in ys)
+    def same(entry):  # the file, or a folder above it, is an existing exclusion
+        a, b, directory = entry
+        p = real
+        while os.path.commonpath([root, p]) == root:
+            if os.path.exists(p) and os.path.exists(b) and os.path.samefile(p, b):
+                return True
+            if not directory or p == root:
+                return False
+            p = os.path.dirname(p)
+        return False
+    # Be conservative on every filesystem: case variants of an exclusion stay
+    # excluded, and an allow entry with different casing never grants access.
+    if (not any(map(matches, allow)) or any(matches(e, True) for e in block)
+            or any(map(same, block)) or any(matches(e, True) and not matches(e) for e in allow)):
+        deny()
+    for candidate in (lexical, real):
+        rel = os.path.relpath(candidate, root)
+        parts = rel.lower().split("/")
+        name = parts[-1]
+        if any(p in (".claude", ".git") for p in parts) or name.startswith(("settings", ".env")) or name.endswith((".pem", ".key")) or name == "jarvis.conf":
+            deny()
+        if parts[0] == "handoffs":
+            # Only an identifiable handoff from this run, explicitly listed as a
+            # file, can bypass the root handoffs exclusion. New/unknown ones wake.
+            if len(parts) != 2 or not name.endswith(".md") or not any(a == lexical and not d for a, b, d in allow):
+                deny()
+            handoff = Path(candidate)
+            owners = re.findall(r"(?m)^brief:\s*(\S+)\s*$", handoff.read_text())
+            if owners != [brief] or handoff.stat().st_mtime < int(spawned):
+                deny()
+    print("edit\tenter\t" + os.path.relpath(lexical, root))
+except (OSError, ValueError):
+    deny()
+PY
+}
+
+pending_put() { # $1 = opened, $2 = kinds, $3 = events, $4 = nojarvis, $5 = told; written to a temp file, then moved
+  local tmp
+  mkdir -p "$STATE" && tmp=$(mktemp "$STATE/.pending.XXXXXX") || return 1
+  printf 'opened: %s\nkinds: %s\nevents: %s\nnojarvis: %s\ntold: %s\n' "$1" "$2" "$(printf '%s' "$3" | tr '\n' ' ')" "$4" "${5:-}" > "$tmp" \
+    && mv "$tmp" "$PENDING"
+}
+
+pending_lock() { # short: a tick's merge or an ack
+  local i=0
+  mkdir -p "$STATE" || return 1
+  until mkdir "$STATE/watch.pending.lock" 2>/dev/null; do
+    i=$((i + 1))
+    if [ $i -ge 50 ]; then
+      [ $(( $(now) - $(mtime "$STATE/watch.pending.lock") )) -ge 30 ] && rmdir "$STATE/watch.pending.lock" 2>/dev/null && continue
+      return 1
+    fi
+    sleep 0.1
+  done
+}
+pending_unlock() { rmdir "$STATE/watch.pending.lock" 2>/dev/null; return 0; }
+
+watch_pending_ack() { # $1 = the token jarvis status showed: clears exactly that batch, never a newer one
+  local tok=${1:-} cur
+  [ -n "$tok" ] || die "usage: jarvis watch --ack <token> (jarvis status shows it beside the alerts)"
+  pending_lock || die "can't lock $STATE/watch.pending.lock: try again"
+  if [ ! -f "$PENDING" ]; then pending_unlock; echo "no alerts waiting"; return 0; fi
+  cur=$(pending_token)
+  if [ "$cur" != "$tok" ]; then
+    pending_unlock
+    die "stale ack: alerts arrived after the ones you saw (kept, all of them): run jarvis status again"
+  fi
+  cur=$(pending_get kinds)
+  rm -f "$PENDING"
+  pending_unlock
+  watch_log acked "$cur"
+  echo "acknowledged the alerts ($tok)"
+}
+
+# A worker's last hook event (jarvis hook event) of its own run since it was spawned, so
+# a respawn of the brief starts clean and the old worker's late lines (its ended after
+# jarvis close) don't count; a line with no run counts for none: "<t> <kind> <turn> <line>", where turn
+# is when its current turn began (its last working event, else the spawn) and line the
+# event's line number (with t, the dedup key). Empty: no events file, or an agent that
+# writes none (Claude does; Codex, OpenCode and agy on tmux).
+# A headless run's rows also carry "invocation" and "generation": only its current
+# invocation's count ($2 = its generation), so an old invocation's ended never wins after
+# a resume.
+watch_event() { # $1 = run, $2 = a headless run's current generation
+  local brief f
+  case "$(run_get "$1" agent)" in claude|codex|opencode|agy) ;; *) return 0 ;; esac
+  brief=$(run_get "$1" brief)
+  f="$STATE/events/$(basename "${brief:-@}" .md).jsonl"
+  [ -n "$brief" ] && [ -f "$f" ] || return 0
+  awk -v sp="$(run_get "$1" spawned | grep -Ex '[0-9]+' || echo 0)" -v run="$1" -v gen="${2:-}" '
+    match($0, /^[{]"t":[0-9]+,"kind":"[a-z]+","run":"[^"]*"/) {
+      h = substr($0, 6, RLENGTH - 6); t = h; sub(/,.*/, "", t); k = h; sub(/.*"kind":"/, "", k); sub(/".*/, "", k)
+      r = h; sub(/.*"run":"/, "", r)
+      if (r != run || t + 0 < sp + 0 || k !~ /^(working|stop|permission|waiting|ended)$/) next
+      if (gen != "" && index($0, ",\"generation\":\"" gen "\"") == 0) next
+      if (k == "working") w = t
+      lt = t; lk = k; ln = NR }
+    END { if (ln) print lt, lk, (w ? w : sp + 0), ln }' "$f"
+}
+
+handoff_since() { # $1 = brief, $2 = epoch: a handoff for the brief in handoffs/, written (or rewritten) at or after it
+  local ho b
+  [ -n "$1" ] || return 1
+  for ho in "$H"/*.md; do
+    [ -f "$ho" ] || continue
+    case "${ho##*/}" in OPEN.md|OPEN.*.md|OPEN-*.md|TEMPLATE.md|JARVIS.md|LESSONS.md|NOTES.md) continue ;; esac
+    # the brief's path on its brief: line as merge finds it, with ./, quotes or a note
+    # around it; it must end there (x.md.old isn't x.md)
+    # an absolute path counts when it is this checkout's (as git or pwd -P names it) plus the brief
+    b=$(field brief "$ho" | sed 's#^[^A-Za-z0-9_/]*##')
+    case "$b" in
+      "$ROOT/${1#./}"|"$ROOT/${1#./}"[!A-Za-z0-9_.-]*|"$ROOTP/${1#./}"|"$ROOTP/${1#./}"[!A-Za-z0-9_.-]*) ;;
+      *) b=${b#"${b%%[!/]*}"}; case "$b" in "${1#./}"|"${1#./}"[!A-Za-z0-9_.-]*) ;; *) continue ;; esac ;;
+    esac
+    # one still waiting on its checks isn't the handoff yet (see handoff_checks_pending)
+    case "$(field status "$ho")" in done|"done "*) handoff_checks_pending "$ho" && continue ;; esac
+    [ "$(mtime "$ho")" -ge "$2" ] && return 0
+  done
+  return 1
+}
+
+# A done handoff whose ## Checks run still holds a placeholder (RESULTS PENDING, a lone
+# TBD, an empty body) is a worker that wrote it before its checks finished: the wake
+# waits for the rewrite. No ## Checks run heading at all is not pending.
+handoff_checks_pending() { # $1 = handoff
+  awk '
+    /^## / { if (on) exit; if ($0 ~ /^## Checks run[[:space:]]*$/) { on = 1; found = 1 }; next }
+    on {
+      l = tolower($0)
+      if (l ~ /results pending|full_brew2|check_pending|checks pending/) p = 1
+      t = l; sub(/^[[:space:]]*([-*+][[:space:]]*)?/, "", t); sub(/[[:space:]]*$/, "", t)
+      if (t ~ /^(pending|tbd|todo|running\.\.\.|in progress(\.\.\.)?)$/) p = 1
+      if (t != "") body = 1
+    }
+    END { exit !(found && (p || !body)) }' "$1" 2>/dev/null
+}
+'''
+GUARD_HEREDOC = re.search(r"<<'PY'\n(.*?\n)PY\n", OLD_WATCH, re.S).group(1)
 TERMINALS = HERE / "terminals"
 FP_RULE = "─" * 80
 FP_DASH = "╌" * 80
@@ -2718,7 +3036,7 @@ def fp_trust(folder_rows, option1="› 1. Trust and continue", extra=""):
 
 class PromptGuardTest(Temp):
     """prompt_guard.evaluate on the live captures and on everything it must deny, each case
-    also run through lib/watch.sh's own heredoc: the two must agree on every screen."""
+    also run through the bash watcher's own heredoc (OLD_WATCH): the two must agree on every screen."""
 
     BRIEF = "handoffs/briefs/fp.md"
 
@@ -2750,7 +3068,7 @@ class PromptGuardTest(Temp):
     def judge(self, screen, agent="claude"):
         got = prompt_guard.evaluate(self.root, self.BRIEF, agent, self.spawned, screen)
         if agent in ("claude", "codex"):  # watch_prompt_action never ran the heredoc for another agent
-            self.assertEqual(got, self.heredoc(screen, agent), "the Python guard and watch.sh's heredoc disagree on:\n" + screen)
+            self.assertEqual(got, self.heredoc(screen, agent), "the Python guard and the bash heredoc disagree on:\n" + screen)
         return got
 
     def allowed(self, screen, path, agent="claude"):
@@ -2915,7 +3233,7 @@ class PromptGuardTest(Temp):
             self.assertIs(prompt_guard.tail_matches(screen, seen), want, (screen[-40:], seen[-40:]))
             p = bash_fn('[ -n "$2" ] && [ "$(printf \'%s\\n\' "$1" | tail -n "$(printf \'%s\\n\' "$2" | wc -l | tr -d \' \')")" = "$2" ]',
                         screen, seen, check=False)
-            self.assertEqual(p.returncode == 0, want, "watch.sh's re-read check: %r" % seen[-40:])
+            self.assertEqual(p.returncode == 0, want, "the bash watcher's re-read check: %r" % seen[-40:])
 
     def test_screen_text(self):
         raw = "a  \nb\t\r\n\n  c \x0b\n\n\n"
@@ -2932,11 +3250,12 @@ class PromptGuardTest(Temp):
                               "root, brief, agent, spawned, screen = sys.argv[1:]", "content = Path(brief).read_text()",
                               'print("edit\\tenter\\t" + os.path.relpath(lexical, root))', "from pathlib import Path"):
                 continue
-            self.assertIn(s, src, "watch.sh's guard line missing from prompt_guard.py")
+            self.assertIn(s, src, "the bash guard's line missing from prompt_guard.py")
 
 
+# runs.sh and what's left of watch.sh, then the frozen bash watcher (OLD_WATCH) over them
 WATCH_PRELUDE = ('cd "$1" || exit 1; ROOT=$2; ROOTP=$3; shift 3; H=handoffs; STATE=handoffs/.jarvis; OPEN=handoffs/OPEN.md; '
-                 '. "$L/runs.sh"; . "$L/watch.sh"\n')
+                 '. "$L/runs.sh"; . "$L/lead.sh"; . "$L/watch.sh"\n') + OLD_WATCH + "\n"
 
 
 def watch_ctx(root, rootp=None, **config):
@@ -3061,7 +3380,7 @@ class WatchHandoffTest(WatchBase):
         for value in ("trust edit nudge", "edit", "", "trusted edits", " edit ", "nudge\tedit", "trust  edit"):
             for word in ("edit", "trust", "nudge"):
                 ctx = watch_ctx(self.root, JARVIS_FASTPATH=value)
-                p = bash_fn('JARVIS_FASTPATH=$1; . "$L/watch.sh"; fastpath_on "$2"', value, word, check=False)
+                p = bash_fn('JARVIS_FASTPATH=$1\n' + OLD_WATCH + '\nfastpath_on "$2"', value, word, check=False)
                 self.assertEqual(watch.fastpath_on(ctx, word), p.returncode == 0, (value, word))
 
 
@@ -3158,7 +3477,7 @@ class WatchPendingTest(WatchBase):
                          (os.path.join(self.state, "watch.pending.lock"), 30, 50, 0.1, False, False))
 
     def ack_both(self, setup, tok):
-        """The same fixture acked by watch.sh and by watch.py: rc, stdout, stderr, files and watch.log agree."""
+        """The same fixture acked by the bash watcher and by watch.py: rc, stdout, stderr, files and watch.log agree."""
         res = []
         for side in ("bash", "py"):
             shutil.rmtree(self.state)
@@ -3236,21 +3555,28 @@ class WatchRunningTest(WatchBase):
         self.assertIsNone(watch.watch_running(self.ctx))
         write(os.path.join(self.state, "watch.owner.json"), "{not json")
         self.assertIsNone(watch.watch_running(self.ctx))
+        os.unlink(os.path.join(self.state, "watch.owner.json"))
         self.pidfile("%d %s\n" % (p.pid, st))
         self.assertEqual(watch.read_watch_pid(self.state), (str(p.pid), st))
         self.assertEqual(watch.watch_running(self.ctx), p.pid)
+        self.assertTrue(self.bash_running(), "bash's watch_running reads the Python watcher's <pid> <lstart>")
+        self.pidfile("%d %s" % (p.pid, st))
+        self.assertTrue(self.bash_running() and watch.watch_running(self.ctx) == p.pid, "no trailing newline")
         self.pidfile("%d Mon_Jan_1_00:00:00_2001\n" % p.pid)
         self.assertIsNone(watch.watch_running(self.ctx), "same PID, another start: not our watcher")
+        self.assertFalse(self.bash_running())
         self.pidfile("%d\n" % p.pid)
         self.assertIsNone(watch.watch_running(self.ctx), "a bare PID whose command isn't jarvis watch")
         self.assertFalse(self.bash_running())
-        for text in ("", "\n", "abc", "-1", " %d" % p.pid):
+        for text in ("", "\n", "abc", "-1", " %d" % p.pid, "%d " % p.pid, "x%d %s" % (p.pid, st), "%d  %s" % (p.pid, st)):
             self.pidfile(text)
             self.assertIsNone(watch.watch_running(self.ctx), repr(text))
+            self.assertFalse(self.bash_running(), repr(text))
         p.kill()
         p.wait()
         self.pidfile("%d %s\n" % (p.pid, st))
         self.assertIsNone(watch.watch_running(self.ctx), "a dead watcher")
+        self.assertFalse(self.bash_running())
 
     def test_legacy_bash_watcher(self):
         p = self.spawn(PY, "-c", "import time; time.sleep(30)", "jarvis", "watch")
@@ -3260,12 +3586,14 @@ class WatchRunningTest(WatchBase):
         self.assertTrue(self.bash_running())
         self.owner(p.pid, "Mon_Jan_1_00:00:00_2001")  # a stale owner falls through to watch.pid
         self.assertEqual(watch.watch_running(self.ctx), p.pid)
+        self.assertTrue(self.bash_running())
 
     def test_pid_line(self):
         line = watch.watch_pid_line()
         self.assertEqual(line, "%d %s" % (os.getpid(), procs.lstart_of(os.getpid())))
         self.pidfile(line + "\n")
         self.assertEqual(watch.watch_running(self.ctx), os.getpid())
+        self.assertTrue(self.bash_running())
 
     def test_pkg_stamps(self):
         self.assertIn("watch.py", watch.pkg_stamps())
@@ -3291,6 +3619,942 @@ class WatchRunningTest(WatchBase):
         self.assertNotEqual(b["cli.py"], watch.pkg_stamps(pkg)["cli.py"], "replaced with the same mtime and size")
         write(os.path.join(pkg, "budget.py"))
         self.assertIn("budget.py", watch.pkg_stamps(pkg))
+
+
+_PATTERNS = []
+
+
+def bash_patterns():
+    """LIMIT_RE, PROMPT_RE and WATCH_READ_LINES as lib/watch.sh defines them (their one source)."""
+    if not _PATTERNS:
+        out = bash_fn('STATE=x; . "$L/watch.sh"; printf \'%s\\0%s\\0%s\\0\' "$LIMIT_RE" "$PROMPT_RE" "$WATCH_READ_LINES"').stdout.decode()
+        _PATTERNS.extend(out.split("\0")[:3])
+    return _PATTERNS
+
+
+class FakeBridge:
+    """The core's bridge to bash, faked: each terminal's screen (read N gives its last N rows, or
+    a queue of whole reads), sends that pass or fail, and each other op's answer. Every call is logged."""
+
+    def __init__(self):
+        self.calls = []
+        self.screens = {}
+        self.queue = {}
+        self.fail = lambda term, args: False
+        self.answers = {}
+        self.budget = {}
+        self.budget_screens = []
+
+    def run(self, op, *args, timeout=None):
+        self.calls.append((op,) + args)
+        if op == "budget-tick":
+            run, path = args
+            text = None
+            if path:
+                with open(path, encoding="utf-8") as fh:
+                    text = fh.read()
+                self.budget_screens.append((run, text, stat.S_IMODE(os.stat(path).st_mode)))
+            else:
+                self.budget_screens.append((run, None, None))
+            return 0, self.budget.get(run, ""), ""
+        a = self.answers.get(op, (0, "", ""))
+        return a(*args) if callable(a) else a
+
+    def host(self, op, *args, timeout=None):
+        self.calls.append(("host", op) + args)
+        if op == "read":
+            term, n = args
+            q = self.queue.get(term)
+            if q:
+                return 0, (q.pop(0) if len(q) > 1 else q[0]) + "\n", ""
+            rows = self.screens.get(term, "").split("\n")
+            return 0, "\n".join(rows[-int(n):]) + "\n", ""
+        if op == "send":
+            if self.fail(args[0], args[1:]):
+                return 1, "", "jarvis: superset refused the send\n"
+            return 0, "", ""
+        a = self.answers.get("host " + op, (0, "", ""))
+        return a(*args) if callable(a) else a
+
+    def sends(self, term):
+        return [c[3:] for c in self.calls if c[:2] == ("host", "send") and c[2] == term]
+
+    def reads(self, term):
+        return [c[3] for c in self.calls if c[:2] == ("host", "read") and c[2] == term]
+
+
+def watch_log_lines(state):
+    try:
+        with open(os.path.join(state, "watch.log")) as fh:
+            return [STAMP.sub("T", x, 1) for x in fh.read().splitlines()]
+    except FileNotFoundError:
+        return []
+
+
+class TickBase(WatchBase):
+    RUN = "w1"
+    BRIEF = "handoffs/briefs/w.md"
+    CFG = {"JARVIS_STALL_MIN": "15", "JARVIS_BUSY_STALL_MIN": "45", "JARVIS_BATCH_SEC": "0", "JARVIS_IDLE_MIN": "55",
+           "JARVIS_WAKE_VERIFY_SEC": "0", "JARVIS_WATCH_SEC": "60", "JARVIS_STOP_GRACE": "0", "JARVIS_REAP": "1"}
+
+    def setUp(self):
+        WatchBase.setUp(self)
+        self.cfg = dict(self.CFG)
+        self.ctx = watch_ctx(self.root, **self.cfg)
+        self.br = FakeBridge()
+        lim, pr, n = bash_patterns()
+        self.pat = watch.Patterns(lim, pr, n, False)
+        self.now = int(time.time())
+        self.spawned = self.now - 3600
+        write(os.path.join(self.root, self.BRIEF), "# w\nworker: claude\n\n## Scope\n- May touch: `src/`\n- Must not touch: none\n")
+        os.makedirs(os.path.join(self.root, "src"))
+        write(os.path.join(self.root, "src/widget.py"))
+        self.open_md("jt · claude/opus", ["- 2026-12-06 10:00 · claude/opus high · term %s · %s · w" % (self.RUN, self.BRIEF)])
+        self.record(self.RUN, run=self.RUN, brief=self.BRIEF, agent="claude", state="running", spawned=str(self.spawned))
+
+    def config(self, **kv):
+        self.cfg.update(kv)
+        self.ctx = watch_ctx(self.root, **self.cfg)
+
+    def open_md(self, session, running=()):
+        text = "# Open\n\n"
+        if session is not None:
+            text += "Jarvis session: %s\n" % session
+        text += "\n## Running workers\n" + "".join(x + "\n" for x in running) + "\n## Next\n- not a worker · term zz\n"
+        write(os.path.join(self.root, "handoffs/OPEN.md"), text)
+
+    def record(self, name, **kv):
+        records.RecordStore(self.state).update(name, list(kv.items()))
+
+    def events(self, *rows, run=None):
+        os.makedirs(os.path.join(self.state, "events"), exist_ok=True)
+        write(os.path.join(self.state, "events/w.jsonl"),
+              "".join('{"t":%d,"kind":"%s","run":"%s"}\n' % (t, k, run or self.RUN) for t, k in rows))
+
+    def handoff(self, name="2026-12-06-1000-w.md", status="done", checks="- all passed", brief=None, mtime=None):
+        f = os.path.join(self.root, "handoffs", name)
+        write(f, "# w\nstatus: %s\nbrief: %s\n\n## Checks run\n%s\n" % (status, brief or self.BRIEF, checks))
+        if mtime:
+            os.utime(f, (mtime, mtime))
+        return f
+
+    def tick(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(watch.watch_tick(self.ctx, self.br, self.pat), 0)
+        self.err = err.getvalue()
+        return out.getvalue()
+
+    def seen(self):
+        with open(os.path.join(self.state, "watch.seen")) as fh:
+            return fh.read().splitlines()
+
+    def age(self, path, minutes):
+        t = self.now - minutes * 60
+        os.utime(path, (t, t))
+
+    def scr(self, run=None):
+        return os.path.join(self.state, "screen-" + (run or self.RUN))
+
+    def pending(self, key):
+        return watch.pending_get(self.state, key)
+
+    def has_pending(self):
+        return os.path.isfile(watch.pending_path(self.state))
+
+    def audit(self):
+        return audit_lines(self.state)
+
+
+class WatchTickTest(TickBase):
+    """watch_tick against a fake bridge: what the bash watcher did, event for event, key for key."""
+
+    def test_handoff_wake(self):
+        self.br.screens[self.RUN] = "Working… esc to interrupt"
+        write(os.path.join(self.root, "handoffs/NOTES.md"), "status: done\n")
+        f = self.handoff(checks="RESULTS PENDING")
+        self.assertEqual(self.tick(), "")
+        self.assertEqual(self.br.sends("jt"), [], "a done handoff whose checks are pending waits for its rewrite")
+        self.assertFalse(self.has_pending())
+        self.handoff(checks="- all passed", mtime=self.now + 5)
+        out = self.tick()
+        key = "handoffs/2026-12-06-1000-w.md %d done" % (self.now + 5)
+        self.assertIn(key, self.seen())
+        self.assertEqual(self.br.sends("jt"), [("[jarvis watch] handoff handoffs/2026-12-06-1000-w.md (done);",)])
+        self.assertRegex(out, r"^[0-9]{2}:[0-9]{2} woke Jarvis: handoff handoffs/2026-12-06-1000-w\.md \(done\);\n$")
+        self.assertEqual(watch_log_lines(self.state)[-1], "T\twoke\thandoff\t1")
+        self.assertFalse(self.has_pending(), "delivered: the batch goes")
+        self.assertEqual(self.tick(), "")
+        self.assertEqual(len(self.br.sends("jt")), 1, "a seen handoff never wakes twice")
+        self.assertEqual(self.br.budget_screens[0][1:], ("Working… esc to interrupt", 0o600), "budget_tick gets the screen in a 0600 file")
+        self.assertFalse([n for n in os.listdir(self.state) if n.startswith(".budget-screen.")], "and the file goes")
+        os.unlink(f)
+
+    def test_budget_events(self):
+        self.br.screens[self.RUN] = "busy"
+        self.br.budget[self.RUN] = " worker w1 hit its time budget — asked for a partial handoff;"
+        self.tick()
+        self.assertEqual(self.br.sends("jt"), [("[jarvis watch] worker w1 hit its time budget — asked for a partial handoff;",)])
+        self.assertEqual(watch_log_lines(self.state)[-1], "T\twoke\tbudget\t1")
+
+    def test_batch_hold(self):
+        self.config(JARVIS_BATCH_SEC="600")
+        self.handoff()
+        out = self.tick()
+        self.assertRegex(out, r"^[0-9:]{5} holding for the batch \(due in (599|600)s\): handoff handoffs/2026-12-06-1000-w\.md \(done\);\n$")
+        self.assertTrue(self.pending("opened").isdigit())
+        self.assertEqual(self.br.sends("jt"), [])
+        self.assertEqual(self.tick(), "", "nothing new: the hold is quiet")
+        self.handoff(name="2026-12-06-1001-w.md")
+        self.assertIn("(due in", self.tick())
+        self.assertEqual(self.pending("kinds"), " handoff handoff")
+        watch.pending_put(self.state, str(self.now - 700), self.pending("kinds"), self.pending("events"))
+        out = self.tick()
+        self.assertEqual(self.br.sends("jt"), [("[jarvis watch] handoff handoffs/2026-12-06-1000-w.md (done); handoff handoffs/2026-12-06-1001-w.md (done);",)])
+        self.assertEqual(watch_log_lines(self.state)[-1], "T\twoke\thandoff\t2")
+        self.assertFalse(self.has_pending())
+        watch.pending_put(self.state, "garbage", "", "")
+        self.tick()
+        self.assertFalse(self.has_pending(), "an unreadable opened is due now; with no events the batch just goes")
+
+    def test_no_jarvis(self):
+        self.open_md("<terminal id>", [])
+        self.handoff()
+        out = self.tick()
+        self.assertRegex(out, r"^[0-9:]{5} events but no Jarvis session in %s: handoff handoffs/2026-12-06-1000-w\.md \(done\);\n$"
+                         % re.escape(self.ctx.open))
+        self.assertEqual(self.pending("nojarvis"), "1")
+        self.assertEqual(watch_log_lines(self.state), ["T\tnojarvis\thandoff\t1"])
+        self.assertEqual(self.tick(), "", "logged once per batch")
+        self.handoff(name="2026-12-06-1001-w.md")
+        out = self.tick()
+        self.assertTrue(out.endswith(":%s: handoff handoffs/2026-12-06-1001-w.md (done);\n" % self.ctx.open[-3:]) or "1001-w.md (done);" in out)
+        self.assertNotIn("1000-w.md", out, "only the new event is said again")
+        self.assertEqual(len(watch_log_lines(self.state)), 1)
+        self.assertEqual(self.pending("events"), " handoff handoffs/2026-12-06-1000-w.md (done); handoff handoffs/2026-12-06-1001-w.md (done);")
+        self.open_md("jt", [])
+        self.tick()
+        self.assertEqual(len(self.br.sends("jt")), 1, "a Jarvis session appears: the whole batch goes")
+        self.assertFalse(self.has_pending())
+
+    def test_external(self):
+        for session, host in (("external · codex/gpt", "fakeh"), (None, "headless")):
+            with self.subTest(session=session):
+                shutil.rmtree(self.state)
+                os.makedirs(self.state)
+                self.record(self.RUN, run=self.RUN, brief=self.BRIEF, agent="claude", state="running", spawned=str(self.spawned))
+                self.open_md(session, [])
+                self.ctx.host = host
+                self.handoff(mtime=self.now - len(self.br.calls))
+                out = self.tick()
+                tok = watch.pending_token(self.state)
+                self.assertRegex(out, r"^[0-9:]{5} alerts for the external Jarvis \(jarvis status shows them; ack: jarvis watch --ack %s\): "
+                                      r"handoff handoffs/2026-12-06-1000-w\.md \(done\);\n$" % tok)
+                self.assertEqual(self.pending("told"), tok)
+                self.assertEqual(watch_log_lines(self.state)[-1], "T\texternal\thandoff\t1")
+                self.assertEqual(self.tick(), "", "told once per revision")
+                self.assertTrue(self.has_pending(), "kept until the lead acks it")
+                self.assertEqual(self.br.sends("jt"), [])
+
+    def test_event_ended(self):
+        self.br.screens[self.RUN] = "$ "
+        self.events((self.spawned + 10, "working"), (self.spawned + 20, "ended"))
+        self.tick()
+        key = "ended w1 2 %d" % (self.spawned + 20)
+        self.assertIn(key, self.seen())
+        self.assertEqual(self.br.sends("jt"), [("[jarvis watch] worker w1 ended without a handoff — read its terminal;",)])
+        self.assertIn("T\tsource\tended:event\t1", watch_log_lines(self.state))
+        self.tick()
+        self.assertEqual(len(self.br.sends("jt")), 1)
+        self.events((self.spawned + 10, "working"), (self.spawned + 30, "ended"))
+        self.handoff(mtime=self.spawned + 15)
+        self.tick()
+        self.assertNotIn("ended w1 2 %d" % (self.spawned + 30), self.seen(), "a handoff since the turn began: no alert")
+        self.br.screens[self.RUN] = "Do you want to proceed? (y/n)"
+        self.tick()
+        self.assertFalse([s for s in self.br.sends("jt") if "prompt" in s[0]], "ended: no prompt to answer")
+
+    def test_event_permission(self):
+        self.br.screens[self.RUN] = "nothing that looks like a prompt"
+        self.events((self.spawned + 10, "permission"))
+        self.tick()
+        self.assertIn("pev w1 1 %d" % (self.spawned + 10), self.seen())
+        self.assertEqual(self.br.reads(self.RUN), ["15", "80"], "claude: the guard re-reads 80 rows")
+        self.assertEqual(self.br.sends("jt"), [("[jarvis watch] worker w1 is waiting at a prompt — read its terminal;",)])
+        self.assertIn("T\tsource\tprompt:event\t1", watch_log_lines(self.state))
+        self.tick()
+        self.assertEqual(len(self.br.sends("jt")), 1, "a permission event is acted on once")
+
+    def test_event_stop_nudge_then_stall(self):
+        self.br.screens[self.RUN] = "> "
+        self.events((self.spawned + 10, "working"), (self.now - 20 * 60, "stop"))
+        self.tick()
+        self.assertEqual(self.br.sends(self.RUN), [], "the screen's first look is a change")
+        self.age(self.scr(), 20)
+        self.tick()
+        self.assertEqual(self.br.sends(self.RUN), [(watch.NUDGE,)])
+        self.assertTrue(records.RecordStore(self.state).get(self.RUN, "nudged").isdigit())
+        self.assertEqual(self.audit()[-1], "T auto-nudge run=w1 brief=handoffs/briefs/w.md prompt=stall key=enter result=sent")
+        self.assertEqual(watch_log_lines(self.state)[-2:], ["T\tsource\tnudge:event\t1", "T\tauto\tnudge\t1"])
+        self.assertEqual(self.br.sends("jt"), [])
+        self.tick()
+        self.assertEqual(len(self.br.sends(self.RUN)), 1, "one nudge; then JARVIS_STALL_MIN to wait")
+        self.assertEqual(self.br.sends("jt"), [])
+        self.record(self.RUN, nudged=str(self.now - 16 * 60))
+        self.tick()
+        self.assertEqual(self.br.sends("jt"), [("[jarvis watch] worker w1 finished its turn 20 min ago (hook event: stop) and has no handoff — read its terminal;",)])
+        self.assertIn("stall w1 event 2 %d" % (self.now - 20 * 60), self.seen())
+        self.assertIn("T\tsource\tstall:event\t1", watch_log_lines(self.state))
+        self.tick()
+        self.assertEqual(len(self.br.sends("jt")), 1)
+
+    def test_event_stop_screen_moved(self):
+        self.br.screens[self.RUN] = "> "
+        self.events((self.now - 20 * 60, "waiting"))
+        self.config(JARVIS_FASTPATH="trust edit")
+        self.tick()
+        self.assertEqual(self.br.sends("jt"), [], "the screen changed since the event: the clock runs from then")
+        self.age(self.scr(), 16)
+        self.handoff(mtime=self.spawned + 5)
+        self.tick()
+        self.assertEqual(self.br.sends("jt"), [("[jarvis watch] handoff handoffs/2026-12-06-1000-w.md (done);",)],
+                         "a handoff since the turn began (the spawn here): it wakes Jarvis, the stall doesn't")
+        os.unlink(os.path.join(self.root, "handoffs/2026-12-06-1000-w.md"))
+        self.tick()
+        self.assertEqual(self.br.sends(self.RUN), [], "no nudge without the fast path")
+        self.assertEqual(self.br.sends("jt")[1:], [("[jarvis watch] worker w1 finished its turn 20 min ago (hook event: waiting) and has no handoff — read its terminal;",)])
+
+    def test_event_working_busy(self):
+        self.br.screens[self.RUN] = "⠋ Thinking"
+        self.events((self.now - 50 * 60, "working"))
+        self.tick()
+        self.age(self.scr(), 50)
+        self.tick()
+        self.assertEqual(self.br.sends(self.RUN), [], "a busy worker is never nudged")
+        self.assertEqual(self.br.sends("jt"), [("[jarvis watch] worker w1 has been mid-turn 50 min (last hook event: working) with a frozen screen and no handoff — read its terminal;",)])
+        self.assertIn("stall w1 busy 1 %d" % (self.now - 50 * 60), self.seen())
+        self.assertIn("T\tsource\tstall:busy\t1", watch_log_lines(self.state))
+        self.events((self.now - 40 * 60, "working"))
+        self.age(self.scr(), 40)
+        self.tick()
+        self.assertEqual(len(self.br.sends("jt")), 1, "under JARVIS_BUSY_STALL_MIN")
+
+    def test_limit(self):
+        self.br.screens[self.RUN] = "■ You've hit your usage limit. Try again at 5pm."
+        self.tick()
+        self.assertIn("limit w1 %s" % time.strftime("%Y%m%d%H"), self.seen())
+        self.assertEqual(self.br.sends("jt"), [("[jarvis watch] usage limit in worker w1;",)])
+        self.assertEqual(watch_log_lines(self.state)[-1], "T\twoke\tlimit\t1")
+        self.tick()
+        self.assertEqual(len(self.br.sends("jt")), 1, "once an hour")
+
+    def test_screen_stall(self):
+        self.br.screens[self.RUN] = "frozen"
+        self.tick()
+        sum_ = str(cksum.crc("frozen"))
+        with open(self.scr()) as fh:
+            self.assertEqual(fh.read(), sum_ + "\n")
+        self.age(self.scr(), 16)
+        self.tick()
+        self.assertEqual(self.br.sends(self.RUN), [(watch.NUDGE,)])
+        self.assertEqual(watch_log_lines(self.state)[-2:], ["T\tsource\tnudge:screen\t1", "T\tauto\tnudge\t1"])
+        self.record(self.RUN, nudged=str(self.now - 16 * 60))
+        self.tick()
+        self.assertEqual(self.br.sends("jt"), [("[jarvis watch] worker w1's screen hasn't changed in 16 min and it has no handoff — read its terminal;",)])
+        self.assertIn("stall w1 %s" % sum_, self.seen())
+        self.br.screens[self.RUN] = "moved"
+        self.tick()
+        self.age(self.scr(), 30)
+        self.handoff(mtime=1)
+        self.tick()
+        self.assertEqual([s[0] for s in self.br.sends("jt")][1:], ["[jarvis watch] handoff handoffs/2026-12-06-1000-w.md (done);"],
+                         "a handoff for the line's brief, any time: no stall")
+
+    def test_stale_screens(self):
+        for n in ("screen-gone", "screen-" + self.RUN, ".screen-x", "screen-"):
+            write(os.path.join(self.state, n), "1\n")
+        self.br.screens[self.RUN] = "x"
+        self.tick()
+        left = sorted(n for n in os.listdir(self.state) if "screen" in n)
+        self.assertEqual(left, [".screen-x", "screen-" + self.RUN])
+
+    def test_auto_edit(self):
+        full = fp_edit("src/widget.py")
+        self.br.screens[self.RUN] = full
+        self.tick()
+        sum_ = str(cksum.crc("\n".join(full.split("\n")[-15:])))
+        self.assertEqual(self.br.sends(self.RUN), [("--keys", "enter")])
+        self.assertIn("auto w1 %s" % sum_, self.seen())
+        self.assertEqual(self.audit(), ["T auto-edit run=w1 brief=handoffs/briefs/w.md path=src/widget.py key=enter result=sent"])
+        self.assertEqual(watch_log_lines(self.state), ["T\tsource\tedit:screen\t1", "T\tauto\tedit\t1"])
+        self.assertEqual(self.br.sends("jt"), [], "answered: nothing for Jarvis")
+        self.tick()
+        self.assertEqual(len(self.br.sends(self.RUN)), 1, "never retried")
+        self.assertEqual(self.br.sends("jt"), [("[jarvis watch] worker w1 is waiting at a prompt (the automatic answer did not take) — read its terminal;",)])
+        self.assertIn("prompt w1 %s" % sum_, self.seen())
+
+    def gate(self, run, detected, src="screen"):
+        t = watch.Tick(self.ctx, self.br, self.pat, watch.Settings(self.ctx))
+        return watch.watch_auto_prompt(t, run, detected, src)
+
+    def test_auto_prompt_gates(self):
+        full = fp_edit("src/widget.py")
+        tail = "\n".join(full.split("\n")[-15:])
+        self.br.screens[self.RUN] = full
+        self.assertTrue(self.gate(self.RUN, tail, ""))
+        self.assertEqual(watch_log_lines(self.state)[0], "T\tsource\tedit:screen\t1", "no source given: screen")
+        n = len(self.br.sends(self.RUN))
+        self.br.screens[self.RUN] = full.replace("+new = 1", "+newer = 1")
+        self.assertFalse(self.gate(self.RUN, tail), "the screen moved between the reads")
+        self.br.screens[self.RUN] = full
+        self.assertFalse(self.gate(self.RUN, ""), "no detected rows")
+        self.config(JARVIS_FASTPATH="trust nudge")
+        self.assertFalse(self.gate(self.RUN, tail), "edit not in JARVIS_FASTPATH")
+        self.config(JARVIS_FASTPATH="trust edit nudge")
+        self.record(self.RUN, state="done")
+        self.assertFalse(self.gate(self.RUN, tail), "not running")
+        self.record(self.RUN, state="running", brief="handoffs/briefs/none.md")
+        self.assertFalse(self.gate(self.RUN, tail), "no brief file")
+        self.record(self.RUN, brief=self.BRIEF, agent="opencode")
+        self.assertFalse(self.gate(self.RUN, tail), "only claude and codex")
+        self.record(self.RUN, agent="claude")
+        self.br.fail = lambda term, args: True
+        self.assertFalse(self.gate(self.RUN, tail), "a failed send records nothing")
+        self.assertEqual(len(self.br.sends(self.RUN)), n + 1)
+        self.assertEqual(len(self.audit()), 1)
+        self.br.fail = lambda term, args: False
+        trust = fp_trust(["  " + self.ctx.rootp])
+        self.record("c1", run="c1", brief=self.BRIEF, agent="codex", state="running", spawned=str(self.spawned))
+        self.assertTrue(self.gate("c1", trust, "event"))
+        self.assertEqual(self.br.reads("c1"), [], "codex is judged on the rows detection saw")
+        self.assertEqual(self.br.sends("c1"), [("--keys", "enter")])
+        self.assertEqual(self.audit()[-1], "T auto-trust run=c1 brief=handoffs/briefs/w.md path=trust key=enter result=sent")
+        self.assertEqual(watch_log_lines(self.state)[-2:], ["T\tsource\ttrust:event\t1", "T\tauto\ttrust\t1"])
+        self.config(JARVIS_FASTPATH="edit nudge")
+        self.assertFalse(self.gate("c1", trust), "trust not in JARVIS_FASTPATH")
+        self.config(JARVIS_FASTPATH="trust edit nudge")
+        self.assertFalse(self.gate("c1", capture(47)), "another folder")
+
+    def test_non_claude_lead(self):
+        self.config(JARVIS_LEAD_AGENT="agy")
+        write(os.path.join(self.state, "lead.stamp"), "%d stop\n" % (self.now - 125))
+        self.br.answers["lead-watch"] = (0, "LEAD-WATCH says hi\n", "")
+        self.br.answers["lead-wake"] = (1, "12:00 couldn't reach Jarvis; the events wait for the next tick\n", "")
+        self.handoff()
+        out = self.tick()
+        self.assertIn(("lead-watch", "jt"), self.br.calls)
+        self.assertIn(("lead-wake", "2", " handoff handoffs/2026-12-06-1000-w.md (done);", " handoff"), self.br.calls)
+        self.assertEqual(out, "LEAD-WATCH says hi\n12:00 couldn't reach Jarvis; the events wait for the next tick\n")
+        self.assertTrue(self.has_pending(), "lead-wake's 1: the batch stays")
+        self.br.answers["lead-wake"] = (0, "12:01 woke Jarvis: handoff\n", "")
+        self.assertIn("woke Jarvis", self.tick())
+        self.assertFalse(self.has_pending())
+        self.assertEqual(self.br.sends("jt"), [], "lead.sh types it, not the core")
+
+    def claude_idle(self, minutes):
+        tp = os.path.join(self.root, "transcript.jsonl")
+        write(tp)
+        self.age(tp, minutes)
+        write(os.path.join(self.state, "session.json"), json.dumps({"transcript_path": tp}))
+
+    def test_claude_clear(self):
+        self.config(JARVIS_WAKE_VERIFY_SEC="0")
+        self.claude_idle(70)
+        self.handoff()
+        sleeps = []
+        with unittest.mock.patch.object(watch.time, "sleep", sleeps.append):
+            self.br.fail = lambda term, args: term == "jt" and args[0] == "/clear"
+            out = self.tick()
+            self.assertRegex(out, "couldn't clear Jarvis; the events wait for the next tick\n$")
+            self.assertTrue(self.has_pending())
+            self.assertFalse(os.path.exists(os.path.join(self.state, "claude-clear-pending")))
+            self.br.fail = lambda term, args: term == "jt" and "Fresh session" in args[0]
+            out = self.tick()
+            self.assertIn("cleared Jarvis but couldn't wake it; the prompt goes again next tick", out)
+            with open(os.path.join(self.state, "claude-clear-pending")) as fh:
+                self.assertEqual(fh.read(), "70\n")
+            self.assertEqual(sleeps, [3], "/clear went in: 3 s for the fresh session")
+            self.br.fail = lambda term, args: False
+            self.claude_idle(1)
+            out = self.tick()
+        sends = [s[0] for s in self.br.sends("jt")]
+        self.assertEqual([s[:30] for s in sends], ["/clear", "/clear", "[jarvis watch] Fresh session: ", "[jarvis watch] Fresh session: "],
+                         "the prompt again, never a second /clear")
+        self.assertEqual(sends[-1], "[jarvis watch] Fresh session: Jarvis was idle 70 min, so its cache had expired. You are Jarvis — use the "
+                                    "jarvis:run skill, read handoffs/JARVIS.md and %s, run handoffs/bin/jarvis status, then handle: handoff "
+                                    "handoffs/2026-12-06-1000-w.md (done);" % self.ctx.open)
+        self.assertRegex(out, r"cleared Jarvis \(idle 70 min\) and woke it: handoff handoffs/2026-12-06-1000-w\.md \(done\);\n$")
+        self.assertFalse(os.path.exists(os.path.join(self.state, "claude-clear-pending")))
+        self.assertFalse(self.has_pending())
+        self.assertEqual(watch_log_lines(self.state)[-1], "T\tcleared\thandoff\t1")
+
+    def test_claude_host_clear(self):
+        self.claude_idle(70)
+        self.pat.has_clear = True
+        self.handoff()
+        self.br.answers["host clear"] = (1, "", "")
+        with unittest.mock.patch.object(watch.time, "sleep", lambda s: None):
+            self.assertIn("couldn't clear Jarvis", self.tick())
+            self.br.answers["host clear"] = (0, "", "")
+            self.assertIn("cleared Jarvis (idle 70 min)", self.tick())
+        self.assertEqual([c for c in self.br.calls if c[:2] == ("host", "clear")], [("host", "clear", "jt")] * 2)
+        self.assertEqual(len(self.br.sends("jt")), 1, "the host's clear, then only the fresh prompt is typed")
+
+    def test_send_jarvis_verify(self):
+        self.config(JARVIS_WAKE_VERIFY_SEC="1")
+        with unittest.mock.patch.object(watch.time, "sleep", lambda s: None):
+            self.br.queue["jt"] = ["before", "before", "after"]
+            self.assertTrue(watch.send_jarvis(self.ctx, self.br, "jt", "hello"))
+            self.assertEqual(self.br.reads("jt"), ["40", "40", "40"])
+            self.br.queue["jt"] = ["same"]
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertFalse(watch.send_jarvis(self.ctx, self.br, "jt", "hello"))
+            self.assertRegex(out.getvalue(), r"^[0-9:]{5} sent to Jarvis \(jt\), but its screen hasn't changed in 1s: the wake didn't arrive\n$")
+            self.assertEqual(len(self.br.reads("jt")), 3 + 1 + 2, "before, then sec * 2 polls")
+            self.assertEqual(watch_log_lines(self.state)[-1], "T\twake-failed\tunchanged\t1")
+            self.br.queue["jt"] = [""]
+            self.assertTrue(watch.send_jarvis(self.ctx, self.br, "jt", "x"), "an unreadable screen: the send decides")
+            self.br.fail = lambda term, args: True
+            self.assertFalse(watch.send_jarvis(self.ctx, self.br, "jt", "x"))
+            self.assertEqual(watch_log_lines(self.state)[-1], "T\twake-failed\tsend\t1")
+            self.br.fail = lambda term, args: False
+            for v in ("0", "", "x", "-1"):
+                self.config(JARVIS_WAKE_VERIFY_SEC=v)
+                n = len(self.br.reads("jt"))
+                self.assertTrue(watch.send_jarvis(self.ctx, self.br, "jt", "x"))
+                self.assertEqual(len(self.br.reads("jt")), n, "verification off: %r" % v)
+            self.config(JARVIS_WAKE_VERIFY_SEC="1")
+            hl = "hl-0123456789abcdef"
+            self.record(hl, host="headless")
+            n = len(self.br.reads(hl))
+            self.assertTrue(watch.send_jarvis(self.ctx, self.br, hl, "x"))
+            self.assertEqual(len(self.br.reads(hl)), n, "a headless run has no screen")
+        self.assertEqual(len([s for s in self.br.sends("jt") if s == ("hello",)]), 2, "typed once per call")
+
+    def test_idle_min_parity(self):
+        stamp = os.path.join(self.state, "lead.stamp")
+        cases = ["%d working\n" % self.now, "%d stop\n" % (self.now - 125), "%d cleared\n" % (self.now - 3700),
+                 "%d interrupted\n" % (self.now - 60), "%d stop\n" % (self.now + 100), "abc stop\n", "%d stop" % (self.now - 125),
+                 "", "  %d   stop  \n" % (self.now - 125), "%d\tstop\n" % (self.now - 125), "%d stop extra\n" % self.now, None]
+        self.config(JARVIS_LEAD_AGENT="codex")
+        for text in cases:
+            with self.subTest(text=text):
+                if text is None:
+                    os.unlink(stamp)
+                else:
+                    write(stamp, text)
+                got = watch.jarvis_idle_min(self.ctx)
+                env = dict(os.environ, JARVIS_LEAD_AGENT="codex")
+                p = bash_fn(WATCH_PRELUDE + "jarvis_idle_min", self.root, self.ctx.root, self.ctx.rootp, env=env, check=False)
+                self.assertEqual(got, p.stdout.decode().rstrip("\n"))
+        self.config(JARVIS_LEAD_AGENT="")
+        self.assertEqual(watch.jarvis_idle_min(self.ctx), "", "no session.json")
+        self.claude_idle(70)
+        self.assertEqual(watch.jarvis_idle_min(self.ctx), "70")
+        if shutil.which("jq"):
+            env = dict(os.environ)
+            env.pop("JARVIS_LEAD_AGENT", None)
+            p = bash_fn(WATCH_PRELUDE + "jarvis_idle_min", self.root, self.ctx.root, self.ctx.rootp, env=env)
+            self.assertEqual(p.stdout.decode().strip(), "70")
+        write(os.path.join(self.state, "session.json"), '{"transcript_path": null}')
+        self.assertEqual(watch.jarvis_idle_min(self.ctx), "")
+        write(os.path.join(self.state, "session.json"), '{"transcript_path": "/nonexistent/x"}')
+        self.assertEqual(watch.jarvis_idle_min(self.ctx), "")
+
+
+class WatchHeadlessTest(TickBase):
+    """watch_headless: a headless worker from its supervisor's describe, never a screen."""
+
+    HL = "hl-0123456789abcdef"
+
+    def setUp(self):
+        TickBase.setUp(self)
+        self.open_md("jt", ["- 2026-12-06 10:00 · claude/opus high · term %s · %s · w" % (self.HL, self.BRIEF)])
+        self.record(self.HL, run=self.HL, host="headless", brief=self.BRIEF, agent="claude", state="running", spawned=str(self.spawned))
+        self.desc = (0, {})
+        self.hl_calls = []
+
+    def fake_hl(self, ctx, sub, *flags):
+        self.hl_calls.append((sub,) + flags)
+        return self.desc
+
+    def tick(self):
+        with unittest.mock.patch.object(runs, "hl", self.fake_hl):
+            return TickBase.tick(self)
+
+    def describe(self, **d):
+        self.desc = (0, d)
+
+    def jt(self):
+        return [s[0] for s in self.br.sends("jt")]
+
+    def test_unreadable(self):
+        self.desc = (1, None)
+        self.tick()
+        self.assertEqual(self.jt(), ["[jarvis watch] worker hl-01234's headless state can't be read — jarvis doctor;"])
+        self.assertIn("hlstate " + self.HL, self.seen())
+        self.assertIn("T\tsource\tunknown:headless\t1", watch_log_lines(self.state))
+        self.assertEqual(self.br.reads(self.HL), [], "no screen is read")
+        self.assertEqual(self.br.budget_screens, [(self.HL, None, None)], "budget_tick with no screen")
+        self.assertEqual(self.hl_calls[0], ("describe", "--run=" + self.HL))
+
+    def test_limit_permission_orphan_unknown(self):
+        self.describe(phase="running", effective_phase="orphaned", invocation=2, started=self.now,
+                      result={"diagnostics": [{"kind": "quota"}, {"kind": "permission"}], "stderr_tail": []})
+        self.tick()
+        self.assertEqual(self.jt(), ["[jarvis watch] usage limit in worker hl-01234 (its CLI reported it) — read its log; "
+                                     "worker hl-01234 was refused a permission or asked a question it couldn't — read its log; "
+                                     "worker hl-01234's supervisor is gone but its CLI still runs (orphaned, still counted in the caps) — jarvis doctor;"])
+        r = records.RecordStore(self.state)
+        self.assertEqual((r.get(self.HL, "headless_phase"), r.get(self.HL, "headless_invocation"), r.get(self.HL, "headless_exit")), ("orphaned", "2", ""))
+        self.tick()
+        self.assertEqual(len(self.jt()), 1, "once per invocation")
+        self.describe(phase="exited", effective_phase="unknown", invocation=3, result={"stderr_tail": ["Error: rate limit exceeded"]})
+        self.tick()
+        self.assertEqual(self.jt()[-1], "[jarvis watch] usage limit in worker hl-01234 (its CLI reported it) — read its log; "
+                                        "worker hl-01234's invocation 3 vanished without a result — jarvis doctor;")
+        self.describe(phase="exited", effective_phase="exited", invocation=4, result={"stderr_tail": "not a list", "diagnostics": ["x"]})
+        self.handoff(mtime=self.now + 5)
+        self.tick()
+        self.assertEqual(len(self.jt()), 3, "a handoff since: nothing; nor a malformed result")
+
+    def test_busy(self):
+        self.describe(phase="running", effective_phase="running", invocation=1, started=self.now - 3600, last_output=self.now - 50 * 60)
+        self.tick()
+        self.assertEqual(self.jt(), ["[jarvis watch] worker hl-01234 has run 50 min with no output and no handoff — read its log;"])
+        self.assertIn("stall %s busy 1 %d" % (self.HL, self.now - 50 * 60), self.seen())
+        self.describe(phase="running", effective_phase="starting", invocation=1, started=self.now - 3600, last_output=1.5)
+        self.tick()
+        self.assertEqual(len(self.jt()), 2, "a last_output that isn't whole seconds: from the start")
+        self.assertEqual(self.br.sends(self.HL), [], "silent thinking is never nudged")
+
+    def test_exit_nudge_escalation(self):
+        self.describe(phase="exited", effective_phase="exited", invocation=1, started=self.now - 3600, ended=self.now - 60, exit_code=0)
+        self.tick()
+        self.assertEqual(self.jt(), ["[jarvis watch] worker hl-01234's turn exited (0) without a handoff — read its log (jarvis read hl-01234);"])
+        self.assertEqual(self.br.sends(self.HL), [], "not JARVIS_STALL_MIN old yet")
+        self.describe(phase="exited", effective_phase="exited", invocation=1, started=self.now - 3600, ended=self.now - 16 * 60, exit_code=0)
+        self.tick()
+        self.assertEqual(self.br.sends(self.HL), [(watch.NUDGE,)])
+        r = records.RecordStore(self.state)
+        self.assertEqual(r.get(self.HL, "nudged_inv"), "1")
+        self.assertEqual(self.audit()[-1], "T auto-nudge run=%s brief=handoffs/briefs/w.md prompt=exit resume result=sent" % self.HL)
+        self.assertEqual(len(self.jt()), 1, "the alert was once per invocation")
+        self.describe(phase="interrupted", effective_phase="interrupted", invocation=2, started=self.now - 60, ended=self.now - 20 * 60, signal="INT")
+        self.tick()
+        self.assertEqual(self.jt()[-1], "[jarvis watch] worker hl-01234 exited again (signal INT) without a handoff after its nudge — no more nudges; read its log;")
+        self.assertEqual(len(self.br.sends(self.HL)), 1, "never a second nudge")
+
+    def test_nudge_gates_and_failure(self):
+        ended = dict(phase="exited", effective_phase="exited", invocation=1, started=self.now - 3600, ended=self.now - 16 * 60, exit_code=1)
+        self.describe(**ended)
+        self.record(self.HL, budget="time 60 1")
+        self.tick()
+        self.assertEqual(self.br.sends(self.HL), [], "over budget: no paid turn")
+        self.record(self.HL, budget="")
+        self.config(JARVIS_FASTPATH="trust edit")
+        self.tick()
+        self.assertEqual(self.br.sends(self.HL), [], "nudge not in JARVIS_FASTPATH")
+        self.config(JARVIS_FASTPATH="trust edit nudge")
+        self.br.fail = lambda term, args: True
+        self.tick()
+        self.assertEqual(self.jt()[-1], "[jarvis watch] worker hl-01234 couldn't be nudged (superset refused the send) — read its log;")
+        self.assertIn("hlnudge %s 1" % self.HL, self.seen())
+        self.record(self.HL, nudged=str(self.now - 7200), nudged_inv="")
+        self.br.fail = lambda term, args: False
+        self.describe(**dict(ended, invocation=2))
+        self.tick()
+        self.assertIn("exited again (1)", self.jt()[-1], "an older record (nudged, no nudged_inv): by time")
+
+    def test_hl_val(self):
+        d = {"a": 1, "b": 1.0, "c": 1.5, "d": True, "e": None, "f": "s", "g": {"x": [1, "y"]}, "h": False, "i": "é"}
+        want = {"a": "1", "b": "1.0", "c": "1.5", "d": "true", "e": "", "f": "s", "g": '{"x":[1,"y"]}', "h": "false", "i": "é", "z": ""}
+        for k, v in want.items():
+            self.assertEqual(watch.hl_val(d, k), v, k)
+            if shutil.which("jq") and (k != "b" or bash_fn("jq -n 1.0").stdout.strip() == b"1.0"):  # jq 1.6 prints 1
+                p = bash_fn('. "$L/host-headless.sh"; hl_val "$1" ".$2"', json.dumps(d), k)
+                self.assertEqual(p.stdout.decode().rstrip("\n"), v, "jq: " + k)
+        self.assertEqual(watch.hl_val({"a": {"b": 2}}, "a", "b"), "2")
+        self.assertEqual(watch.hl_val({"a": 3}, "a", "b"), "")
+        self.assertEqual(watch.hl_msg(None), "the headless helper gave no reason")
+        self.assertEqual(watch.hl_msg({"message": "busy"}), "busy")
+
+
+class WatchLoopTest(TickBase):
+    """cmd_watch: its flags, the loop's start (watch.pid, the seen seed, the banner) and the re-exec on an upgrade."""
+
+    def run_cmd(self, args, **kw):
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = watch.cmd_watch(self.ctx, args, br=self.br, **kw)
+        except Die as e:
+            rc, err = e.code, io.StringIO("jarvis: %s\n" % e.msg)
+        return rc, out.getvalue(), err.getvalue()
+
+    def patterns_answer(self):
+        self.br.answers["watch-patterns"] = (0, "\0".join(bash_patterns()) + "\0" + "0\0", "")
+
+    def test_flags(self):
+        self.assertEqual(self.run_cmd(["--ack"]), (1, "", "jarvis: usage: jarvis watch --ack <token> (jarvis status shows it beside the alerts)\n"))
+        self.assertEqual(self.run_cmd(["--ack", "123"]), (0, "no alerts waiting\n", ""))
+        self.assertEqual(self.run_cmd(["--stop"]), (1, "", "jarvis: watch --stop stops a watcher that watch --start began on headless; on fakeh, close the watcher's terminal\n"))
+        self.ctx.host = ""
+        rc, out, err = self.run_cmd(["--once"])
+        self.assertEqual((rc, err), (1, "jarvis: no host: run Jarvis in a Superset terminal, an Ultron session, a Rex tab or inside tmux, "
+                                        "or set JARVIS_HOST in handoffs/jarvis.conf\n"))
+        self.ctx.host = "fakeh"
+        self.patterns_answer()
+        self.handoff()
+        self.assertEqual(self.run_cmd(["--once"])[0], 0)
+        self.assertEqual(len(self.br.sends("jt")), 1)
+
+    def test_start_terminal_host(self):
+        rc, out, err = self.run_cmd(["--start"])
+        self.assertEqual((rc, out), (0, "started jarvis watch in its own terminal on fakeh\n"))
+        self.assertIn(("host", "run", "jarvis-watch", "handoffs/bin/jarvis watch"), self.br.calls)
+        write(os.path.join(self.state, "watch.pid"), watch.watch_pid_line() + "\n")
+        self.assertEqual(self.run_cmd(["--start"]), (0, "jarvis watch is already running (pid %d)\n" % os.getpid(), ""))
+        self.br.answers["host run"] = (1, "", "no such window\n")
+        os.unlink(os.path.join(self.state, "watch.pid"))
+        self.assertEqual(self.run_cmd(["--start"]), (1, "", "no such window\n"))
+
+    def headless_hl(self, ctx, sub, *flags):
+        self.hl_calls.append((sub,) + flags)
+        if sub == "job-start":
+            write(os.path.join(self.state, "watch.pid"), "4242 Sat_Dec__6_10:00:00_2026\n")  # the loop says it's up
+            return 0, {"job": "jb-1", "pid": 4242, "start": "Sat_Dec__6_10:00:00_2026", "uid": 501, "generation": "g1", "log": "/l", "x": 1}
+        if sub == "job-stop":
+            return self.stop_answer
+        return 1, None
+
+    def test_headless_start_stop(self):
+        self.ctx.host = "headless"
+        self.hl_calls = []
+        self.stop_answer = (0, {"ok": True})
+        with unittest.mock.patch.object(runs, "hl", self.headless_hl):
+            self.assertEqual(self.run_cmd(["--stop"]), (0, "no background watcher recorded here\n", ""))
+            rc, out, err = self.run_cmd(["--start"])
+            self.assertEqual((rc, out, err), (0, "started jarvis watch in the background on headless (job jb-1, pid 4242); stop it: jarvis watch --stop\n", ""))
+            self.assertEqual(self.hl_calls[0], ("job-start", "--name=jarvis-watch", "--command=handoffs/bin/jarvis watch"))
+            with open(os.path.join(self.state, "watch.owner.json")) as fh:
+                text = fh.read()
+            self.assertEqual(json.loads(text), {"job": "jb-1", "pid": 4242, "start": "Sat_Dec__6_10:00:00_2026", "uid": 501,
+                                                "generation": "g1", "log": "/l", "root": self.ctx.rootp})
+            self.assertTrue(text.startswith('{\n  "job": "jb-1",\n') and text.endswith("}\n"), "jq's layout")
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.state, "watch.owner.json")).st_mode), 0o600)
+            self.assertFalse(os.path.exists(os.path.join(self.state, "watch.start.lock")))
+            os.mkdir(os.path.join(self.state, "watch.start.lock"))
+            self.assertEqual(self.run_cmd(["--start"])[2], "jarvis: another jarvis watch --start is starting the watcher\n")
+            self.age(os.path.join(self.state, "watch.start.lock"), 2)
+            self.assertEqual(self.run_cmd(["--start"])[0], 0, "a start lock 60 s old is stale")
+            self.stop_answer = (1, {"message": "no such job"})
+            self.assertEqual(self.run_cmd(["--stop"]), (1, "", "jarvis: watcher job jb-1: no such job\n"))
+            self.stop_answer = (0, {})
+            self.assertEqual(self.run_cmd(["--stop"]), (0, "stopped jarvis watch (job jb-1)\n", ""))
+            self.assertEqual(self.hl_calls[-1], ("job-stop", "--job=jb-1", "--grace=0", "--reap=1"))
+            self.assertFalse(os.path.exists(os.path.join(self.state, "watch.owner.json")) or os.path.exists(os.path.join(self.state, "watch.pid")))
+            self.assertEqual(self.audit()[-1], "T watch-stop run=- brief=- job=jb-1 result=stopped")
+            p = self.spawn("sleep", "30")
+            write(os.path.join(self.state, "watch.owner.json"), json.dumps({"job": "jb-2", "pid": p.pid, "start": procs.lstart_of(p.pid)}))
+            self.assertEqual(self.run_cmd(["--start"]), (0, "jarvis watch is already running (pid )\n", ""))
+            n = len(self.hl_calls)
+            self.hl_calls.append(None)
+            self.assertEqual(len(self.hl_calls), n + 1)
+
+    def test_headless_start_failure(self):
+        self.ctx.host = "headless"
+        self.hl_calls = []
+        with unittest.mock.patch.object(runs, "hl", lambda ctx, sub, *f: (1, {"message": "helper missing"})):
+            self.assertEqual(self.run_cmd(["--start"]), (1, "", "jarvis: couldn't start the watcher: helper missing\n"))
+        self.assertFalse(os.path.exists(os.path.join(self.state, "watch.start.lock")))
+
+    def test_loop_start(self):
+        self.patterns_answer()
+        self.handoff(mtime=self.now - 10)
+        write(os.path.join(self.root, "handoffs/NOTES.md"), "x\n")
+        ticks = []
+        with unittest.mock.patch.object(watch, "watch_tick", lambda *a: ticks.append(a)):
+            rc, out, err = self.run_cmd([], sleep=lambda s: ticks.append(s), ticks=2)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out, "jarvis watch: every 60s (handoffs, limits, prompts, workers frozen 15+ min); wakes Jarvis at once; "
+                              "clears Jarvis first after 55 min idle. Ctrl-C to stop.\n")
+        self.assertEqual([x for x in ticks if not isinstance(x, tuple)], [60.0, 60.0])
+        self.assertEqual(len([x for x in ticks if isinstance(x, tuple)]), 2)
+        with open(os.path.join(self.state, "watch.pid")) as fh:
+            self.assertEqual(fh.read(), watch.watch_pid_line() + "\n")
+        self.assertEqual(self.seen(), ["handoffs/2026-12-06-1000-w.md %d done" % (self.now - 10)], "the first pass only learns")
+        self.config(JARVIS_BATCH_SEC="90")
+        with unittest.mock.patch.object(watch, "watch_tick", lambda *a: None):
+            rc, out, err = self.run_cmd([], sleep=lambda s: None, ticks=0)
+        self.assertIn("; batches events for 90s, then wakes Jarvis once; ", out)
+        self.assertEqual(len(self.seen()), 1, "watch.pid names this very process: a re-exec, no second seed")
+
+    def test_loop_already_running(self):
+        self.patterns_answer()
+        p = self.spawn("sleep", "30")
+        write(os.path.join(self.state, "watch.pid"), "%d %s\n" % (p.pid, procs.lstart_of(p.pid)))
+        self.assertEqual(self.run_cmd([], sleep=lambda s: None, ticks=0), (1, "", "jarvis: jarvis watch is already running (pid %d)\n" % p.pid))
+        os.unlink(os.path.join(self.state, "watch.pid"))
+        write(os.path.join(self.state, "watch.owner.json"), json.dumps({"job": "j", "pid": p.pid, "start": procs.lstart_of(p.pid)}))
+        self.assertEqual(self.run_cmd([], sleep=lambda s: None, ticks=0)[0], 1, "a live headless job")
+        self.config(JARVIS_HEADLESS_JOB="j")
+        self.assertEqual(self.run_cmd([], sleep=lambda s: None, ticks=0)[0], 0, "that job's own loop, before its watch.pid")
+        self.config(JARVIS_WATCH_SEC="soon")
+        os.unlink(os.path.join(self.state, "watch.pid"))
+        self.assertEqual(self.run_cmd([], ticks=0)[2], "jarvis: JARVIS_WATCH_SEC=soon: give a number of seconds\n")
+        self.config(JARVIS_WATCH_SEC="0.5", JARVIS_STALL_MIN="x")
+        self.assertEqual(self.run_cmd([], ticks=0)[2], "jarvis: JARVIS_STALL_MIN=x: give a whole number\n")
+
+    def test_upgrade_reexec(self):
+        self.patterns_answer()
+        stamps = iter([{"a.py": 1}, {"a.py": 1}, {"a.py": 2}, {"a.py": 2}])
+        execs = []
+
+        class Exec(Exception):
+            pass
+
+        def fake_reexec(ctx):
+            execs.append(ctx)
+            raise Exec()
+
+        ticks = []
+        with unittest.mock.patch.object(watch, "pkg_stamps", lambda: next(stamps)), \
+                unittest.mock.patch.object(watch, "settled_stamps", lambda s: s), \
+                unittest.mock.patch.object(watch, "reexec", fake_reexec), \
+                unittest.mock.patch.object(watch, "watch_tick", lambda *a: ticks.append(1)):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), self.assertRaises(Exec):
+                watch.cmd_watch(self.ctx, [], br=self.br, sleep=lambda s: None, ticks=5)
+        self.assertEqual(ticks, [1], "one tick on the old files, then the re-exec instead of a tick")
+        self.assertEqual(execs, [self.ctx])
+        self.assertRegex(out.getvalue().splitlines()[-1], r"^[0-9:]{5} jarvis watch: the core's files changed \(an upgrade\): restarting the watcher on them$")
+        stamps = iter([{"a.py": 1}, {"a.py": 2}, {"a.py": 2}])
+        with unittest.mock.patch.object(watch, "pkg_stamps", lambda: next(stamps)), \
+                unittest.mock.patch.object(watch, "settled_stamps", lambda s: None), \
+                unittest.mock.patch.object(watch, "reexec", fake_reexec), \
+                unittest.mock.patch.object(watch, "watch_tick", lambda *a: ticks.append(2)):
+            self.run_cmd([], sleep=lambda s: None, ticks=1)
+        self.assertEqual(ticks, [1, 2], "still mid-copy: tick on the code already loaded")
+
+    def test_settled_and_reexec_argv(self):
+        seq = iter([{"a": 2}, {"a": 3}, {"a": 3}])
+        with unittest.mock.patch.object(watch.time, "sleep", lambda s: None):
+            self.assertEqual(watch.settled_stamps({"a": 1}, stamp_fn=lambda: next(seq)), {"a": 3})
+            self.assertIsNone(watch.settled_stamps({"a": 0}, tries=3, stamp_fn=iter([{"a": 1}, {"a": 2}, {"a": 3}]).__next__))
+        got = []
+        env = {"PATH": "/bin", "JARVIS_CORE_DEPTH": "1", "JARVIS_CORE_ENVKEYS": "JARVIS_HEADLESS_JOB", "JARVIS_HEADLESS_JOB": "j", "JARVIS_STALL_MIN": "15"}
+        with unittest.mock.patch.object(os, "execve", lambda *a: got.append(a)), unittest.mock.patch.dict(os.environ, env, clear=True):
+            watch.reexec(self.ctx)
+        self.assertEqual(got, [(self.ctx.bash, [self.ctx.bash, self.ctx.runner, "watch"], {"PATH": "/bin", "JARVIS_HEADLESS_JOB": "j"})],
+                         "core_exec refuses JARVIS_CORE_DEPTH; settings bash resolves again")
+
+    def test_tick_errors(self):
+        self.patterns_answer()
+
+        def boom(*a):
+            raise RuntimeError("boom\nsecond line")
+
+        with unittest.mock.patch.object(watch, "watch_tick", boom):
+            rc, out, err = self.run_cmd([], sleep=lambda s: None, ticks=2)
+        self.assertEqual(rc, 0, "the loop went on")
+        self.assertEqual(err.count("jarvis: internal error in a watch tick: RuntimeError: boom (details: handoffs/.jarvis/core-errors.log); the watcher goes on\n"), 2)
+        with open(os.path.join(self.state, "core-errors.log")) as fh:
+            self.assertIn("RuntimeError: boom", fh.read())
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.state, "core-errors.log")).st_mode), 0o600)
+
+        def die(*a):
+            raise Die("the bridge failed (exit 1): no")
+
+        with unittest.mock.patch.object(watch, "watch_tick", die):
+            self.assertEqual(self.run_cmd([], sleep=lambda s: None, ticks=1)[2], "jarvis: the bridge failed (exit 1): no\n")
+        self.br.answers["watch-patterns"] = (0, "a\0b\0", "")
+        os.unlink(os.path.join(self.state, "watch.pid"))
+        self.assertEqual(self.run_cmd([], ticks=0)[2], "jarvis: the bridge's watch-patterns answer has 2 fields for 4\n")
+        self.br.answers["watch-patterns"] = (0, "(\x00b\x0015\x000\x00", "")
+        self.assertIn("lib/watch.sh's patterns don't compile", self.run_cmd([], ticks=0)[2])
+
+
+class WatchBinTest(Temp):
+    """jarvis watch through bin/jarvis, core_exec and the _bridge rows, in a throwaway repo with a fake host."""
+
+    MULTI = BinJarvisTest.MULTI
+    setUp = BinJarvisTest.setUp
+    jarvis = BinJarvisTest.jarvis
+
+    def test_bridge_rows(self):
+        p = self.jarvis("_bridge", "watch-patterns")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.decode().split("\0"), bash_patterns() + ["0", ""])
+        with open(os.path.join(self.repo, "handoffs/bin/hosts/fakeh.sh"), "a") as fh:
+            fh.write("fakeh_clear() { :; }\n")
+        self.assertEqual(self.jarvis("_bridge", "watch-patterns").stdout.decode().split("\0")[3], "1")
+        p = self.jarvis("_bridge", "budget-tick", "nosuch", "")
+        self.assertEqual((p.returncode, p.stdout), (0, b""))
+
+    def conf(self, text):
+        with open(os.path.join(self.repo, "handoffs/jarvis.conf"), "a") as fh:
+            fh.write(text)
+
+    def test_once_and_flags(self):
+        self.conf("JARVIS_BATCH_SEC=0\n")
+        env = self.env
+        write(os.path.join(self.repo, "handoffs/2026-12-06-1000-x.md"), "# x\nstatus: done\nbrief: handoffs/briefs/x.md\n")
+        p = self.jarvis("watch", "--once", env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertRegex(p.stdout.decode(), r"^[0-9:]{5} events but no Jarvis session in handoffs/OPEN\.md: handoff handoffs/2026-12-06-1000-x\.md \(done\);\n$")
+        p = self.jarvis("watch", "--ack", env=env)
+        self.assertEqual((p.returncode, p.stderr.decode()), (1, "jarvis: usage: jarvis watch --ack <token> (jarvis status shows it beside the alerts)\n"))
+        p = self.jarvis("watch", "--stop", env=env)
+        self.assertIn("on fakeh, close the watcher's terminal", p.stderr.decode())
+
+    def test_loop_pid_and_reexec(self):
+        """The real loop: watch.pid is bin/jarvis's own PID (core_exec), and replacing a core file re-execs it in place."""
+        self.conf("JARVIS_WATCH_SEC=0.2\nJARVIS_BATCH_SEC=0\n")
+        env = self.env
+        log = self.path("watch.out")
+        with open(log, "wb") as fh:
+            p = subprocess.Popen([BASH, "../handoffs/bin/jarvis", "watch"], cwd=os.path.join(self.repo, "sub"), env=env,
+                                 stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT)
+        self.procs.append(p)
+        state = os.path.join(self.repo, "handoffs/.jarvis")
+        pid_file = os.path.join(state, "watch.pid")
+
+        def wait(cond, sec=20):
+            end = time.time() + sec
+            while time.time() < end:
+                if cond():
+                    return True
+                time.sleep(0.05)
+            return False
+
+        def text():
+            with open(log, encoding="utf-8", errors="replace") as fh:
+                return fh.read()
+
+        self.assertTrue(wait(lambda: os.path.isfile(pid_file) and "Ctrl-C to stop" in text()), text())
+        with open(pid_file) as fh:
+            first = fh.read()
+        self.assertEqual(first, "%d %s\n" % (p.pid, procs.lstart_of(p.pid)))
+        self.assertTrue(bash_fn('cd "$1"; STATE=handoffs/.jarvis; . "$L/runs.sh"; . "$L/watch.sh"; watch_running', self.repo, check=False).returncode == 0,
+                        "status's bash watch_running sees the Python watcher")
+        r = self.jarvis("watch", env=env)
+        self.assertEqual((r.returncode, r.stderr.decode()), (1, "jarvis: jarvis watch is already running (pid %d)\n" % p.pid))
+        write(os.path.join(self.repo, "handoffs/2026-12-06-1100-y.md"), "# y\nstatus: done\nbrief: handoffs/briefs/y.md\n")
+        self.assertTrue(wait(lambda: "1100-y.md (done);" in text()), text())
+        with open(os.path.join(self.repo, "handoffs/bin/lib/jarvis_core/watch.py"), "a") as fh:
+            fh.write("\n# upgraded\n")
+        self.assertTrue(wait(lambda: text().count("Ctrl-C to stop") == 2), text())
+        self.assertIn("restarting the watcher on them", text())
+        self.assertEqual(p.poll(), None, "the same process, still running")
+        with open(pid_file) as fh:
+            self.assertEqual(fh.read(), first, "the same PID and start time after the re-exec")
+        write(os.path.join(self.repo, "handoffs/2026-12-06-1200-z.md"), "# z\nstatus: done\nbrief: handoffs/briefs/z.md\n")
+        self.assertTrue(wait(lambda: "1200-z.md (done);" in text()), text())
+        self.assertEqual(text().count("1100-y.md (done);"), 1, "the re-exec didn't re-seed or re-announce")
+        p.terminate()
+        self.assertEqual(p.wait(10), 143)
 
 
 class ZZPycacheTest(unittest.TestCase):

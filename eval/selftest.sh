@@ -1858,11 +1858,11 @@ elif picked "spawn overlap"; then
   echo "spawn overlap: skipped (jq, perl or python3 not installed)"
 fi
 
-# Two helpers of bin/jarvis, run on their own from the template's source: the OpenCode
-# plugin's URL in a launch line (a checkout path with a space, # ? and %), and which
-# handoffs count for a run's brief.
-if want "launch URL and handoff_since"; then
-  echo "launch URL and handoff_since"
+# A helper of bin/jarvis, run on its own from the template's source: the OpenCode plugin's
+# URL in a launch line (a checkout path with a space, # ? and %). Which handoffs count for a
+# run's brief (handoff_since) is the core's now: eval/core_py_test.py's WatchHandoffTest.
+if want "launch URL"; then
+  echo "launch URL"
   fn() { awk -v n="$1" 'index($0, n "() {") == 1 {p=1; one = /\}( *#.*)?$/} p {print} p && (one || /^}$/) {exit}' "$jbin" "${jbin%/*}/lib"/*.sh; }  # a function of the script or its lib/, whole
   jbin="$here/../plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis"
   if command -v node >/dev/null 2>&1; then
@@ -1894,30 +1894,6 @@ if want "launch URL and handoff_since"; then
     check "url_path: a tab, CR and LF are percent-encoded, % first (no %25 of the new %0A)" $?
   ) | tee "$tmp/up.out"
   n=$(grep -c '^  FAIL' "$tmp/up.out"); fails=$((fails + n))
-  # shellcheck disable=SC2034 # the variables are read by the functions eval'd inside
-  (
-    ROOT="$tmp/hs/repo"; ROOTP=$ROOT; H=handoffs
-    mkdir -p "$ROOT/$H" && cd "$ROOT" || exit 1
-    eval "$(fn field)"; eval "$(fn mtime)"; eval "$(fn handoff_since)"
-    hs() { # $1 = the handoff's brief: value; true when it counts for handoffs/briefs/x.md
-      printf '# t\nstatus: done\nbrief: %s\n' "$1" > "$H/2026-10-20-1200-h.md"; handoff_since handoffs/briefs/x.md 0
-    }
-    hs handoffs/briefs/x.md && hs ./handoffs/briefs/x.md && hs "\`handoffs/briefs/x.md\` (rerun)"
-    check "handoff_since: the repo-relative path, with ./ or a note, counts" $?
-    hs "$ROOT/handoffs/briefs/x.md" && hs "$ROOT/handoffs/briefs/x.md (rerun)" && hs "/handoffs/briefs/x.md"
-    check "…an absolute path under the checkout counts, and a leading / alone" $?
-    ! hs handoffs/briefs/x.md.old && ! hs "$ROOT/handoffs/briefs/x.md.old" && ! hs handoffs/briefs/y.md \
-      && ! hs "$ROOT/handoffs/briefs/y.md" && ! hs "$tmp/other/repo/handoffs/briefs/x.md"
-    check "…x.md.old, another brief and another checkout's path don't" $?
-    hs "//handoffs/briefs/x.md" && hs "//handoffs/briefs/x.md (rerun)"
-    check "…a doubled leading // counts like a single one" $?
-    # ROOT is a symlink to the real directory; ROOTP, as pwd -P names it, is the real one
-    ln -s "$ROOT" "$tmp/hs/link" && ROOT="$tmp/hs/link" && ROOTP=$(cd "$tmp/hs/repo" && pwd -P)
-    hs "$ROOTP/handoffs/briefs/x.md" && hs "$ROOTP/handoffs/briefs/x.md (rerun)" && ! hs "$ROOTP/handoffs/briefs/x.md.old" \
-      && ! hs "$ROOTP/handoffs/briefs/y.md" && hs "$ROOT/handoffs/briefs/x.md"
-    check "…where ROOT and ROOTP differ, the ROOTP spelling counts on its own" $?
-  ) | tee "$tmp/hs.out"
-  n=$(grep -c '^  FAIL' "$tmp/hs.out"); fails=$((fails + n))
 fi
 
 # bin/jarvis sources lib/ from beside its real file: called through symlinks that live

@@ -45,6 +45,7 @@ COMMANDS = {
     "sessions": caps.cmd_sessions,
     "claim": caps.cmd_claim,
     "caps": caps.cmd_caps,
+    "watch": watch.cmd_watch,
 }
 
 

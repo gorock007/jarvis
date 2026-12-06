@@ -241,7 +241,7 @@ case "$cmd" in
   _run-set) core_exec run-set "$@" ;; # merge --verify's run-record writes, under the record's lock: lib/jarvis_core/runs.py
   resources) cmd_resources "$@" ;;
   doctor) cmd_doctor "$@" ;;
-  watch) cmd_watch "$@" ;;
+  watch) cmd_watch "$@" ;; # lib/jarvis_core/watch.py, through lib/watch.sh's cmd_watch
   usage) cmd_usage "$@" ;;
   models) core_exec models "$@" ;; # lib/jarvis_core/models.py
   statusline) cmd_statusline ;;
@@ -258,6 +258,15 @@ case "$cmd" in
         done ;;
       merge-leftovers) shift; merge_leftovers "$@" ;;
       band) band ;; # "<band>\t<why>": band stays in bash (lib/band.sh)
+      watch-patterns) # lib/watch.sh's LIMIT_RE, PROMPT_RE, WATCH_READ_LINES and 1/0 for a host clear of its own, NUL-ended
+        printf '%s\0%s\0%s\0' "$LIMIT_RE" "$PROMPT_RE" "$WATCH_READ_LINES"
+        if type "${HOST}_clear" >/dev/null 2>&1; then printf '1\0'; else printf '0\0'; fi ;;
+      lead-watch) shift; watch_lead "${1:-}" ;; # a non-Claude Jarvis's quota error on its screen (lib/watch.sh, lib/lead.sh)
+      lead-wake) shift; watch_lead_wake "${1:-}" "${2:-}" "${3:-}" ;; # its wake when the batch is due: 0 = delivered
+      budget-tick) # $1 run, $2 a file holding its screen (or empty): budget_tick stays in bash until budget moves (lib/budget.sh)
+        shift; JARVIS_M=""
+        [ -n "${2:-}" ] && [ -r "$2" ] && JARVIS_M=$(cat "$2")
+        budget_tick "${1:-}" "$JARVIS_M" ;;
       *) die "_bridge: no ${1:-op}" ;;
     esac ;;
   hook)
