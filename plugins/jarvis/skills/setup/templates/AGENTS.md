@@ -1,11 +1,13 @@
 # Working in {{PROJECT_NAME}} as a worker
 
+<!-- jarvis:begin agents-role -->
 This repo runs the Jarvis workflow. Codex, OpenCode, agy and any agent other
 than Claude Code work here as workers. The one exception is the session that
 `handoffs/bin/jarvis lead` starts on agy, codex or opencode: it coordinates
 the workers, and its launch prompt sets that role. Claude Code is a worker
 when its first prompt is a task brief or points at `handoffs/briefs/`;
 otherwise it coordinates the workers and reads `CLAUDE.md` instead.
+<!-- jarvis:end agents-role -->
 
 The user talks to Jarvis, almost never to you. Never wait for the user or ask
 them anything in the terminal: your questions go in your handoff file, Jarvis
@@ -54,6 +56,7 @@ Several workers edit the same checkout at once, on separate terminals. So:
   - Something that must keep running goes under **Processes left running** in
     your handoff, with its PID and why. Everything else is stopped when your
     handoff is merged.
+<!-- jarvis:begin agents-budget-lock -->
 - **When a `[jarvis] Budget reached` message arrives, stop.** Drop the
   current approach, write your handoff with `status: partial` (what's done,
   what's left, the exact file list), and stop. Jarvis then sharpens or splits
@@ -70,6 +73,7 @@ Several workers edit the same checkout at once, on separate terminals. So:
     file changes the tree, so nothing is ever reused.
   - A lock wait is normal. Wait; don't work around it, and never kill the
     holder.
+<!-- jarvis:end agents-budget-lock -->
 - **Verification:** {{VERIFY}}
 - **Checks:** run `{{CHECKS}}` before handing off and report the results. Say
   plainly what you didn't check. Never edit a test script while another

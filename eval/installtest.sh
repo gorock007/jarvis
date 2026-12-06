@@ -305,6 +305,32 @@ drop_para() { # <file> <start>: the paragraph and the blank line after it remove
     /^[[:space:]]*$/ { pb = 1; print; next }
     pb && index($0, s) == 1 { skip = 1; next } { pb = 0; print }' "$1" > "$1.x" && mv "$1.x" "$1"
 }
+# managed blocks: MARK is a marker line; blk <file> <id> prints the block, markers included, and
+# fails unless the file has exactly one begin line before one end line for it
+MARK='^[[:space:]]*<!-- jarvis:(begin|end) [A-Za-z0-9_-]+ -->[[:space:]]*$'
+unmark() { grep -vE "$MARK" "$1"; }
+blk() {
+  ID=$2 awk '{ t = $0; sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t) }
+    t == "<!-- jarvis:begin " ENVIRON["ID"] " -->" { nb++; on = 1 }
+    on { out = out $0 "\n" }
+    t == "<!-- jarvis:end " ENVIRON["ID"] " -->" { ne++; if (!on) bad = 1; on = 0 }
+    END { if (nb != 1 || ne != 1 || bad) exit 1; printf "%s", out }' "$1"
+}
+same_blocks() { # <repo file> <ids…>: each block there, valid and exactly the template's
+  local f=$1 id; shift
+  for id; do
+    blk "$R/$f" "$id" >/dev/null && [ "$(blk "$R/$f" "$id")" = "$(blk "$TPL/$f" "$id")" ] || { echo "    $f: $id"; return 1; }
+  done
+}
+all_blocks() {
+  same_blocks AGENTS.md agents-role agents-budget-lock && same_blocks CLAUDE.md claude-lead-note \
+    && same_blocks handoffs/JARVIS.md jarvis-merge-gate jarvis-team-mode jarvis-loop jarvis-budget-rules \
+    && same_blocks handoffs/briefs/TEMPLATE.md brief-template
+}
+strip_marks() { # <files…> in $R: every marker line removed, as a repo set up before the markers has them
+  local f
+  for f; do unmark "$R/$f" > "$tmp/u" && cp "$tmp/u" "$R/$f"; done
+}
 OLD_ROLE='This repo runs the Jarvis workflow. **If you are Codex, OpenCode,
 or any agent other than Claude Code, you are always a worker.** If you are
 Claude Code, you are a worker when your first prompt is a task brief or points
@@ -329,6 +355,7 @@ skill'"'"'s `references/hosts.md`, "Jarvis on agy".'
 # 11's lines, an older brief template, a lib file the plugin dropped, a host of its own
 oldrepo() {
   newrepo "Makefile=test:"; inst "$1" --yes --host tmux || return 1
+  strip_marks AGENTS.md CLAUDE.md handoffs/JARVIS.md
   rm -f "$R/handoffs/bin/lib/lead.sh" "$R/handoffs/bin/lib/models.sh" "$R/handoffs/bin/lead-opencode.mjs" "$R/handoffs/bin/jarvis-headless.py"
   echo '# a module 1.0 had' > "$R/handoffs/bin/lib/retired.sh"
   printf '#!/usr/bin/env bash\necho jarvis 1.0\n' > "$R/handoffs/bin/jarvis"
@@ -354,8 +381,8 @@ JARVIS_LOCK_e2e="host 2"   # our own suite
 EOF
   swap_para "$R/AGENTS.md" "This repo runs the Jarvis workflow." "$OLD_ROLE"
   printf '\n## Project rules\n\n- Never edit vendor/: it is generated.\n' >> "$R/AGENTS.md"
-  awk '/^  `handoffs\/jarvis.conf` sets `JARVIS_LEAD_AGENT`/ { skip = 2; next } skip { skip--; next }
-       { sub(/handoffs\/bin\/jarvis start`\. If$/, "handoffs/bin/jarvis start`."); print }' "$R/CLAUDE.md" > "$R/CLAUDE.md.x" && mv "$R/CLAUDE.md.x" "$R/CLAUDE.md"
+  awk '/^  If `handoffs\/jarvis.conf` sets `JARVIS_LEAD_AGENT`/ { skip = 1 } !skip { print } /second Jarvis\.$/ { skip = 0 }' \
+    "$R/CLAUDE.md" > "$R/CLAUDE.md.x" && mv "$R/CLAUDE.md.x" "$R/CLAUDE.md"
   drop_para "$R/handoffs/JARVIS.md" "**Jarvis on another agent**"
   echo '# an older brief template' > "$R/handoffs/briefs/TEMPLATE.md"
   commit "set up with jarvis 1.0"
@@ -382,11 +409,14 @@ done; check "…and every key of the template's is there now" $?
   && grep -q '^# JARVIS_SPAWN_WAIT=120' "$R/handoffs/jarvis.conf" && grep -q '^# JARVIS_TIER_top_claude=' "$R/handoffs/jarvis.conf"; check "…none twice: a block it had in part gets only its missing keys" $?
 conf JARVIS_LEAD_AGENT=agy && grep -q '^JARVIS_LEAD_MODEL=gemini-4-neon-high ' "$R/handoffs/jarvis.conf" && conf "JARVIS_PLUGIN_VERSION=$VER"; check "--lead agy: lead agy/gemini-4-neon-high, and the version marker $VER" $?
 v=$(cd "$R" && sh -c '. handoffs/jarvis.conf; printf "%s %s %s" "$JARVIS_MAX_CLAUDE" "$JARVIS_LEAD_AGENT" "$JARVIS_LOCK_e2e"'); [ "$v" = "5 agy host 2" ]; check "…and it still sources as shell" $?
-grep -qF -- "$(sed -n 3p "$TPL/AGENTS.md")" "$R/AGENTS.md" && ! grep -q 'you are always a worker' "$R/AGENTS.md" \
+grep -qF -- "$(sed -n 4p "$TPL/AGENTS.md")" "$R/AGENTS.md" && ! grep -q 'you are always a worker' "$R/AGENTS.md" \
   && grep -q '^- Never edit vendor/: it is generated\.$' "$R/AGENTS.md" && [ "$(grep -c '^This repo runs the Jarvis workflow' "$R/AGENTS.md")" = 1 ]; check "AGENTS.md: the role paragraph is the template's now; the project rule kept" $?
-swap_para "$tmp/agents.before" "This repo runs the Jarvis workflow." "$(sed -n '/^This repo runs the Jarvis workflow\./,/^$/p' "$TPL/AGENTS.md" | sed '$d')"
-cmp -s "$tmp/agents.before" "$R/AGENTS.md"; check "…and nothing else in it changed" $?
-tr '\n' ' ' < "$R/CLAUDE.md" | tr -s ' ' | grep -qF 'then run `handoffs/bin/jarvis start`. If `handoffs/jarvis.conf` sets `JARVIS_LEAD_AGENT` to another agent, Jarvis runs there'; check "CLAUDE.md: the non-Claude-lead sentence after jarvis start" $?
+swap_para "$tmp/agents.before" "This repo runs the Jarvis workflow." "$(blk "$TPL/AGENTS.md" agents-role | unmark /dev/stdin)"
+unmark "$R/AGENTS.md" | cmp -s "$tmp/agents.before" -; check "…and nothing else in it changed but the marker lines" $?
+same_blocks AGENTS.md agents-role agents-budget-lock && same_blocks CLAUDE.md claude-lead-note \
+  && same_blocks handoffs/JARVIS.md jarvis-merge-gate jarvis-team-mode jarvis-loop jarvis-budget-rules; check "every block of AGENTS.md, CLAUDE.md and JARVIS.md is the template's now, between its markers" $?
+said "\"## The loop\" section is the template's now" && said "\"## Budget rules\" section is the template's now"; check "…and the two replaced JARVIS.md sections are named, to check in git diff" $?
+awk '/then run `handoffs\/bin\/jarvis start`\.$/ { getline; exit !/^  <!-- jarvis:begin claude-lead-note -->$/ } END { }' "$R/CLAUDE.md" && same_blocks CLAUDE.md claude-lead-note; check "CLAUDE.md: the non-Claude-lead sentence after jarvis start, in its block" $?
 awk '/\*\*Jarvis on another agent\*\*/ { p = NR } /^## Budget rules/ { b = NR } END { exit !(p && b && p < b) }' "$R/handoffs/JARVIS.md"; check "JARVIS.md: the Jarvis-on-another-agent paragraph, before ## Budget rules" $?
 [ -z "$(cd "$R" && git diff --stat -- handoffs/briefs/TEMPLATE.md)" ] && hand_list | grep -q 'handoffs/briefs/TEMPLATE.md differs'; check "an older brief template: kept, and listed to do by hand" $?
 [ "$(changed_list)" = "$(git_list)" ] && [ -n "$(git_list)" ]; check "the file list it prints is exactly what git status shows" $?
@@ -449,28 +479,92 @@ oldrepo "$F"
 swap_para "$R/AGENTS.md" "This repo runs the Jarvis workflow." 'Workers here: everyone but Jarvis. Our own wording.'
 commit "own wording"; cp "$R/AGENTS.md" "$tmp/agents.before"
 inst "$F" --upgrade
-[ $RC = 0 ] && cmp -s "$tmp/agents.before" "$R/AGENTS.md" && ! changed_list | grep -qx AGENTS.md; check "AGENTS.md without the role paragraph's anchor: nothing written to it" $?
-hand_list | grep -q '^- AGENTS.md: no one role paragraph' && hand_list | grep -qF "      $(sed -n 3p "$TPL/AGENTS.md")"; check "…listed under do by hand, with the exact paragraph" $?
+[ $RC = 0 ] && unmark "$R/AGENTS.md" | cmp -s "$tmp/agents.before" - && ! blk "$R/AGENTS.md" agents-role >/dev/null && same_blocks AGENTS.md agents-budget-lock; check "AGENTS.md without the role paragraph's anchor: its text untouched (only the budget/lock bullets wrapped)" $?
+hand_list | grep -q '^- AGENTS.md: no one role paragraph' && hand_list | grep -qF "      $(sed -n 4p "$TPL/AGENTS.md")"; check "…listed under do by hand, with the exact paragraph" $?
 grep -q 'JARVIS_LEAD_AGENT' "$R/CLAUDE.md" && [ "$(changed_list)" = "$(git_list)" ]; check "…the rest of the upgrade still done, the list exact" $?
 oldrepo "$F"
 swap_para "$R/AGENTS.md" "This repo runs the Jarvis workflow." "$BAD_ROLE"
 P=$AGY_PARA awk '/^## Budget rules/ { print ENVIRON["P"]; print "" } { print }' "$R/handoffs/JARVIS.md" > "$tmp/j" && cp "$tmp/j" "$R/handoffs/JARVIS.md"
 grep -q 'Jarvis on agy' "$R/handoffs/JARVIS.md" && grep -q 'follows that prompt instead' "$R/AGENTS.md"; check "the 5522d90 fixture has both old paragraphs" $?
 commit "set up from 5522d90"; inst "$F" --upgrade
-[ $RC = 0 ] && ! grep -q 'follows that prompt instead of this file' "$R/AGENTS.md" && grep -qF -- "$(sed -n 3p "$TPL/AGENTS.md")" "$R/AGENTS.md"; check "5522d90's role paragraph (the 429 one) replaced by the template's" $?
+[ $RC = 0 ] && ! grep -q 'follows that prompt instead of this file' "$R/AGENTS.md" && grep -qF -- "$(sed -n 4p "$TPL/AGENTS.md")" "$R/AGENTS.md"; check "5522d90's role paragraph (the 429 one) replaced by the template's" $?
 ! grep -q 'Jarvis on agy' "$R/handoffs/JARVIS.md" && [ "$(grep -c 'Jarvis on another agent' "$R/handoffs/JARVIS.md")" = 1 ]; check "…and e382a4d's Jarvis-on-agy paragraph by the new one, once" $?
 oldrepo "$F"; awk '!/^## Budget rules/' "$R/handoffs/JARVIS.md" > "$tmp/j" && cp "$tmp/j" "$R/handoffs/JARVIS.md"
 sed 's/then run `handoffs\/bin\/jarvis start`\.$/then start it./' "$R/CLAUDE.md" > "$tmp/c" && cp "$tmp/c" "$R/CLAUDE.md"; commit "no anchors"
 cp "$R/handoffs/JARVIS.md" "$tmp/j.before"; cp "$R/CLAUDE.md" "$tmp/c.before"; inst "$F" --upgrade
-[ $RC = 0 ] && cmp -s "$tmp/j.before" "$R/handoffs/JARVIS.md" && cmp -s "$tmp/c.before" "$R/CLAUDE.md" \
+[ $RC = 0 ] && unmark "$R/handoffs/JARVIS.md" | cmp -s "$tmp/j.before" - && ! blk "$R/handoffs/JARVIS.md" jarvis-loop >/dev/null && cmp -s "$tmp/c.before" "$R/CLAUDE.md" \
   && hand_list | grep -q '^- handoffs/JARVIS.md: no "## Budget rules"' && hand_list | grep -q '^- CLAUDE.md: no one line' \
-  && hand_list | grep -qF '      If `handoffs/jarvis.conf` sets'; check "JARVIS.md and CLAUDE.md without anchors: untouched, listed with their text" $?
+  && hand_list | grep -qF '      If `handoffs/jarvis.conf` sets'; check "JARVIS.md and CLAUDE.md without anchors: their text untouched, listed with it" $?
 oldrepo "$F"; before=$(cd "$R" && cksum < .claude/settings.json; ls .claude/agents)
 inst "$(fakes agy tmux)" --upgrade
 [ $RC = 0 ] && [ "$(cd "$R" && cksum < .claude/settings.json; ls .claude/agents)" = "$before" ] && said ".claude/ left as it is: claude isn't on PATH"; check "no claude on PATH: .claude/ untouched, and it says so" $?
 oldrepo "$F"; jq '.permissions.allow += ["Bash(handoffs/bin/jarvis *)"] | del(.hooks.SessionEnd)' "$R/.claude/settings.json" > "$tmp/s" && cp "$tmp/s" "$R/.claude/settings.json"; commit "old settings"
 inst "$F" --upgrade
 [ $RC = 0 ] && jq -e '.hooks.SessionEnd and (.permissions.allow | index("Bash(handoffs/bin/jarvis *)")) == null' "$R/.claude/settings.json" >/dev/null && changed_list | grep -qx .claude/settings.json; check "claude on PATH: .claude/settings.json merged as a fresh install does" $?
+
+echo "--upgrade: managed blocks"
+F=$(fakes claude agy codex opencode tmux)
+newrepo "Makefile=test:"; inst "$F" --yes --host tmux; commit "fresh"
+all_blocks; check "a fresh install: every managed block in AGENTS.md, CLAUDE.md, JARVIS.md and the brief template, valid" $?
+! grep -E "$MARK" "$R/AGENTS.md" "$R/CLAUDE.md" "$R/handoffs/JARVIS.md" "$R/handoffs/briefs/TEMPLATE.md" | grep -q '{{' \
+  && [ "$(sed -n 1p "$R/handoffs/briefs/TEMPLATE.md")" = "$(sed -n 1p "$TPL/handoffs/briefs/TEMPLATE.md")" ]; check "…no placeholder on a marker line; the brief template's title line stays first" $?
+for id in agents-role agents-budget-lock; do ! blk "$R/AGENTS.md" $id | grep -q '{{' || break; done \
+  && ! blk "$R/handoffs/JARVIS.md" jarvis-merge-gate | grep -q 'Also only Jarvis'; check "…no project line inside a block" $?
+before=$(sums); inst "$F" --upgrade
+[ $RC = 0 ] && said "changed: nothing" && [ "$(sums)" = "$before" ] && hand_list | grep -qx -- '- nothing'; check "…and --upgrade right after: a no-op, nothing to do by hand" $?
+# text of the project's own above, between and below the blocks, and Jarvis's text inside them edited
+awk '{ print } NR == 1 { print ""; print "Our own intro." } /^<!-- jarvis:end agents-role -->$/ { print ""; print "Between: ours." }' "$R/AGENTS.md" > "$tmp/a" \
+  && printf '\n## Ours\n\nBelow: ours.\n' >> "$tmp/a" && cp "$tmp/a" "$R/AGENTS.md"
+awk '{ print } /^- \*\*Never send to OpenCode/ { print "- **Our bullet:** between the blocks." }' "$R/handoffs/JARVIS.md" > "$tmp/a" \
+  && printf '\nBelow: ours.\n' >> "$tmp/a" && cp "$tmp/a" "$R/handoffs/JARVIS.md"
+printf '\nBelow: ours.\n' >> "$R/CLAUDE.md"
+awk 'NR == 2 { print "Above: our note." } { print } END { print "Below: our note." }' "$R/handoffs/briefs/TEMPLATE.md" > "$tmp/a" && cp "$tmp/a" "$R/handoffs/briefs/TEMPLATE.md"
+commit "our own text"; mkdir -p "$tmp/want"
+for f in AGENTS.md CLAUDE.md handoffs/JARVIS.md handoffs/briefs/TEMPLATE.md; do cp "$R/$f" "$tmp/want/${f##*/}"; done
+edit() { sed "s/$2/$3/" "$R/$1" > "$tmp/a" && ! cmp -s "$tmp/a" "$R/$1" && cp "$tmp/a" "$R/$1"; }
+edit AGENTS.md 'Codex, OpenCode, agy' 'EDITED' && edit AGENTS.md 'Drop the$' 'EDITED' \
+  && edit CLAUDE.md "tell the user, don't" 'EDITED' && edit handoffs/JARVIS.md 'Workers run only targeted checks' 'EDITED' \
+  && edit handoffs/JARVIS.md 'your notes file is' 'EDITED' && edit handoffs/JARVIS.md 'claim this terminal' 'EDITED' \
+  && edit handoffs/JARVIS.md 'Fable is off' 'Fable is on' && edit handoffs/briefs/TEMPLATE.md 'Put every question' 'EDITED'; check "the fixture: Jarvis's text edited inside each block" $?
+commit "edited inside the blocks"; inst "$F" --upgrade
+r=0; for f in AGENTS.md CLAUDE.md handoffs/JARVIS.md handoffs/briefs/TEMPLATE.md; do cmp -s "$tmp/want/${f##*/}" "$R/$f" || { echo "    $f"; r=1; }; done
+[ $RC = 0 ] && [ $r = 0 ]; check "--upgrade: every block the template's again; the project's text above, between and below them byte for byte" $?
+[ "$(changed_list)" = "$(printf '%s\n' AGENTS.md CLAUDE.md handoffs/JARVIS.md handoffs/briefs/TEMPLATE.md | LC_ALL=C sort)" ] \
+  && [ "$(changed_list)" = "$(git_list)" ] && hand_list | grep -qx -- '- nothing'; check "…exactly those four files changed, nothing to do by hand" $?
+commit "synced"; before=$(sums); inst "$F" --upgrade
+[ $RC = 0 ] && said "changed: nothing" && [ "$(sums)" = "$before" ] && hand_list | grep -qx -- '- nothing'; check "…and a second run is a no-op" $?
+
+# malformed markers: an unclosed begin, a duplicate begin, an end before its begin
+awk '!/^<!-- jarvis:end jarvis-team-mode -->$/' "$R/handoffs/JARVIS.md" > "$tmp/a" && cp "$tmp/a" "$R/handoffs/JARVIS.md"
+edit handoffs/JARVIS.md 'your notes file is' 'EDITED'
+awk '{ print } /^<!-- jarvis:begin agents-role -->$/ { print }' "$R/AGENTS.md" > "$tmp/a" && cp "$tmp/a" "$R/AGENTS.md"
+edit AGENTS.md 'Codex, OpenCode, agy' 'EDITED'
+awk 'NR == 1 { print "<!-- jarvis:end brief-template -->" } !/^<!-- jarvis:end brief-template -->$/' "$R/handoffs/briefs/TEMPLATE.md" > "$tmp/a" && cp "$tmp/a" "$R/handoffs/briefs/TEMPLATE.md"
+edit handoffs/briefs/TEMPLATE.md 'Put every question' 'EDITED'
+commit "broken markers"; for f in AGENTS.md handoffs/JARVIS.md handoffs/briefs/TEMPLATE.md; do cp "$R/$f" "$tmp/want/${f##*/}"; done
+inst "$F" --upgrade
+r=0; for f in AGENTS.md handoffs/JARVIS.md handoffs/briefs/TEMPLATE.md; do cmp -s "$tmp/want/${f##*/}" "$R/$f" || { echo "    $f"; r=1; }; done
+[ $RC = 0 ] && [ $r = 0 ] && [ -z "$(git_list)" ]; check "malformed markers (unclosed, duplicate, end before begin): those files left exactly as they were" $?
+hand_list | grep -q '^- handoffs/JARVIS.md: its jarvis:begin/end jarvis-team-mode markers' && hand_list | grep -q '^- AGENTS.md: its jarvis:begin/end agents-role markers' \
+  && hand_list | grep -q '^- handoffs/briefs/TEMPLATE.md: its jarvis:begin/end brief-template markers'; check "…each listed to do by hand, naming the file and the block" $?
+
+# a repo set up by jarvis 1.3: today's text, no markers
+newrepo "Makefile=test:"; inst "$F" --yes --host tmux
+strip_marks AGENTS.md CLAUDE.md handoffs/JARVIS.md handoffs/briefs/TEMPLATE.md; commit "1.3, no markers"
+mkdir -p "$tmp/w13"; for f in AGENTS.md CLAUDE.md handoffs/JARVIS.md handoffs/briefs/TEMPLATE.md; do cp "$R/$f" "$tmp/w13/${f##*/}"; done
+inst "$F" --upgrade
+r=0; for f in AGENTS.md CLAUDE.md handoffs/JARVIS.md handoffs/briefs/TEMPLATE.md; do unmark "$R/$f" | cmp -s "$tmp/w13/${f##*/}" - || { echo "    $f"; r=1; }; done
+[ $RC = 0 ] && [ $r = 0 ]; check "a 1.3 repo without markers: only marker lines added" $?
+same_blocks AGENTS.md agents-role agents-budget-lock && same_blocks handoffs/JARVIS.md jarvis-merge-gate jarvis-team-mode jarvis-loop jarvis-budget-rules \
+  && same_blocks handoffs/briefs/TEMPLATE.md brief-template && cmp -s "$tmp/w13/CLAUDE.md" "$R/CLAUDE.md" && hand_list | grep -qx -- '- nothing'; check "…every block wrapped but CLAUDE.md's lead sentence (kept as it is); nothing to do by hand" $?
+commit "wrapped"; before=$(sums); inst "$F" --upgrade
+[ $RC = 0 ] && said "changed: nothing" && [ "$(sums)" = "$before" ] && hand_list | grep -qx -- '- nothing'; check "…and a second run is a no-op" $?
+# both budget/lock bullets missing: put before the Verification bullet
+newrepo "Makefile=test:"; inst "$F" --yes --host tmux; strip_marks AGENTS.md
+awk '/^- \*\*When a `\[jarvis\] Budget reached`/ { skip = 1 } /^- \*\*Verification:\*\*/ { skip = 0 } !skip' "$R/AGENTS.md" > "$tmp/a" && cp "$tmp/a" "$R/AGENTS.md"
+! grep -q 'Budget reached\|Run heavy suites' "$R/AGENTS.md"; check "the fixture: AGENTS.md with neither budget/lock bullet" $?
+commit "no budget rules"; inst "$F" --upgrade
+[ $RC = 0 ] && same_blocks AGENTS.md agents-role agents-budget-lock && grep -A1 '^<!-- jarvis:end agents-budget-lock -->$' "$R/AGENTS.md" | grep -q '^- \*\*Verification:\*\*'; check "…both added as their block, right before the Verification bullet" $?
 
 echo "on a terminal"
 # A pseudo-terminal from python3's pty module. Each answer is typed only once install.sh

@@ -238,6 +238,7 @@ statusline_keep() { # $1 = a jarvis.conf: the repo's own statusline, which the t
 # adds, never deletes, the project's own text; what it can't place goes under "do by hand".
 
 U="" UN="" UDEL="" UHAND="" UNOTE=""
+MARK_RE='^[[:space:]]*<!-- jarvis:(begin|end) [A-Za-z0-9_-]+ -->[[:space:]]*$'   # a managed block's marker line
 u_hand() { printf -- '- %s\n' "$*" >> "$UHAND"; }
 u_note() { printf -- '- %s\n' "$*" >> "$UNOTE"; }
 u_stage() { # $1 = a repo path: prints its staged copy, made from the repo's file on first use
@@ -261,12 +262,6 @@ $(cd "$2" && find . -type f | sed 's|^\./||')
 EOF
 }
 flat() { tr '\n\t' '  ' < "$1" | tr -s ' ' | sed 's/^ //; s/ $//'; }   # a file as one line, spaces squeezed
-wrap() { awk '{ n = split($0, w, " "); l = ""; for (i = 1; i <= n; i++) { if (l != "" && length(l) + 1 + length(w[i]) > 76) { print l; l = w[i] } else l = l (l == "" ? "" : " ") w[i] } if (l != "") print l }'; }
-para() { # $1 = file, $2 = text: the paragraph whose first line starts with it
-  START=$2 awk 'BEGIN { s = ENVIRON["START"]; pb = 1 }
-    /^[[:space:]]*$/ { if (on) exit; pb = 1; next }
-    pb && index($0, s) == 1 { on = 1 } { pb = 0 } on' "$1"
-}
 para_replace() { # $1 = file, $2 = start, $3 = end ("" = any), $4 = new lines: prints $1 with the one paragraph
   # that (spaces squeezed) starts with $2 and ends with $3 replaced; exit 3 unless exactly one does
   START=$2 END=$3 awk -v newf="$4" '
@@ -295,6 +290,59 @@ line_insert() { # $1 = file, $2 = before|after, $3 = ERE, $4 = new lines: prints
         if (i != at || where != "after") print line[i]
       }
     }' "$1"
+}
+# Managed blocks: the lines from "<!-- jarvis:begin <id> -->" to "<!-- jarvis:end <id> -->", each
+# alone on its line (indenting allowed), are Jarvis's; --upgrade makes them the template's.
+# Every line outside them is the project's and is never changed.
+block_scan() { # $1 = file, $2 = id: "<begin line> <end line>"; exit 3 when $1 has neither marker,
+  # 4 when its markers aren't exactly one begin before one end
+  ID=$2 awk '
+    { t = $0; sub(/^[ \t]+/, "", t); sub(/[ \t\r]+$/, "", t) }
+    t == "<!-- jarvis:begin " ENVIRON["ID"] " -->" { nb++; b = NR }
+    t == "<!-- jarvis:end " ENVIRON["ID"] " -->" { ne++; e = NR }
+    END { if (!nb && !ne) exit 3; if (nb != 1 || ne != 1 || e < b) exit 4; print b, e }' "$1"
+}
+block_extract() { # $1 = file, $2 = id: prints the block, markers included; exits as block_scan does
+  local r
+  r=$(block_scan "$1" "$2") || return
+  sed -n "${r% *},${r#* }p" "$1"
+}
+block_replace() { # $1 = file, $2 = id, $3 = a file holding the new block: prints $1 with it in place of
+  # the block, markers included; exits as block_scan does, printing nothing unless 0
+  local r
+  r=$(block_scan "$1" "$2") || return
+  lines_replace "$1" "${r% *}" "${r#* }" "$3"
+}
+lines_replace() { # $1 = file, $2 and $3 = first and last line ($3 = $2 - 1: none, so the new
+  # lines go before line $2), $4 = new lines: prints $1 with them in place of that range
+  awk -v a="$2" -v z="$3" -v newf="$4" '
+    function put(   l) { while ((getline l < newf) > 0) print l; close(newf) }
+    NR == a { put() } NR < a || NR > z { print } END { if (a > NR) put() }' "$1"
+}
+line_of() { # $1 = file, $2 = ERE: the number of the one line matching it; exit 3 unless exactly one does
+  RE=$2 awk '$0 ~ ENVIRON["RE"] { n++; at = NR } END { if (n != 1) exit 3; print at }' "$1"
+}
+bullet_end() { # $1 = file, $2 = the line a top-level "- " bullet starts on: its last line (indented ones included)
+  awk -v s="$2" 'NR > s && !/^[ \t]+[^ \t]/ { exit } NR >= s { e = NR } END { print e }' "$1"
+}
+section_next() { # $1 = file, $2 = a "## " heading's line: the next "## " heading or block marker after it (lines + 1 if none)
+  awk -v h="$2" 'NR > h && (/^## / || /^[ \t]*<!-- jarvis:(begin|end) /) { n = NR; exit } END { print (n ? n : NR + 1) }' "$1"
+}
+text_before() { # $1 = file, $2 = a line: the last non-blank line before it, $2 - 1 first skipped if it's a begin marker
+  awk -v h="$2" 'NR < h { l[NR] = $0 } END { i = h - 1; if (l[i] ~ /^[ \t]*<!-- jarvis:begin /) i--; while (i > 0 && l[i] !~ /[^ \t]/) i--; print i }' "$1"
+}
+u_block() { # $1 = staged file, $2 = its repo path, $3 = id: its block made the template's ($U/b.$3);
+  # exit 3 when $1 has no markers for it, 4 (listed to do by hand) when they're malformed
+  local rc=0
+  block_replace "$1" "$3" "$U/b.$3" > "$U/x" || rc=$?
+  case $rc in
+    0) cat "$U/x" > "$1" || die "can't stage $2" ;;
+    4) u_hand "$2: its jarvis:begin/end $3 markers aren't one begin line before one end line, so that block was left as it is: fix them, or put the template's $3 block from $T/$2 in their place" ;;
+  esac
+  return $rc
+}
+u_lines() { # $1 = staged file, $2 and $3 = line range, $4 = new lines: lines_replace, staged
+  lines_replace "$1" "$2" "$3" "$4" > "$U/x" && cat "$U/x" > "$1" || die "can't stage $1"
 }
 conf_missing() { # $1 = a jarvis.conf, $2 = the filled template: the template's blocks none of whose keys $1
   # mentions (set or commented), and from a block it mentions in part, the key lines it lacks
@@ -336,7 +384,7 @@ ver_lt() { # $1 < $2, as dotted numbers
 }
 
 upgrade() {
-  local f s v_to v_from cur lead="" model="" why eff running sent p_agents p_jarvis p_claude rel what x1 x2 dirty="" st jl
+  local f s v_to v_from cur lead="" model="" why eff running rel what x1 x2 dirty="" st jl rc a h b
   if [ ! -f handoffs/JARVIS.md ]; then
     for f in handoffs/OPEN.md handoffs/jarvis.conf handoffs/bin/jarvis; do
       [ ! -e "$f" ] || die "set up by jarvis 0.2 or earlier ($f, but no handoffs/JARVIS.md): upgrade it with jarvis:setup, whose section 5 moves its rules by judgment"
@@ -377,6 +425,13 @@ $running"
   mkdir -p "$UN" && : > "$UDEL" && : > "$UHAND" && : > "$UNOTE" || die "can't make $U"
   export P_MAX_CLAUDE=3 P_AMBER=50 P_RED=75
 
+  # the template's managed blocks, which steps 2 and 5 put in the repo's files
+  for f in AGENTS.md:agents-role AGENTS.md:agents-budget-lock CLAUDE.md:claude-lead-note handoffs/JARVIS.md:jarvis-merge-gate \
+           handoffs/JARVIS.md:jarvis-team-mode handoffs/JARVIS.md:jarvis-loop handoffs/JARVIS.md:jarvis-budget-rules handoffs/briefs/TEMPLATE.md:brief-template; do
+    block_extract "$T/${f%%:*}" "${f#*:}" > "$U/b.${f#*:}" && sed '1d;$d' "$U/b.${f#*:}" > "$U/i.${f#*:}" \
+      || die "the template ${f%%:*} has no one ${f#*:} block: this install.sh doesn't match the templates"
+  done
+
   # 1. handoffs/bin: lib/ replaced whole, then every helper beside bin/jarvis (hosts/ left alone)
   u_tree "$T/handoffs/bin/lib" handoffs/bin/lib
   for f in "$T"/handoffs/bin/*; do
@@ -396,8 +451,15 @@ $running"
       [ "$f" = OPEN.md ] && ls handoffs/OPEN.*.md >/dev/null 2>&1 && continue   # team mode: each person's notes file
       s=$(u_stage "$rel"); cp -p "$T/$rel" "$s" && fill "$s" || die "can't stage $rel"
     else
-      case "$f" in TEMPLATE.md|briefs/TEMPLATE.md)
-        cmp -s "$T/$rel" "$rel" || u_hand "$rel differs from the plugin's template (jarvis:setup sections 7–9 changed it): merge in what's new, keeping your own lines — diff $rel $T/$rel" ;;
+      case "$f" in
+        TEMPLATE.md)
+          cmp -s "$T/$rel" "$rel" || u_hand "$rel differs from the plugin's template (jarvis:setup sections 7–9 changed it): merge in what's new, keeping your own lines — diff $rel $T/$rel" ;;
+        briefs/TEMPLATE.md)   # its brief-template block kept current; one without markers wrapped only when it is the template's text
+          s=$(u_stage "$rel"); rc=0; u_block "$s" "$rel" brief-template || rc=$?
+          if [ $rc = 3 ]; then
+            if grep -vE "$MARK_RE" "$T/$rel" | cmp -s - "$rel"; then cat "$T/$rel" > "$s" || die "can't stage $rel"
+            else u_hand "$rel differs from the plugin's template (jarvis:setup sections 7–9 changed it): merge in what's new, keeping your own lines, with its jarvis:begin/end brief-template marker lines so later upgrades keep it current — diff $rel $T/$rel"; fi
+          fi ;;
       esac
     fi
   done <<EOF
@@ -422,47 +484,74 @@ EOF
     u_tree "$RUN" handoffs/skills/jarvis-run
   fi
 
-  # 5. section 11 step 3's paragraphs, each placed by an anchor the file must hold
-  p_agents="$U/p.agents" p_jarvis="$U/p.jarvis" p_claude="$U/p.claude"
-  para "$T/AGENTS.md" "This repo runs the Jarvis workflow." > "$p_agents"
-  para "$T/handoffs/JARVIS.md" "**Jarvis on another agent**" > "$p_jarvis"
-  sent=$(flat "$T/CLAUDE.md" | sed -n 's/.*\(If `handoffs\/jarvis\.conf` sets `JARVIS_LEAD_AGENT`.*second Jarvis\.\).*/\1/p')
-  printf '%s\n' "$sent" | wrap > "$p_claude"
-  [ -s "$p_agents" ] && [ -s "$p_jarvis" ] && [ -n "$sent" ] || die "the templates no longer hold section 11's paragraphs: this install.sh doesn't match them"
-
+  # 5. the managed blocks in AGENTS.md, CLAUDE.md and handoffs/JARVIS.md made the template's. A
+  # file set up before the markers gets each one placed by an anchor it must hold, markers
+  # included, so the next upgrade finds them; what has no anchor goes under "do by hand"
   if [ ! -f AGENTS.md ]; then u_hand "AGENTS.md is missing: write it from $T/AGENTS.md, filling its placeholders (jarvis:setup section 3)"
   else
     s=$(u_stage AGENTS.md)
-    case "$(flat "$s")" in
-      *"$(flat "$p_agents")"*) ;;
-      *) if para_replace "$s" "This repo runs the Jarvis workflow" '`CLAUDE.md` instead.' "$p_agents" > "$U/x"; then cat "$U/x" > "$s"
-         else u_hand "AGENTS.md: no one role paragraph (\"This repo runs the Jarvis workflow…\", ending \"\`CLAUDE.md\` instead.\") to replace. Put this one in place of yours:"
-           sed 's/^/      /' "$p_agents" >> "$UHAND"; fi ;;
-    esac
-    grep -qF 'Run heavy suites only through their lock' "$s" || u_hand "AGENTS.md: add the template's \"Run heavy suites only through their lock\" rule (jarvis:setup section 7 step 3), from $T/AGENTS.md"
-    grep -qF 'Budget reached' "$s" || u_hand "AGENTS.md: add the template's \"Budget reached\" rule (jarvis:setup section 8 step 4), from $T/AGENTS.md"
+    rc=0; u_block "$s" AGENTS.md agents-role || rc=$?
+    if [ $rc = 3 ]; then
+      if para_replace "$s" "This repo runs the Jarvis workflow" '`CLAUDE.md` instead.' "$U/b.agents-role" > "$U/x"; then cat "$U/x" > "$s"
+      else case "$(flat "$s")" in *"$(flat "$U/i.agents-role")"*) ;;
+        *) u_hand "AGENTS.md: no one role paragraph (\"This repo runs the Jarvis workflow…\", ending \"\`CLAUDE.md\` instead.\") to replace. Put this one in place of yours, its jarvis:begin/end agents-role lines included:"
+           sed 's/^/      /' "$U/b.agents-role" >> "$UHAND" ;;
+      esac; fi
+    fi
+    rc=0; u_block "$s" AGENTS.md agents-budget-lock || rc=$?
+    if [ $rc = 3 ]; then
+      if ! grep -qF 'Budget reached' "$s" && ! grep -qF 'Run heavy suites only through their lock' "$s" \
+        && a=$(line_of "$s" '^- \*\*Verification:\*\*'); then u_lines "$s" "$a" $((a - 1)) "$U/b.agents-budget-lock"
+      elif a=$(line_of "$s" '^- \*\*When a `\[jarvis\] Budget reached` message arrives') \
+        && b=$(line_of "$s" '^- \*\*Run heavy suites only through their lock\.\*\*') && [ "$b" = $(($(bullet_end "$s" "$a") + 1)) ]; then
+        u_lines "$s" "$a" "$(bullet_end "$s" "$b")" "$U/b.agents-budget-lock"
+      else u_hand "AGENTS.md: the \"Budget reached\" and \"Run heavy suites only through their lock\" rules (jarvis:setup sections 7 and 8) aren't two bullets one after the other, nor both missing with one \"- **Verification:**\" bullet to go before: put the template's agents-budget-lock block from $T/AGENTS.md in place, markers included"; fi
+    fi
   fi
 
   s=$(u_stage handoffs/JARVIS.md)
-  if ! grep -qF '**Jarvis on another agent**' "$s"; then
-    { cat "$p_jarvis"; echo; } > "$U/p.jarvis2"
-    if para_replace "$s" "**Jarvis on agy**" "" "$p_jarvis" > "$U/x"; then cat "$U/x" > "$s"
-    elif line_insert "$s" before '^## Budget rules[[:space:]]*$' "$U/p.jarvis2" > "$U/x"; then cat "$U/x" > "$s"
-    else u_hand "handoffs/JARVIS.md: no \"## Budget rules\" heading to put it before. Add this paragraph at the end of \"## The loop\":"
-      sed 's/^/      /' "$p_jarvis" >> "$UHAND"; fi
+  rc=0; u_block "$s" handoffs/JARVIS.md jarvis-merge-gate || rc=$?
+  if [ $rc = 3 ]; then
+    if a=$(line_of "$s" '^- \*\*The merge gate\.\*\*'); then u_lines "$s" "$a" "$(bullet_end "$s" "$a")" "$U/b.jarvis-merge-gate"
+    elif ! grep -qF '**The merge gate.**' "$s" && a=$(line_of "$s" '^- \*\*Also only Jarvis:\*\*'); then u_lines "$s" "$a" $((a - 1)) "$U/b.jarvis-merge-gate"
+    else u_hand "handoffs/JARVIS.md: add the template's \"The merge gate\" bullet (jarvis:setup sections 7 and 9), its jarvis-merge-gate markers included, from $T/handoffs/JARVIS.md"; fi
   fi
-  grep -qF '**The merge gate.**' "$s" || u_hand "handoffs/JARVIS.md: add the template's \"The merge gate\" bullet (jarvis:setup sections 7 and 9), from $T/handoffs/JARVIS.md"
-  grep -qF '**Team mode:**' "$s" || u_hand "handoffs/JARVIS.md: add the template's \"Team mode\" bullet (jarvis:setup section 10 step 3), from $T/handoffs/JARVIS.md"
+  rc=0; u_block "$s" handoffs/JARVIS.md jarvis-team-mode || rc=$?
+  if [ $rc = 3 ]; then
+    if a=$(line_of "$s" '^- \*\*Team mode:\*\*'); then u_lines "$s" "$a" "$(bullet_end "$s" "$a")" "$U/b.jarvis-team-mode"
+    elif ! grep -qF '**Team mode:**' "$s" && h=$(line_of "$s" '^## The loop[[:space:]]*$'); then a=$(text_before "$s" "$h"); u_lines "$s" $((a + 1)) "$a" "$U/b.jarvis-team-mode"
+    else u_hand "handoffs/JARVIS.md: add the template's \"Team mode\" bullet (jarvis:setup section 10 step 3), its jarvis-team-mode markers included, from $T/handoffs/JARVIS.md"; fi
+  fi
+  # the two sections, each from its heading to the next: Jarvis's whole, so an old one is replaced
+  rc=0; u_block "$s" handoffs/JARVIS.md jarvis-loop || rc=$?
+  if [ $rc = 3 ]; then
+    if h=$(line_of "$s" '^## The loop[[:space:]]*$') && b=$(line_of "$s" '^## Budget rules[[:space:]]*$') \
+      && a=$(section_next "$s" "$h") && { [ "$a" = "$b" ] || [ "$a" = $((b - 1)) ]; }; then
+      u_lines "$s" "$h" "$(text_before "$s" "$a")" "$U/b.jarvis-loop"
+      u_note "handoffs/JARVIS.md: its \"## The loop\" section is the template's now, between jarvis-loop markers: git diff shows any line of yours it dropped"
+    else u_hand "handoffs/JARVIS.md: no \"## Budget rules\" heading right after one \"## The loop\" section, so it wasn't upgraded: put the template's jarvis-loop block from $T/handoffs/JARVIS.md in its place, markers included"; fi
+  fi
+  rc=0; u_block "$s" handoffs/JARVIS.md jarvis-budget-rules || rc=$?
+  if [ $rc = 3 ]; then
+    if b=$(line_of "$s" '^## Budget rules[[:space:]]*$'); then
+      u_lines "$s" "$b" "$(text_before "$s" "$(section_next "$s" "$b")")" "$U/b.jarvis-budget-rules"
+      u_note "handoffs/JARVIS.md: its \"## Budget rules\" section is the template's now, between jarvis-budget-rules markers: git diff shows any line of yours it dropped"
+    else u_hand "handoffs/JARVIS.md: no one \"## Budget rules\" heading, so that section wasn't upgraded: add the template's jarvis-budget-rules block from $T/handoffs/JARVIS.md, markers included"; fi
+  fi
 
   if [ ! -f CLAUDE.md ]; then u_hand "CLAUDE.md is missing: write it from $T/CLAUDE.md, filling its placeholders (jarvis:setup section 3)"
   else
     s=$(u_stage CLAUDE.md)
-    case "$(flat "$s")" in
-      *"$sent"*) ;;
-      *) if line_insert "$s" after 'then run `handoffs/bin/jarvis start`\.[[:space:]]*$' "$p_claude" > "$U/x"; then cat "$U/x" > "$s"
-         else u_hand "CLAUDE.md: no one line ending \"then run \`handoffs/bin/jarvis start\`.\" to add it after. Add this to the Jarvis bullet:"
-           sed 's/^/      /' "$p_claude" >> "$UHAND"; fi ;;
-    esac
+    rc=0; u_block "$s" CLAUDE.md claude-lead-note || rc=$?
+    if [ $rc = 3 ]; then
+      case "$(flat "$s")" in
+        *"$(flat "$U/i.claude-lead-note")"*) ;;   # there without markers: it shares a line with the bullet's start, so kept as it is
+        *) sed 's/^  //' "$U/b.claude-lead-note" > "$U/p.claude"
+           if line_insert "$s" after 'then run `handoffs/bin/jarvis start`\.[[:space:]]*$' "$U/p.claude" > "$U/x"; then cat "$U/x" > "$s"
+           else u_hand "CLAUDE.md: no one line ending \"then run \`handoffs/bin/jarvis start\`.\" to add it after. Add this to the Jarvis bullet, its jarvis:begin/end claude-lead-note lines included:"
+             sed 's/^[[:space:]]*/      /' "$U/b.claude-lead-note" >> "$UHAND"; fi ;;
+      esac
+    fi
   fi
 
   # 6. .gitignore: the local paths

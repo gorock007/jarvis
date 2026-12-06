@@ -10,6 +10,7 @@ Where the two disagree, this file wins.
   It commits exactly the listed files plus the handoff move and `OPEN.md`,
   pushes, and closes every worker of the brief, checking each one exited.
   Push without asking.
+<!-- jarvis:begin jarvis-merge-gate -->
 - **The merge gate.** Workers run only targeted checks. You run the heavy
   suites (Docker, e2e, the full suite) once for the integration candidate:
   after merging a wave, or before merging a handoff that touches what they
@@ -20,13 +21,17 @@ Where the two disagree, this file wins.
   --verify`: its blocks run on HEAD plus only the listed changes, in a
   throwaway worktree. A pass is what you saw before merging, not an approval:
   verify again after any edit.
+<!-- jarvis:end jarvis-merge-gate -->
 - **Also only Jarvis:** {{JARVIS_ONLY}}
 - **Verification:** {{VERIFY}}
 - **Shared files** workers must edit minimally and name in the handoff:
   {{SHARED_FILES}}
 - **Never send to OpenCode's free models:** {{FREE_TIER_NEVER}}
+<!-- jarvis:begin jarvis-team-mode -->
 - **Team mode:** if `jarvis status` prints a `role:` line, your notes file is the one it names, not `OPEN.md`, and a contributor commits only on a branch. See the jarvis plugin's `docs/teams.md`.
+<!-- jarvis:end jarvis-team-mode -->
 
+<!-- jarvis:begin jarvis-loop -->
 ## The loop
 
 ```bash
@@ -65,7 +70,9 @@ the Claude caps; on agy (Neon) you may be the only merge reviewer. A quota
 error leaves you silent; the watcher says so in its terminal and `jarvis
 status` shows it. What you lose: the skill's `references/hosts.md`, "Jarvis
 on another agent".
+<!-- jarvis:end jarvis-loop -->
 
+<!-- jarvis:begin jarvis-budget-rules -->
 ## Budget rules
 
 - **Fable is off.** Never put `fable` in a brief on your own. A top-tier
@@ -114,3 +121,4 @@ on another agent".
 - **Security review** runs once per `jarvis merge` commit (security-guidance
   commit review, on Sonnet). The per-stop review is off in this repo
   (`ENABLE_STOP_REVIEW=0`) because workers share the checkout.
+<!-- jarvis:end jarvis-budget-rules -->
