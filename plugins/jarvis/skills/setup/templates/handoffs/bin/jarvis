@@ -232,7 +232,7 @@ case "$cmd" in
   read) cmd_read "$@" ;;
   send) cmd_send "$@" ;;
   close) core_exec close "$@" ;; # lib/jarvis_core/runs.py
-  budget) cmd_budget "$@" ;;
+  budget) core_exec budget "$@" ;; # lib/jarvis_core/budget.py
   merge) core_exec merge "$@" ;; # lib/jarvis_core/merge.py
   leftovers) cmd_leftovers "$@" ;;
   lock) cmd_lock "$@" ;;
@@ -263,10 +263,6 @@ case "$cmd" in
         if type "${HOST}_clear" >/dev/null 2>&1; then printf '1\0'; else printf '0\0'; fi ;;
       lead-watch) shift; watch_lead "${1:-}" ;; # a non-Claude Jarvis's quota error on its screen (lib/watch.sh, lib/lead.sh)
       lead-wake) shift; watch_lead_wake "${1:-}" "${2:-}" "${3:-}" ;; # its wake when the batch is due: 0 = delivered
-      budget-tick) # $1 run, $2 a file holding its screen (or empty): budget_tick stays in bash until budget moves (lib/budget.sh)
-        shift; JARVIS_M=""
-        [ -n "${2:-}" ] && [ -r "$2" ] && JARVIS_M=$(cat "$2")
-        budget_tick "${1:-}" "$JARVIS_M" ;;
       *) die "_bridge: no ${1:-op}" ;;
     esac ;;
   hook)

@@ -35,7 +35,7 @@ MAIN = LIB / "jarvis_core/__main__.py"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(LIB))
 
-from jarvis_core import Die, bridge, caps, cksum, context, fsutil, gitio, handoff, locks, logs, merge, models, openmd, procs, prompt_guard, records, runs, textio, watch  # noqa: E402
+from jarvis_core import Die, bridge, budget, caps, cksum, context, fsutil, gitio, handoff, locks, logs, merge, models, openmd, procs, prompt_guard, records, runs, textio, watch  # noqa: E402
 
 BASH = os.environ.get("CORE_TEST_BASH") or shutil.which("bash")
 PY = sys.executable
@@ -3647,16 +3647,6 @@ class FakeBridge:
 
     def run(self, op, *args, timeout=None):
         self.calls.append((op,) + args)
-        if op == "budget-tick":
-            run, path = args
-            text = None
-            if path:
-                with open(path, encoding="utf-8") as fh:
-                    text = fh.read()
-                self.budget_screens.append((run, text, stat.S_IMODE(os.stat(path).st_mode)))
-            else:
-                self.budget_screens.append((run, None, None))
-            return 0, self.budget.get(run, ""), ""
         a = self.answers.get(op, (0, "", ""))
         return a(*args) if callable(a) else a
 
@@ -3738,11 +3728,19 @@ class TickBase(WatchBase):
             os.utime(f, (mtime, mtime))
         return f
 
+    real_budget = False  # True: budget.budget_tick runs for real, else the fake's answer
+
+    def fake_budget(self, ctx, br, run, screen):
+        self.br.budget_screens.append((run, screen))
+        return self.br.budget.get(run, "")
+
     def tick(self):
         out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                unittest.mock.patch.object(budget, "budget_tick", budget.budget_tick if self.real_budget else self.fake_budget):
             self.assertEqual(watch.watch_tick(self.ctx, self.br, self.pat), 0)
         self.err = err.getvalue()
+        self.assertFalse([c for c in self.br.calls if c[0] == "budget-tick"], "budget never goes over the bridge")
         return out.getvalue()
 
     def seen(self):
@@ -3786,8 +3784,8 @@ class WatchTickTest(TickBase):
         self.assertFalse(self.has_pending(), "delivered: the batch goes")
         self.assertEqual(self.tick(), "")
         self.assertEqual(len(self.br.sends("jt")), 1, "a seen handoff never wakes twice")
-        self.assertEqual(self.br.budget_screens[0][1:], ("Working… esc to interrupt", 0o600), "budget_tick gets the screen in a 0600 file")
-        self.assertFalse([n for n in os.listdir(self.state) if n.startswith(".budget-screen.")], "and the file goes")
+        self.assertEqual(self.br.budget_screens[0], (self.RUN, "Working… esc to interrupt"), "budget_tick gets the screen, called directly")
+        self.assertFalse([n for n in os.listdir(self.state) if n.startswith(".budget-screen.")], "no temp file")
         os.unlink(f)
 
     def test_budget_events(self):
@@ -3796,6 +3794,27 @@ class WatchTickTest(TickBase):
         self.tick()
         self.assertEqual(self.br.sends("jt"), [("[jarvis watch] worker w1 hit its time budget — asked for a partial handoff;",)])
         self.assertEqual(watch_log_lines(self.state)[-1], "T\twoke\tbudget\t1")
+
+    def test_budget_for_real(self):
+        """watch_tick → budget.budget_tick itself: working time counted, the ask typed, its event batched."""
+        self.real_budget = True
+        self.config(JARVIS_BUDGET_MIN="1", JARVIS_BUDGET_USD="15", JARVIS_BUDGET_CTX="300000", JARVIS_BUDGET_TESTS="6",
+                    JARVIS_BUDGET_ATTEMPTS="2", JARVIS_BUDGET_SEC="300", JARVIS_BUDGET_GRACE_MIN="10")
+        self.br.screens[self.RUN] = "busy"
+        bs = records.RecordStore(self.state, "budget")
+        bs.update(self.RUN, [("seen", str(self.now - 30)), ("screen", "0"), ("work", "50")])
+        self.tick()
+        self.assertEqual(bs.get(self.RUN, "screen"), str(cksum.crc("busy")))
+        self.assertGreaterEqual(int(bs.get(self.RUN, "work")), 80)
+        sends = self.br.sends(self.RUN)
+        self.assertEqual(len(sends), 1)
+        self.assertTrue(sends[0][0].startswith("[jarvis] Budget reached (min: 1m/1m)."))
+        self.assertEqual(self.br.sends("jt"), [("[jarvis watch] worker w1 hit its min budget — asked for a partial handoff;",)])
+        self.assertRegex(self.rs_get("budget"), r"^min 1m/1m [0-9]+$")
+        self.assertEqual(watch_log_lines(self.state)[-1], "T\twoke\tbudget\t1")
+
+    def rs_get(self, key, run=None):
+        return records.RecordStore(self.state).get(run or self.RUN, key)
 
     def test_batch_hold(self):
         self.config(JARVIS_BATCH_SEC="600")
@@ -4196,7 +4215,7 @@ class WatchHeadlessTest(TickBase):
         self.assertIn("hlstate " + self.HL, self.seen())
         self.assertIn("T\tsource\tunknown:headless\t1", watch_log_lines(self.state))
         self.assertEqual(self.br.reads(self.HL), [], "no screen is read")
-        self.assertEqual(self.br.budget_screens, [(self.HL, None, None)], "budget_tick with no screen")
+        self.assertEqual(self.br.budget_screens, [(self.HL, None)], "budget_tick with no screen")
         self.assertEqual(self.hl_calls[0], ("describe", "--run=" + self.HL))
 
     def test_limit_permission_orphan_unknown(self):
@@ -4279,6 +4298,383 @@ class WatchHeadlessTest(TickBase):
         self.assertEqual(watch.hl_val({"a": 3}, "a", "b"), "")
         self.assertEqual(watch.hl_msg(None), "the headless helper gave no reason")
         self.assertEqual(watch.hl_msg({"message": "busy"}), "busy")
+
+
+class BudgetTest(WatchBase):
+    """budget.py: lib/budget.sh's limits, working time, ask and pause, respawn gate and jarvis budget."""
+
+    RUN = "w1"
+    HL = "hl-0123456789abcdef"
+    BRIEF = "handoffs/briefs/w.md"
+    CFG = {"JARVIS_BUDGET_MIN": "90", "JARVIS_BUDGET_USD": "15", "JARVIS_BUDGET_CTX": "300000", "JARVIS_BUDGET_TESTS": "6",
+           "JARVIS_BUDGET_ATTEMPTS": "2", "JARVIS_BUDGET_SEC": "300", "JARVIS_BUDGET_GRACE_MIN": "10", "JARVIS_WATCH_SEC": "60"}
+
+    def setUp(self):
+        WatchBase.setUp(self)
+        self.cfg = dict(self.CFG)
+        self.ctx = watch_ctx(self.root, **self.cfg)
+        self.br = FakeBridge()
+        self.now = int(time.time())
+        write(os.path.join(self.root, self.BRIEF), "# w\nworker: claude\n\n## Scope\n")
+        self.record(self.RUN, run=self.RUN, brief=self.BRIEF, agent="claude", state="running", spawned=str(self.now - 3600))
+        self.rs = records.RecordStore(self.state)
+        self.bs = budget.bud(self.ctx)
+        self.desc = (0, {})
+        self.hl_calls = []
+
+    def config(self, **kv):
+        self.cfg.update(kv)
+        self.ctx = watch_ctx(self.root, **self.cfg)
+
+    def record(self, name, **kv):
+        records.RecordStore(self.state).update(name, list(kv.items()))
+
+    def fake_hl(self, ctx, sub, *flags):
+        self.hl_calls.append((sub,) + flags)
+        if sub == "interrupt":
+            return self.interrupt
+        return self.desc
+
+    def handoff(self, status="partial", mtime=None, name="2026-12-06-1000-w.md", brief=None):
+        f = os.path.join(self.root, "handoffs", name)
+        write(f, "# w\nstatus: %s\nbrief: %s\n" % (status, brief or self.BRIEF))
+        if mtime:
+            os.utime(f, (mtime, mtime))
+        return f
+
+    def tick(self, screen="busy", run=None):
+        with unittest.mock.patch.object(runs, "hl", self.fake_hl):
+            return budget.budget_tick(self.ctx, self.br, run or self.RUN, screen)
+
+    # -- limits
+
+    def test_parse_kv(self):
+        P = budget.parse_kv
+        self.assertEqual(P("min=120"), ("min", "120"))
+        self.assertEqual(P("ctx=350k"), ("ctx", "350000"))
+        self.assertEqual(P("ctx=350K"), ("ctx", "350000"))
+        self.assertEqual(P("usd=12.5"), ("usd", "12.5"))
+        self.assertEqual(P("attempts=3"), ("attempts", "3"))
+        for bad in ("min", "min=", "min=1.5", "usd=1.", "usd=.5", "usd=x", "tests=-1", "foo=1", "min=12k", "=3"):
+            self.assertIsNone(P(bad), bad)
+        self.assertEqual(P("ctx=k"), ("ctx", "000"), "as budget_kv: k alone is 000")
+
+    def test_limits(self):
+        L = budget.limits
+        self.assertEqual(L(self.ctx, self.BRIEF), {"min": "90", "usd": "15", "ctx": "300000", "tests": "6", "attempts": "2"})
+        write(os.path.join(self.root, self.BRIEF), "# w\nbudget: min=120 usd=25 ctx=350k bogus=1 tests=x attempts=3\nbudget: min=1\n## Goal\nbudget: min=2\n")
+        self.assertEqual(L(self.ctx, self.BRIEF), {"min": "120", "usd": "25", "ctx": "350000", "tests": "6", "attempts": "3"})
+        self.record(self.RUN, limits="usd=30 min=200")
+        self.assertEqual(L(self.ctx, self.BRIEF, self.RUN)["usd"], "30")
+        self.assertEqual(L(self.ctx, self.BRIEF, self.RUN)["min"], "200")
+        write(os.path.join(self.root, self.BRIEF), "# w\nbudget: <min=… usd=…>\n")
+        self.assertEqual(L(self.ctx, self.BRIEF)["min"], "90", "a placeholder is no budget")
+        write(os.path.join(self.root, self.BRIEF), "# w\n## Goal\nbudget: min=5\n")
+        self.assertEqual(L(self.ctx, self.BRIEF)["min"], "90", "only the header counts")
+        self.assertEqual(L(self.ctx, "handoffs/briefs/none.md")["min"], "90")
+
+    # -- working time
+
+    def test_record_screen(self):
+        budget.record_screen(self.ctx, self.RUN, "111")
+        self.assertEqual(self.bs.get(self.RUN, "work"), "0", "no earlier tick: nothing counted")
+        self.assertEqual(self.bs.get(self.RUN, "screen"), "111")
+        self.bs.update(self.RUN, [("seen", str(self.now - 30))])
+        budget.record_screen(self.ctx, self.RUN, "222")
+        self.assertIn(int(self.bs.get(self.RUN, "work")), (30, 31))
+        self.assertEqual(self.bs.get(self.RUN, "changed"), self.bs.get(self.RUN, "seen"))
+        self.bs.update(self.RUN, [("seen", str(self.now - 3600)), ("work", "10")])
+        budget.record_screen(self.ctx, self.RUN, "333")
+        self.assertEqual(self.bs.get(self.RUN, "work"), "130", "at most two ticks' worth")
+        self.bs.update(self.RUN, [("seen", str(self.now - 30)), ("changed", "5")])
+        budget.record_screen(self.ctx, self.RUN, "333")
+        self.assertEqual((self.bs.get(self.RUN, "work"), self.bs.get(self.RUN, "changed")), ("130", "5"), "unchanged: only seen moves")
+
+    def test_record_headless(self):
+        with unittest.mock.patch.object(runs, "hl", self.fake_hl):
+            budget.record_headless(self.ctx, self.HL, {"active_sec_total": 90.7})
+            self.assertEqual((self.bs.get(self.HL, "work"), self.bs.get(self.HL, "hl_sec")), ("90", "90"))
+            budget.record_headless(self.ctx, self.HL, {"active_sec_total": 90})
+            self.assertEqual(self.bs.get(self.HL, "work"), "90", "the same clock adds nothing")
+            budget.record_headless(self.ctx, self.HL, {"active_sec_total": 50})
+            self.assertEqual(self.bs.get(self.HL, "work"), "90", "nor does a smaller one")
+            self.desc = (0, {"active_sec_total": 150})
+            budget.record_headless(self.ctx, self.HL)
+            self.assertEqual((self.bs.get(self.HL, "work"), self.bs.get(self.HL, "hl_sec")), ("150", "150"), "described when not given")
+            for bad in ({}, {"active_sec_total": None}, {"active_sec_total": "x"}, {"active_sec_total": True}):
+                budget.record_headless(self.ctx, self.HL, bad)
+            self.desc = (1, None)
+            budget.record_headless(self.ctx, self.HL)
+        self.assertEqual(self.bs.get(self.HL, "work"), "150")
+
+    # -- use and format
+
+    def test_fmt_reached_parity_with_awk(self):
+        cases = [("usd", "6.05", "15"), ("usd", "6.15", "15.50"), ("usd", "0", "15"), ("ctx", "180499", "300000"),
+                 ("ctx", "180500", "350000"), ("ctx", "999", "1499"), ("min", "42", "90"), ("tests", "1", "6")]
+        for k, u, lim in cases:
+            prog = {"usd": 'printf "$%.1f/$%s", u, l', "ctx": 'printf "%dk/%dk", u / 1000 + 0.5, l / 1000 + 0.5'}.get(k)
+            if prog:
+                want = subprocess.run(["awk", "-v", "u=" + u, "-v", "l=" + lim, "BEGIN { %s }" % prog],
+                                      stdout=subprocess.PIPE, check=True).stdout.decode()
+            else:
+                want = ("%sm/%sm" if k == "min" else "%s/%s") % (u, lim)
+            self.assertEqual(budget.fmt(k, {k: u}, {k: lim}), want, (k, u, lim))
+        lims = {"min": "90", "usd": "15", "ctx": "300000", "tests": "6"}
+        self.assertIsNone(budget.reached({"min": "89", "usd": "", "ctx": "", "tests": ""}, lims))
+        self.assertEqual(budget.reached({"min": "10", "usd": "15.0", "ctx": "400000", "tests": ""}, lims), "usd: $15.0/$15")
+        self.assertEqual(budget.reached({"min": "90", "usd": "20", "ctx": "", "tests": ""}, lims), "min: 90m/90m", "min first")
+        self.assertEqual(budget.reached({"min": "0", "usd": "", "ctx": "", "tests": "6"}, lims), "tests: 6/6")
+        self.assertEqual(budget.fmt("usd", {"usd": ""}, lims), "$0.0/$15", "unread shows 0")
+
+    def test_usage_and_line(self):
+        self.bs.update(self.RUN, [("work", "125"), ("usd", "6.1"), ("ctx", "180000"), ("tests", "7"), ("measured", str(self.now))])
+        use, lims = budget.usage(self.ctx, self.RUN)
+        self.assertEqual(use, {"min": "2", "usd": "6.1", "ctx": "180000", "tests": "7"})
+        self.record(self.RUN, budget_asked="0", paused="60")
+        line = budget.format_line(self.ctx, self.RUN)
+        hm = lambda e: time.strftime("%H:%M", time.localtime(e))  # noqa: E731
+        self.assertEqual(line, "2m/90m working (1h00m since spawn) · $6.1/$15 · ctx 180k/300k · tests 7/6 (over) · "
+                               "asked for a partial handoff %s · paused %s" % (hm(0), hm(60)))
+        self.record("c1", run="c1", brief=self.BRIEF, agent="codex", state="running", spawned=str(self.now))
+        self.assertEqual(budget.usage(self.ctx, "c1")[0], {"min": "0", "usd": "", "ctx": "", "tests": ""})
+        self.assertEqual(budget.format_line(self.ctx, "c1"), "0m/90m working (0m since spawn)")
+        self.record("c2", run="c2", brief=self.BRIEF, agent="claude", state="running", spawned=str(self.now))
+        self.assertEqual(budget.format_line(self.ctx, "c2"), "0m/90m working (0m since spawn) · no transcript found yet")
+        self.assertTrue(budget.bud(self.ctx).get("c2", "measured"), "measured now, none found")
+        self.record(self.HL, run=self.HL, host="headless", brief=self.BRIEF, agent="codex", state="running", spawned=str(self.now))
+        self.desc = (0, {"active_sec_total": 61})
+        with unittest.mock.patch.object(runs, "hl", self.fake_hl):
+            self.assertEqual(budget.format_line(self.ctx, self.HL),
+                             "1m/90m working (0m since spawn) · USD/context/test budgets unavailable for this CLI")
+            self.record(self.HL, agent="claude", pause_failed="120")
+            self.assertEqual(budget.format_line(self.ctx, self.HL),
+                             "1m/90m working (0m since spawn) · USD/context/tests unknown: no transcript of its session found "
+                             "(telemetry warning) · pause FAILED %s" % hm(120))
+
+    def test_measure_reads_transcripts(self):
+        proj = re.sub(r"[^A-Za-z0-9]", "-", self.root)
+        d = os.path.join(self.ctx.claude_dir, "projects", proj)
+        write(os.path.join(self.state, "sessions", self.RUN), "s1\n")
+        write(os.path.join(d, "s1.jsonl"), "")
+        write(os.path.join(d, "s1/subagents/a.jsonl"), "")
+        write(os.path.join(d, "s1/subagents/notes.txt"), "")
+        self.assertEqual(budget.transcript_files(self.ctx, self.RUN), [os.path.join(d, "s1.jsonl"), os.path.join(d, "s1/subagents/a.jsonl")])
+        got = []
+
+        def fake_run(argv, **kw):
+            got.append(argv)
+            return subprocess.CompletedProcess(argv, 0, b"4.2 120000 3\n", b"")
+        with unittest.mock.patch.object(budget.subprocess, "run", fake_run):
+            budget.measure(self.ctx, self.RUN)
+            self.assertEqual(argv_tail(got[0]), ["--budget", os.path.join(self.state, "budget", self.RUN + ".json"),
+                                                 os.path.join(d, "s1.jsonl"), os.path.join(d, "s1/subagents/a.jsonl")])
+            self.assertEqual(got[0][:3], [sys.executable, "-I", "-B"])
+            self.assertTrue(got[0][3].endswith("handoffs/bin/cc_usage_audit.py"))
+            self.assertEqual([self.bs.get(self.RUN, k) for k in ("usd", "ctx", "tests")], ["4.2", "120000", "3"])
+            budget.measure(self.ctx, self.RUN)
+            self.assertEqual(len(got), 1, "at most every JARVIS_BUDGET_SEC")
+            budget.measure(self.ctx, self.RUN, True)
+            self.assertEqual(len(got), 2, "now: read again")
+        self.record(self.RUN, agent="codex")
+        budget.measure(self.ctx, self.RUN, True)
+        self.assertEqual(len(got), 2, "only a Claude worker has transcripts")
+
+    def test_find_session(self):
+        sdir = os.path.join(self.ctx.claude_dir, "sessions")
+        os.makedirs(os.path.join(self.root, ".git"))
+        sp = self.now - 3600
+        proj = re.sub(r"[^A-Za-z0-9]", "-", self.root)
+        tr = os.path.join(self.ctx.claude_dir, "projects", proj)
+        spawn = "You are a Jarvis worker. Read AGENTS.md, then do the task in %s." % self.BRIEF
+        write(os.path.join(tr, "s-good.jsonl"), json.dumps({"message": spawn}) + "\n")
+        write(os.path.join(tr, "s-other.jsonl"), json.dumps({"message": "hello"}) + "\n")
+        write(os.path.join(sdir, "1.json"), json.dumps({"sessionId": "s-old", "startedAt": (sp - 60) * 1000, "cwd": self.root}))
+        write(os.path.join(sdir, "2.json"), json.dumps({"sessionId": "s-other", "startedAt": sp * 1000, "cwd": self.root}))
+        write(os.path.join(sdir, "3.json"), json.dumps({"sessionId": "s-good", "startedAt": (sp + 9) * 1000, "cwd": self.root + "/handoffs"}))
+        write(os.path.join(sdir, "4.json"), "not json")
+        self.assertEqual(budget.find_session(self.ctx, self.RUN), "s-good")
+        self.assertEqual(budget.transcript_files(self.ctx, self.RUN), [os.path.join(tr, "s-good.jsonl")])
+        self.assertEqual(self.bs.get(self.RUN, "sid"), "s-good", "kept for the next read")
+        self.record(self.RUN, spawned="")
+        self.assertEqual(budget.find_session(self.ctx, self.RUN), "")
+
+    # -- the watcher's tick (terminal)
+
+    def over(self, **kv):
+        self.bs.update(self.RUN, [("work", str(100 * 60))] + list(kv.items()))
+
+    def test_tick_ask_grace_escape(self):
+        self.assertEqual(self.tick(), "", "under budget: nothing")
+        self.assertEqual(self.bs.get(self.RUN, "screen"), str(cksum.crc("busy")))
+        self.over(measured=str(self.now))
+        ev = self.tick()
+        self.assertEqual(ev, " worker w1 hit its min budget — asked for a partial handoff;")
+        self.assertEqual(self.br.sends(self.RUN), [("[jarvis] Budget reached (min: 100m/90m). Stop the current approach now. Write your handoff "
+                                                    "with status: partial — what's done, what's left, what you tried that failed and why — then stop.",)])
+        asked = int(self.rs.get(self.RUN, "budget_asked"))
+        self.assertEqual(self.rs.get(self.RUN, "budget"), "min 100m/90m %d" % asked)
+        self.assertEqual(self.tick(), "", "asked once; inside the grace nothing more")
+        self.record(self.RUN, budget_asked=str(self.now - 11 * 60))
+        self.bs.update(self.RUN, [("changed", str(self.now - 1000))])
+        self.assertEqual(self.tick(screen=""), "", "past the grace but not working: no Escape")
+        self.assertEqual(self.tick(screen="moving"), " worker w1 paused over budget, no handoff — read its terminal;")
+        self.assertEqual(self.br.sends(self.RUN)[-1], ("--keys", "esc"))
+        self.assertTrue(self.rs.get(self.RUN, "paused"))
+        n = len(self.br.calls)
+        self.assertEqual(self.tick(screen="moving more"), "", "paused once")
+        self.assertEqual(len(self.br.calls), n)
+
+    def test_tick_failed_sends(self):
+        self.br.fail = lambda term, args: True
+        self.over(measured=str(self.now))
+        self.assertEqual(self.tick(), " worker w1 hit its min budget, and the ask couldn't be typed into its terminal — read it;")
+        self.record(self.RUN, budget_asked=str(self.now - 11 * 60))
+        self.assertEqual(self.tick(screen="moving"), " worker w1 is over budget with no handoff, and its terminal took no Escape — read it;")
+        self.assertTrue(self.rs.get(self.RUN, "pause_failed"))
+        self.assertEqual(self.tick(screen="again"), "")
+
+    def test_tick_handed_off(self):
+        self.over(measured=str(self.now))
+        self.handoff(status="blocked", mtime=self.now)
+        self.assertNotEqual(self.tick(), "", "a blocked handoff doesn't end it")
+        self.record(self.RUN, budget="", budget_asked="")
+        self.handoff(status="partial", mtime=self.now, name="2026-12-06-1001-w.md")
+        self.assertEqual(self.tick(), "", "a handoff since spawn: finished")
+        self.record(self.RUN, budget_asked=str(self.now - 11 * 60))
+        self.assertEqual(self.tick(screen="moving"), "", "a handoff since the ask: no Escape")
+        self.record(self.RUN, state="merged")
+        self.assertEqual(self.tick(), "")
+        self.assertEqual(budget.budget_tick(self.ctx, self.br, "../x", "s"), "")
+        self.assertEqual(budget.budget_tick(self.ctx, self.br, "nosuch", "s"), "")
+
+    # -- the watcher's tick (headless)
+
+    def hl_record(self, **kv):
+        self.record(self.HL, run=self.HL, host="headless", brief=self.BRIEF, agent="claude", state="running",
+                    spawned=str(self.now - 3600), **kv)
+
+    def test_tick_headless(self):
+        self.hl_record()
+        self.desc = (0, {"active_sec_total": 100 * 60, "cli": {"alive": True}})
+        ev = self.tick(run=self.HL, screen=None)
+        self.assertEqual(ev, " worker hl-01234 hit its min budget mid-turn; the ask for a partial handoff couldn't be delivered "
+                             "(headless: a running turn takes no message) — it is interrupted after 10 min without a handoff;")
+        self.assertEqual(self.br.sends(self.HL), [], "no send to a headless run")
+        self.assertEqual(self.tick(run=self.HL, screen=None), "")
+        self.record(self.HL, budget_asked=str(self.now - 11 * 60))
+        self.interrupt = (0, {"ok": True})
+        self.assertEqual(self.tick(run=self.HL, screen=None), " worker hl-01234 paused over budget (its turn interrupted), no handoff — read its log;")
+        self.assertEqual(self.hl_calls[-1], ("interrupt", "--run=" + self.HL))
+        self.assertTrue(self.rs.get(self.HL, "paused"))
+
+    def test_tick_headless_exited_rc5_and_remaining(self):
+        self.hl_record()
+        self.desc = (0, {"active_sec_total": 100 * 60, "cli": {"alive": False}})
+        self.assertEqual(self.tick(run=self.HL, screen=None),
+                         " worker hl-01234 hit its min budget with its turn over; no new turn is started for the ask — read its log;")
+        self.record(self.HL, budget_asked=str(self.now - 11 * 60))
+        self.assertEqual(self.tick(run=self.HL, screen=None), "", "its turn over: nothing to interrupt")
+        self.desc = (0, {"active_sec_total": 100 * 60, "cli": {"alive": True}})
+        self.interrupt = (5, None)
+        self.assertEqual(self.tick(run=self.HL, screen=None), "", "rc 5: its turn ended meanwhile")
+        self.assertEqual(self.rs.get(self.HL, "paused") + self.rs.get(self.HL, "pause_failed"), "")
+        self.interrupt = (1, {"remaining": [{"pid": 4242}, {"pid": "77"}]})
+        self.assertEqual(self.tick(run=self.HL, screen=None),
+                         " worker hl-01234 is over budget with no handoff, and the interrupt left pid 4242, 77 running — read it;")
+        self.assertTrue(self.rs.get(self.HL, "pause_failed"))
+        self.assertEqual(budget._remaining(None), "")
+        self.assertEqual(budget._remaining({"remaining": [1]}), "")
+        self.desc = (1, None)
+        self.record(self.HL, pause_failed="")
+        self.assertEqual(self.tick(run=self.HL, screen=None), "", "unreadable: nothing")
+
+    # -- spawn's gate
+
+    def gate(self, after="", force=False):
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                budget.budget_gate(self.ctx, self.BRIEF, after, force)
+            return None, err.getvalue()
+        except Die as e:
+            return e.msg, err.getvalue()
+
+    def test_gate(self):
+        self.assertEqual(self.gate(), (None, ""), "one run of two")
+        self.record(self.RUN, budget="usd $16.0/$15 %d" % self.now)
+        msg, _ = self.gate()
+        self.assertEqual(msg, "%s can't be respawned yet: a run of it reached its budget: w1 (usd $16.0/$15). Read its partial handoff, "
+                              "sharpen or split the brief, then respawn with --after <that handoff>. --force passes this (logged)." % self.BRIEF)
+        self.handoff(mtime=self.now - 7200)
+        msg, _ = self.gate()
+        self.assertIn("Read its partial handoff (handoffs/2026-12-06-1000-w.md), sharpen", msg)
+        msg, _ = self.gate("handoffs/2026-12-06-1000-w.md")
+        self.assertEqual(msg, "%s can't be respawned yet: a run of it reached its budget: w1 (usd $16.0/$15). --after handoffs/2026-12-06-1000-w.md "
+                              "was written before its latest run started: ask that worker for its handoff, or --force" % self.BRIEF)
+        self.handoff(name="2026-12-06-1100-x.md", brief="handoffs/briefs/x.md")
+        msg, _ = self.gate("handoffs/2026-12-06-1100-x.md")
+        self.assertTrue(msg.endswith("--after handoffs/2026-12-06-1100-x.md isn't a handoff for it (its brief: is 'handoffs/briefs/x.md')"))
+        self.handoff(name="2026-12-06-1200-w.md", brief="./" + self.BRIEF)
+        self.assertEqual(self.gate("handoffs/2026-12-06-1200-w.md"), (None, ""), "a fresh handoff, ./ or not")
+        self.assertEqual(self.gate(force=True), (None, "jarvis: --force: past the respawn gate (a run of it reached its budget: w1 (usd $16.0/$15)); "
+                                                       "logged in handoffs/.jarvis/audit.log\n"))
+        self.assertEqual(audit_lines(self.state)[-1], "T budget-force run=- brief=%s runs=1 attempts=2 budget=reached result=passed" % self.BRIEF)
+
+    def test_gate_attempts(self):
+        self.record("w2", run="w2", brief=self.BRIEF, agent="claude", state="merged", spawned=str(self.now - 60))
+        msg, _ = self.gate()
+        self.assertTrue(msg.startswith("%s can't be respawned yet: it has used its 2 attempts (w1, w2). Read" % self.BRIEF), msg)
+        write(os.path.join(self.root, self.BRIEF), "# w\nbudget: attempts=3\n")
+        self.assertEqual(self.gate(), (None, ""))
+
+    # -- jarvis budget
+
+    def cmd(self, *args):
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                rc = budget.cmd_budget(self.ctx, list(args))
+            return rc, out.getvalue(), ""
+        except Die as e:
+            return e.code, out.getvalue(), e.msg
+
+    def test_cmd_budget(self):
+        self.bs.update(self.RUN, [("measured", str(self.now))])
+        self.assertEqual(self.cmd()[2], "usage: jarvis budget <terminal> [min=N] [usd=N] [ctx=N[k]] [tests=N]")
+        self.assertEqual(self.cmd("nosuch")[2], "no run nosuch in handoffs/.jarvis/runs")
+        rc, out, _ = self.cmd("w")
+        self.assertEqual((rc, out), (0, "0m/90m working (1h00m since spawn) · no transcript found yet\n"), "a prefix resolves")
+        self.assertEqual(self.cmd(self.RUN, "attempts=3")[2], "attempts=3: give min=, usd=, ctx= or tests= a number (attempts is per brief: its budget: line)")
+        self.assertEqual(self.cmd(self.RUN, "usd=x")[2].split(":")[0], "usd=x")
+        self.record(self.RUN, limits="usd=20 min=100", budget="usd $21.0/$20 5", budget_asked="5", paused="6", pause_failed="7")
+        rc, out, _ = self.cmd(self.RUN, "usd=30", "ctx=400k")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out, "run w1: limits min=100 usd=30 ctx=400000; its ask and pause are re-armed\n"
+                              "0m/100m working (1h00m since spawn) · no transcript found yet\n")
+        self.assertEqual(self.rs.get(self.RUN, "limits"), "min=100 usd=30 ctx=400000")
+        self.assertEqual(self.rs.get(self.RUN, "budget_was"), "usd $21.0/$20 5")
+        for k in ("budget", "budget_asked", "paused", "pause_failed"):
+            self.assertEqual(self.rs.get(self.RUN, k), "", k)
+            self.assertIn(k + ": ", self.rs.lines(self.RUN), "the key kept, emptied, as run_set writes it")
+        self.assertEqual(audit_lines(self.state)[-1], "T budget-raise run=w1 brief=%s limits=min=100,usd=30,ctx=400000 result=set" % self.BRIEF)
+        self.cmd(self.RUN, "min=5")
+        self.assertEqual(self.rs.get(self.RUN, "budget_was"), "usd $21.0/$20 5", "no budget: budget_was kept")
+
+    def test_budget_op(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(budget.cmd_budget_op(self.ctx, ["check", self.RUN]), 1)
+            self.over()
+            self.assertEqual(budget.cmd_budget_op(self.ctx, ["check", self.RUN]), 0)
+        self.assertEqual(out.getvalue(), "min: 100m/90m\n")
+        with self.assertRaises(Die) as e:
+            budget.cmd_budget_op(self.ctx, ["nope"])
+        self.assertEqual(e.exception.code, 2)
+
+
+def argv_tail(argv):
+    return argv[4:]
 
 
 class WatchLoopTest(TickBase):
@@ -4491,7 +4887,30 @@ class WatchBinTest(Temp):
             fh.write("fakeh_clear() { :; }\n")
         self.assertEqual(self.jarvis("_bridge", "watch-patterns").stdout.decode().split("\0")[3], "1")
         p = self.jarvis("_bridge", "budget-tick", "nosuch", "")
-        self.assertEqual((p.returncode, p.stdout), (0, b""))
+        self.assertEqual(p.returncode, 1, "budget-tick is gone: budget is the core's own")
+        self.assertIn(b"_bridge: no budget-tick", p.stderr)
+
+    def test_budget_through_bin(self):
+        """jarvis budget → core_exec budget, and lib/budget.sh's wrappers → core_py budget-op."""
+        p = self.jarvis("budget", "nosuch")
+        self.assertEqual((p.returncode, p.stderr), (1, b"jarvis: no run nosuch in handoffs/.jarvis/runs\n"))
+        st = os.path.join(self.repo, "handoffs/.jarvis")
+        brief = "handoffs/briefs/b.md"
+        write(os.path.join(self.repo, brief), "# b\nbudget: min=1 attempts=1\n")
+        records.RecordStore(st).update("r1", [("run", "r1"), ("brief", brief), ("agent", "codex"), ("state", "running"),
+                                              ("spawned", str(int(time.time())))])
+        records.RecordStore(st, "budget").update("r1", [("work", "120")])
+        p = self.jarvis("budget", "r1", "min=5")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.decode(), "run r1: limits min=5; its ask and pause are re-armed\n2m/5m working (0m since spawn)\n")
+        p = self.jarvis("_core", "budget-op", "check", "r1")
+        self.assertEqual(p.returncode, 1, "2m of 5m: not reached")
+        p = self.jarvis("_core", "budget-op", "line", "r1")
+        self.assertEqual(p.stdout.decode(), "2m/5m working (0m since spawn)\n")
+        p = self.jarvis("_core", "budget-op", "gate", brief, "", "0")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn(b"it has used its 1 attempts (r1)", p.stderr)
+        self.assertEqual(self.jarvis("_core", "budget-op", "gate", brief, "", "1").returncode, 0)
 
     def conf(self, text):
         with open(os.path.join(self.repo, "handoffs/jarvis.conf"), "a") as fh:

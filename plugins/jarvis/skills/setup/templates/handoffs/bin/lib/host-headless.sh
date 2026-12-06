@@ -258,8 +258,7 @@ headless_resume_go() { # $1 run, $2 text
     [ -z "$(run_get "$run" "$k")" ] \
       || die "$run: its budget stopped it ($k), so it takes no new turn (nothing sent). jarvis budget $run <min=…|usd=…> re-arms it; or spawn ${brief:-<brief>} --after its handoff"
   done
-  budget_use "$run"
-  over=$(budget_reached) && die "$run has reached its $over budget (nothing sent). jarvis budget $run raises it; or spawn ${brief:-<brief>} --after its handoff"
+  over=$(budget_check "$run") && die "$run has reached its $over budget (nothing sent). jarvis budget $run raises it; or spawn ${brief:-<brief>} --after its handoff"
   headless_preflight "$agent" || exit 1
   d=$(headless_status "$run") || die "$run: $(hl_msg "$d")"
   [ "$(hl_val "$d" .resume.available)" = true ] \

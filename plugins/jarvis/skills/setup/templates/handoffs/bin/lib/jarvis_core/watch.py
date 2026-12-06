@@ -12,7 +12,7 @@ loop built on them.
 
 bash keeps what it still calls itself (lib/watch.sh): the patterns, which the core reads once
 through `_bridge watch-patterns`, a non-Claude Jarvis's limit check and wake (lib/lead.sh's
-logic, bridged as lead-watch and lead-wake), and budget_tick until budget moves (budget-tick).
+logic, bridged as lead-watch and lead-wake). A worker's budget is budget.py's (budget_tick).
 The formats are frozen: an old bash watcher can run beside these during an upgrade."""
 import contextlib
 import fnmatch
@@ -22,11 +22,10 @@ import re
 import secrets
 import string
 import sys
-import tempfile
 import time
 import traceback
 
-from jarvis_core import Die, bridge, caps, cksum, fsutil, handoff, logs, openmd, procs, prompt_guard, records, runs, textio
+from jarvis_core import Die, bridge, budget, caps, cksum, fsutil, handoff, logs, openmd, procs, prompt_guard, records, runs, textio
 from jarvis_core.locks import MkdirLock
 
 NON_HANDOFFS = ("OPEN.md", "OPEN.*.md", "OPEN-*.md", "TEMPLATE.md", "JARVIS.md", "LESSONS.md", "NOTES.md")
@@ -642,24 +641,6 @@ def watch_headless(t, run):
         watch_once(t, "hlnudge %s %s" % (run, inv), "stall", "worker %s couldn't be nudged (%s) — read its log" % (who, first))
 
 
-def budget_tick(t, run, screen):
-    """lib/budget.sh's budget_tick, over the bridge until budget moves to the core: its events
-    (" worker … ;"), or "". The screen rides in a 0600 temp file, never in argv."""
-    path = ""
-    try:
-        if screen is not None:
-            fd, path = tempfile.mkstemp(prefix=".budget-screen.", dir=t.ctx.state)
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(textio.encode(screen))
-        rc, out, err = t.br.run("budget-tick", run, path)
-    finally:
-        if path:
-            with contextlib.suppress(OSError):
-                os.unlink(path)
-    _relay("", err)
-    return _subst(out)
-
-
 def _scr_get(path):
     try:
         return _subst(textio.read_text(path))
@@ -705,14 +686,14 @@ def watch_worker(t, line, active):
     active.add(run)
     who = runs.short(run)
     if runs.hl_is(ctx, run):  # no screen: its supervisor's record (watch_headless)
-        b = budget_tick(t, run, None)
+        b = budget.budget_tick(ctx, br, run, None)
         if b:
             t.events += b
             t.kinds += " budget"
         watch_headless(t, run)
         return
     tail = prompt_guard.screen_text(br.host("read", run, pat.read_lines)[1])
-    b = budget_tick(t, run, tail)
+    b = budget.budget_tick(ctx, br, run, tail)
     if b:
         t.events += b
         t.kinds += " budget"
