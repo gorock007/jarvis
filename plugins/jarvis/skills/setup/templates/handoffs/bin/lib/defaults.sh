@@ -59,8 +59,8 @@ JARVIS_TIER_trivial_codex=gpt-5.6-luna
 JARVIS_TIER_workhorse_agy=gemini-4-neon-high
 # opencode: no free id pinned, the free list rotates (model-routing.md 3b); `models accept` sets one
 # The ids a CLI offers when it can't be listed: Claude Code has no list command (its ids
-# are read out of the installed program, this list only when that fails); codex's
-# `codex debug models` needs jq.
+# are read out of the installed program, this list only when that fails); JARVIS_MODELS_codex
+# is used only when `codex debug models` fails and no saved list exists.
 JARVIS_MODELS_claude="claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5 claude-fable-5-1"
 JARVIS_MODELS_codex="gpt-6-astra gpt-5.6-sol gpt-5.6-terra gpt-5.6-luna"
 JARVIS_MODELS_TIMEOUT=30 # seconds one CLI gets to list its models
