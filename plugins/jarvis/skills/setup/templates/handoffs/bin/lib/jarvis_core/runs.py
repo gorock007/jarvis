@@ -178,6 +178,88 @@ def headless_close(ctx, run, keep=()):
     return False, (_jq(m) if m not in (None, "") else "") or "the headless helper gave no reason"
 
 
+# ---------------------------------------------------------------- worker worktrees (jarvis-worktree.py, run as a command)
+
+def wt_py(ctx):
+    """The helper beside the bin/jarvis that runs (lib/'s parent), else this checkout's copy."""
+    p = os.path.join(os.path.dirname(ctx.lib.rstrip("/")), "jarvis-worktree.py")
+    return p if os.path.isfile(p) else os.path.join(ctx.root, H, "bin", "jarvis-worktree.py")
+
+
+def wt(ctx, op, *flags):
+    """(exit code, its JSON or {}) from jarvis-worktree.py <op> on this checkout; its stderr dropped."""
+    argv = [sys.executable, "-I", "-B", wt_py(ctx), op, "--root", ctx.rootp] + list(flags)
+    if ctx.config.raw("JARVIS_WORKTREE_DIR"):
+        argv += ["--dir", ctx.config.raw("JARVIS_WORKTREE_DIR")]
+    try:
+        p = subprocess.run(argv, cwd=ctx.root, env=bridge.bridge_env(os.environ), stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as e:
+        return 127, {"ok": False, "error": "can't run %s: %s" % (wt_py(ctx), e.strerror or e)}
+    try:
+        d = json.loads(textio.decode(p.stdout))
+    except ValueError:
+        d = None
+    if not isinstance(d, dict):
+        err = textio.decode(p.stderr).strip().splitlines()
+        d = {"ok": False, "error": (err[-1] if err else "") or "jarvis-worktree.py %s gave no answer (exit %d)" % (op, p.returncode)}
+    return p.returncode, d
+
+
+def tree_runs(ctx, brief):
+    """The brief's runs that have a worker worktree still there (worktree_state active or kept), oldest first."""
+    st = store(ctx)
+    return [r for r in runs_of(ctx, brief)
+            if st.get(r, "worktree") and st.get(r, "worktree_id") and st.get(r, "worktree_state") in ("active", "kept")]
+
+
+def tree_handoffs(tree, brief):
+    """Handoffs written inside a worker's tree by mistake: its untracked handoffs/*.md whose brief: is brief."""
+    d = os.path.join(tree, H)
+    found = []
+    for n in _files(d):
+        p = os.path.join(d, n)
+        if not n.endswith(".md") or not os.path.isfile(p):
+            continue
+        b = textio.words(_field(p, "brief"))
+        if b and b[0].strip("`") == brief and subprocess.run(
+                ["git", "-C", tree, "ls-files", "--error-unmatch", "--", "%s/%s" % (H, n)], stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=bridge.bridge_env(os.environ)).returncode:
+            found.append("%s/%s" % (H, n))
+    return found
+
+
+def _field(path, key):
+    for line in _head(path, 40):
+        if line.startswith(key + ":"):
+            return line[len(key) + 1:]
+    return ""
+
+
+def wt_finish(ctx, run, how, exclude=()):
+    """After merge (merged), close (closed) or close --drop-worktree (drop): jarvis-worktree.py finish on the run's
+    tree. (ok, one fragment for the caller's line)."""
+    st = store(ctx)
+    wid, tree = st.get(run, "worktree_id"), st.get(run, "worktree")
+    if not wid:
+        return True, ""
+    flags = ["--id", wid, "--how", how, "--run", run]
+    for p in exclude:
+        flags += ["--exclude", p]
+    rc, d = wt(ctx, "finish", *flags)
+    patch, n = d.get("patch") or "", d.get("files") or 0
+    if rc == 0 and d.get("state") == "removed":
+        return True, "worktree removed" + (" (its %s kept in %s)" % (
+            "unlisted changes" if how == "merged" else "changes", patch) if patch else "")
+    if rc == 0 and d.get("state") == "kept":
+        return True, "kept %s (%s; patch at %s): spawn --after to continue there, or jarvis close %s --drop-worktree" % (
+            tree, "%d changed file%s" % (n, "" if n == 1 else "s"), patch, run)
+    why = d.get("error") or "jarvis-worktree.py finish failed"
+    if how == "drop":
+        return False, "worktree NOT dropped: %s%s" % (why, "; its changes are in %s" % patch if patch else "")
+    return False, "worktree left at %s (%s): jarvis doctor --apply removes it once nothing runs there" % (tree, why)
+
+
 # ---------------------------------------------------------------- the registry
 
 def run_resolve(ctx, prefix):
@@ -444,11 +526,27 @@ def need_host(ctx):
 
 
 def cmd_close(ctx, args):
-    """jarvis close <terminal>: a worker given up on; a merged one is closed by merge."""
-    run = args[0] if args else ""
-    if not run:
-        raise Die("usage: jarvis close <terminal>")
+    """jarvis close <terminal> [--drop-worktree]: a worker given up on; a merged one is closed by merge. A run with
+    its own worktree: a tree with no changes is removed, one with changes kept (archived) for spawn --after;
+    --drop-worktree archives and removes it, on an already-closed run too."""
+    drop = "--drop-worktree" in args
+    rest = [a for a in args if a != "--drop-worktree"]
+    run = rest[0] if rest else ""
+    if not run or len(rest) > 1:
+        raise Die("usage: jarvis close <terminal> [--drop-worktree]")
     run = run_resolve(ctx, run)
+    st = store(ctx)
+    tree_live = bool(st.get(run, "worktree_id")) and st.get(run, "worktree_state") in ("active", "kept")
+    if drop:
+        if not st.get(run, "worktree_id"):
+            raise Die("%s has no worker worktree (nothing dropped)" % run)
+        if not tree_live:
+            print("%s's worktree is already removed" % short(run))
+            return 0
+        if st.get(run, "state") not in ("", "running"):   # closed already: nothing to stop
+            ok, msg = wt_finish(ctx, run, "drop")
+            print(msg)
+            return 0 if ok else 1
     if not hl_is(ctx, run):
         need_host(ctx)
     if run == openmd.jarvis_terminal(ctx.open):
@@ -484,7 +582,14 @@ def cmd_close(ctx, args):
         print(out)
         return 1
     openmd.drop(ctx.open, "term %s " % run)
-    print(out + " · dropped it from Running workers")
+    out += " · dropped it from Running workers"
+    if tree_live:
+        ok, msg = wt_finish(ctx, run, "drop" if drop else "closed")
+        out += " · " + msg
+        if not ok and drop:
+            print(out)
+            return 1
+    print(out)
     return 0
 
 

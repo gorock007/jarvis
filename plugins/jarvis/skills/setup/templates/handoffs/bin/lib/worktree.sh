@@ -68,11 +68,19 @@ run_proj() { # $1 = run: the project its agent runs in (its worktree's, else thi
   if [ -n "$w" ]; then proj_of "$w"; else printf '%s' "$PROJ"; fi
 }
 
-# merge and close, once the run's agent is stopped (brief C fills this in: archive the
-# tree's unmerged changes, remove it once nothing runs there, worktree_state removed or
-# kept). Until then a run with a worktree keeps it, and doctor reports it.
-wt_finish() { # $1 = run, $2 = merged | closed
-  local w; w=$(run_get "$1" worktree)
-  [ -n "$w" ] || return 0
-  echo "worktree left at $w: jarvis doctor reports it"
+# Once a run's agent is stopped: jarvis-worktree.py finish archives the tree's changes
+# and removes it once nothing has its cwd there (merged: less the listed files, already
+# merged; drop: all of it), or for closed keeps a tree with changes not yet in HEAD
+# (archived); it sets the record's worktree_state (removed or kept) and worktree_patch.
+# merge and close are the core's and call it themselves (jarvis_core/runs.py's wt_finish);
+# this is the same call for bash.
+wt_finish() { # $1 = run, $2 = merged | closed | drop, then --exclude <path>…: its JSON; 1 when the tree is left
+  local id d run=$1 how=$2
+  id=$(run_get "$run" worktree_id)
+  [ -n "$id" ] || return 0
+  shift 2
+  d=$(dirname "$0")
+  case "$d" in /*) ;; *) d="$JARVIS_CALLER_PWD/$d" ;; esac
+  python3 -I -B "$d/jarvis-worktree.py" finish --root "$ROOTP" --id "$id" --how "$how" --run "$run" \
+    ${JARVIS_WORKTREE_DIR:+--dir "$JARVIS_WORKTREE_DIR"} "$@"
 }

@@ -79,6 +79,7 @@ cmd_status() {
     printf '  %s %s %s' "$(short "$id")" "$(printf '%s' "$line" | awk -F' · ' '{print $2}')" "$(basename "${brief:-?}" .md)"
     if [ -n "$ho" ]; then printf '  → %s (%s)\n' "$ho" "$(field status "$ho")"; else echo; fi
     run_ok "$id" && [ -f "$RUNS/$id" ] && printf '      budget: %s\n' "$(budget_line "$id")"
+    run_ok "$id" && [ -f "$RUNS/$id" ] && [ -n "$(run_get "$id" worktree)" ] && status_tree "$id"
     if hl_is "$id"; then status_headless "$id"; continue; fi   # its own summary: no screen to triage
     [ -n "$id" ] && [ -z "$ho" ] && ids="$ids $id"
   done <<EOF
@@ -108,6 +109,7 @@ EOF
     running_lines | grep -q "${brief:-@@none@@}" && continue
     echo "handoff not tied to a running worker: $ho ($(field status "$ho"))"
   done
+  status_tree_handoffs
 
   changed=$(git status --porcelain -uall 2>/dev/null | grep -v " $H/" | wc -l | tr -d ' ')
   claimed=0
@@ -129,6 +131,31 @@ EOF
   watch_running || echo "watcher: not running — start it: handoffs/bin/jarvis watch --start"
   cmd_leftovers --quiet
   cmd_doctor --quiet
+}
+
+status_tree() { # $1 = run with a worktree: where it works, from which base, and what merge does with it
+  local r=$1 w
+  w=$(run_get "$r" worktree)
+  printf '      worktree: %s · base %s · %s%s\n' "$w" "$(run_get "$r" worktree_base | cut -c1-7)" \
+    "$(run_get "$r" worktree_state)" "$([ -d "$w" ] || echo ' · its tree is GONE (jarvis doctor)')"
+}
+
+# A tree worker writes its handoff into the main checkout's handoffs/ (its prompt says so),
+# where merge and the watcher look. One it wrote inside its tree instead is found here.
+status_tree_handoffs() {
+  local r t f b
+  type wt_trees >/dev/null 2>&1 || return 0
+  wt_trees | while read -r r t; do
+    [ "$r" != - ] && [ -d "$t/$H" ] && [ "$(run_get "$r" state)" = running ] || continue
+    b=$(run_get "$r" brief)
+    for f in "$t/$H"/*.md; do
+      [ -f "$f" ] || continue
+      # shellcheck disable=SC2016 # the backticks are literal: a brief field may be `quoted`
+      [ "$(field brief "$f" | tr -d '`' | awk '{print $1}')" = "$b" ] || continue
+      git -C "$t" ls-files --error-unmatch -- "$H/${f##*/}" >/dev/null 2>&1 && continue
+      echo "handoff written inside worktree ${t##*/}: move it to handoffs/ ($f)"
+    done
+  done
 }
 
 status_headless() { # $1 = run: its invocation, process, resume, log path and last four lines

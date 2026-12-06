@@ -28,6 +28,38 @@ Jarvis sharpens or splits it and spawns with `--after` its handoff
 (`--force` passes this and is logged). `jarvis status` shows each worker's
 use on one line.
 
+## Worker worktrees
+
+By default every worker edits the one shared checkout. A brief with
+`worktree: yes` (or `jarvis spawn --worktree`) gives its worker **a git worktree
+of its own**, made from HEAD outside the checkout, so two workers whose scopes
+meet can run side by side. They meet at merge instead of on disk. A scope
+overlap with a tree worker is only a note at spawn, never a refusal. Which hosts
+and agents support it: [hosts](hosts.md#hosts-and-agents).
+
+- **Merge** takes the listed files from the tree. When HEAD hasn't touched them
+  since the tree's base, they go in as they are. When it has, a clean 3-way
+  merge combines them. A **conflict** merges nothing, keeps the listed changes as
+  `changes.patch`, and prints the `jarvis spawn <brief> --after <handoff>
+  --attach <changes.patch>` line that redoes the work on a fresh tree.
+  `--force` never passes a conflict, a commit in the tree, or a listed file
+  with uncommitted changes in the main checkout. A brief with several tree
+  runs needs `--run <id>`. After the commit, the tree's other changes are saved
+  as a patch and the tree is removed.
+- **`jarvis close`** removes a clean tree and keeps one with changes, with a
+  patch, for `spawn --after` to continue in. `--drop-worktree` removes it anyway,
+  but never while a process still runs there.
+- **`jarvis doctor`** sorts the trees into `active`, `kept`, `finished`,
+  `orphan`, `missing` and `stray`. `--apply` removes the finished and orphaned
+  ones, and kept ones after `JARVIS_WORKTREE_KEEP_DAYS` (7), each archived
+  first. It cleans up after missing ones. Strays are left for you to look at.
+- **`jarvis status`** shows each tree under its worker, and flags a handoff
+  written inside a tree instead of the main checkout's `handoffs/`.
+
+Trees live under `JARVIS_WORKTREE_DIR` (empty: `~/.jarvis/worktrees`). Spawn
+refuses until `handoffs/bin/` and `.claude/settings.json` are committed as they
+are, because the tree runs the committed install.
+
 ## Headless workers
 
 On the built-in `headless` host there is no terminal or live screen, so a few
@@ -81,7 +113,7 @@ and records the result.
 
 | Command | What it does |
 | --- | --- |
-| `jarvis close <terminal>` | Cancel a worker: close, verify it exited, record |
+| `jarvis close <terminal> [--drop-worktree]` | Cancel a worker: close, verify it exited, record; `--drop-worktree` also removes its kept worktree |
 | `jarvis doctor [--apply \| --quiet]` | What's alive in this checkout and why; `--apply` ends the finished and lost ones |
 | `jarvis budget <terminal> [usd=N …]` | A worker's budget use; with values, raise its limits (logged) |
 | `jarvis sessions` | The Claude sessions counting toward the caps, machine-wide |

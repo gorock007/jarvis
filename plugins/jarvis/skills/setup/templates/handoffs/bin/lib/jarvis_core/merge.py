@@ -1,7 +1,14 @@
 """jarvis merge: lib/merge.sh's cmd_merge, its output and exit codes unchanged, with the
 listed files a list end to end (a name with spaces, quotes, a leading - or any byte is one
 path). Its brief's runs are closed by runs.py; what the worker left running is still bash's,
-over the bridge (_bridge merge-leftovers)."""
+over the bridge (_bridge merge-leftovers).
+
+A brief whose run has its own worktree (worktree_state active or kept; --run <id> picks one of
+several) merges from that tree: jarvis-worktree.py stages the listed files onto HEAD (as they
+are, or through a 3-way merge when HEAD changed them since the tree's base), and the merge
+writes them into this checkout only when nothing stands in the way: no conflict, no commit in
+the tree, no listed path with uncommitted changes here (--force never passes those). Then the
+usual commit, close and leftovers, and the tree is archived and removed."""
 import os
 import subprocess
 import sys
@@ -11,7 +18,7 @@ from jarvis_core import Die, bridge, gitio, handoff, logs, openmd, records, runs
 
 H = "handoffs"
 USAGE = ("usage: jarvis merge <handoffs/file.md> [--check] [-m msg] [--outcome clean|corrected|escalated|respawned "
-         "[--reason checks|scope|logic|other]] [--no-push] [--keep-open]")
+         "[--reason checks|scope|logic|other]] [--no-push] [--keep-open] [--run <id>]")
 OUTCOMES = ("clean", "corrected", "escalated", "respawned")
 REASONS = ("checks", "scope", "logic", "other")
 TRAILERS = (("claude", "Claude Code"), ("codex", "Codex"), ("opencode", "OpenCode"), ("agy", "Antigravity"))
@@ -30,9 +37,10 @@ def verify_die(msg):
     raise SystemExit(2)
 
 
-def verify_exec(ctx, ho, reuse):
+def verify_exec(ctx, ho, reuse, source="", tree=""):
     """--check --verify: its brief's verify blocks on HEAD + its listed changes, in a worktree
-    of their own (jarvis-verify.py, which replaces this process)."""
+    of their own (jarvis-verify.py, which replaces this process). A worker worktree's run: the
+    listed files as staged (source), the tree for what isn't listed."""
     cfg = ctx.config
     age = cfg.raw("JARVIS_REUSE_MAX_AGE") or "7200"
     if not age.isdigit() or not age.isascii():
@@ -46,6 +54,8 @@ def verify_exec(ctx, ho, reuse):
             "--lock-wait", cfg.raw("JARVIS_LOCK_WAIT") or "3600", "--grace", cfg.raw("JARVIS_STOP_GRACE", ""),
             "--reuse=%d" % reuse, "--max-age", age, "--reuse-env", cfg.raw("JARVIS_REUSE_ENV") or "",
             "--lock-dir", cfg.raw("JARVIS_LOCK_DIR") or os.path.join(os.environ.get("HOME", ""), ".jarvis/locks")]
+    if source:
+        argv += ["--source", source] + (["--worktree", tree] if tree else [])
     sys.stdout.flush()
     sys.stderr.flush()
     os.execve(sys.executable, argv, bridge.bridge_env(os.environ))
@@ -53,7 +63,7 @@ def verify_exec(ctx, ho, reuse):
 
 def _args(args):
     o = {"ho": "", "check": 0, "verify": 0, "reuse": 0, "msg": "", "outcome": "", "reason": "",
-         "push": None, "keep": 0, "force": 0, "copt": ""}
+         "push": None, "keep": 0, "force": 0, "copt": "", "run": ""}
     i = 0
     while i < len(args):
         a = args[i]
@@ -61,6 +71,12 @@ def _args(args):
         if a in ("-m", "--outcome", "--reason"):
             o[{"-m": "msg", "--outcome": "outcome", "--reason": "reason"}[a]] = val
             o["copt"] = o["copt"] or a
+            i += 2
+            continue
+        if a == "--run":
+            if not val:
+                raise Die("--run takes a run id")
+            o["run"] = val
             i += 2
             continue
         if a in ("--no-push", "--keep-open"):
@@ -95,6 +111,110 @@ def _new_lines(path):
 
 def _say(s):
     sys.stdout.write(s + "\n")
+
+
+def _plural(n, word):
+    return "%d %s%s" % (n, word, "" if n == 1 else "s")
+
+
+def _tree_run(ctx, brief, want):
+    """The run whose worktree this merge takes, or "": none of the brief's runs has one (the shared checkout)."""
+    cand = runreg.tree_runs(ctx, brief) if brief else []
+    if want:
+        r = runreg.run_resolve(ctx, want)
+        if r not in cand:
+            raise Die("--run %s: not a run of %s with a worktree%s" % (
+                want, brief or "this handoff's brief", " (those: %s)" % " ".join(cand) if cand else ""))
+        return r
+    if len(cand) > 1:
+        raise Die("%s has %d runs with a worktree: %s; say which: --run <id> (nothing merged)" % (
+            brief, len(cand), " ".join(cand)))
+    return cand[0] if cand else ""
+
+
+def _stage(ctx, run, files, head=""):
+    """jarvis-worktree.py stage of the run's tree: (exit code, its JSON). 0 staged, 3 conflict, else refused."""
+    wid = runreg.store(ctx).get(run, "worktree_id")
+    flags = ["--id", wid] + (["--head", head] if head else [])
+    for f in files:
+        flags += ["--path", f]
+    return runreg.wt(ctx, "stage", *flags)
+
+
+def _dirty_here(root, files):
+    """The listed paths with uncommitted changes in this checkout (another worker's)."""
+    seen = {p for _, p, _ in gitio.status_entries(root)}
+    return [f for f in files if f in seen]
+
+
+def _stage_lines(ctx, brief, ho, rc, d):
+    """The stage's verdict as summary lines; (lines, hard): hard is a conflict or a refusal, never --force-able."""
+    base = (d.get("base") or "")[:7]
+    if rc not in (0, 3):
+        return ["  ✗ " + (d.get("error") or "the worktree couldn't be staged")], True
+    up = d.get("upstream") or []
+    moved = "HEAD moved %s since base %s" % (_plural(d.get("behind") or 0, "commit"), base)
+    if rc == 3:
+        return ["  ✗ %s; listed files changed upstream: %s → CONFLICT in %s" % (
+                    moved, ", ".join(up) or "none", ", ".join(d.get("conflicts") or [])),
+                "    nothing can merge from this tree; redo the work on a fresh one: handoffs/bin/jarvis spawn %s "
+                "--after %s --attach %s" % (brief, ho, d.get("patch") or "?")], True
+    if not d.get("behind"):
+        return [], False
+    return ["  %s; listed files changed upstream: %s" % (moved, (", ".join(up) + " → 3-way: clean") if up else "none")], False
+
+
+def _tree_check(ctx, ho, brief, files, run, verify):
+    """merge's summary for a worktree run, against the tree instead of this checkout. (bad, hard, stage rc, stage JSON):
+    bad = a listed-vs-changed mismatch (--force passes it), hard = a conflict, a refusal or a listed path dirty here."""
+    root, st = ctx.root, runreg.store(ctx)
+    tree, wid = st.get(run, "worktree"), st.get(run, "worktree_id")
+    at = lambda p: os.path.join(tree, p)  # noqa: E731
+    _say("  worktree %s · run %s · %s" % (wid, runreg.short(run), tree))
+    use = [f for f in files if f != ho]
+    bad = hard = 0
+    if not os.path.isdir(tree):
+        _say("  ✗ its tree is gone: %s" % tree)
+        return 1, 1, 1, {}
+    rc_d = runreg.wt(ctx, "describe", "--id", wid)[1]
+    seeded = [x for x in ((rc_d.get("manifest") or {}).get("seeded") or "").split("\t") if x]
+    skip = lambda p: any(p == x or p.startswith(x + "/") for x in seeded)  # noqa: E731
+    entries = [(xy, p, orig) for xy, p, orig in gitio.status_entries(tree) if not skip(p)]
+    seen = {p for _, p, _ in entries} | {orig for _, _, orig in entries if orig}
+    for f in use:
+        if verify:
+            break  # the verifier's strict reading of ## Files gives the verdict
+        if f in seen:
+            pass
+        elif os.path.exists(at(f)) and gitio.check_ignore(tree, f):
+            _say("  · git-ignored, won't be committed: %s" % f)
+        else:
+            _say("  ✗ listed but not changed: %s" % f)
+            bad = 1
+    other = [p for _, p, _ in entries if p not in set(files)]
+    if other:
+        _say("  other changes in the worktree (archived at merge, not merged):")
+        for p in other[:12]:
+            _say("    " + p)
+    for p in runreg.tree_handoffs(tree, brief):
+        _say("  ✗ handoff written inside worktree %s: move it to handoffs/ (%s)" % (wid, p))
+        bad = 1
+    rc, d = _stage(ctx, run, use)
+    lines, hard = _stage_lines(ctx, brief, ho, rc, d)
+    for line in lines:
+        _say(line)
+    for f in _dirty_here(root, use):
+        _say("  ✗ %s has uncommitted changes in the main checkout (another worker's?)" % f)
+        hard = 1
+    if rc == 0:
+        for line in textio.split_lines(d.get("stat") or ""):
+            _say("  " + line)
+        files_dir = d.get("files") or ""
+        for f in use:
+            p = os.path.join(files_dir, f)
+            if not gitio.is_tracked(root, f) and os.path.isfile(p) and not os.path.islink(p):
+                _say("   new: %s (%d lines)" % (f, _new_lines(p)))
+    return bad, int(bool(hard)), rc, d
 
 
 def cmd_merge(ctx, args):
@@ -134,6 +254,9 @@ def cmd_merge(ctx, args):
             raise Die("%s lists a path with a newline in it under ## Files (%r): fix the list (nothing merged)" % (ho, f))
 
     _say("%s · status: %s · brief: %s" % (ho, status, brief or "none"))
+    tr = _tree_run(ctx, brief, o["run"])
+    if tr:
+        return _merge_tree(ctx, o, ho, status, brief, agent, files, tr, push)
     entries = gitio.status_entries(root)
     changed = [p for _, p, _ in entries]
     # a staged rename (git mv) shows only its new path; its old one is a change all the same
@@ -166,9 +289,64 @@ def cmd_merge(ctx, args):
         verify_exec(ctx, ho, reuse)
     if check:
         return bad
+    return _commit(ctx, o, ho, status, brief, agent, files, bad, gone, push)
 
+
+def _merge_tree(ctx, o, ho, status, brief, agent, files, run, push):
+    """merge, a worktree run: the summary against its tree and its stage; --check --verify verifies the staged
+    bytes; a merge stages again after catching up, writes the stage into this checkout (apply), commits as usual,
+    then archives and removes the tree."""
+    check, verify = o["check"], o["verify"]
+    bad, hard, rc, d = _tree_check(ctx, ho, brief, files, run, verify)
+    if verify:
+        if rc != 0:
+            sys.stdout.flush()
+            _say("verify: not run: %s" % ("the listed changes conflict with HEAD" if rc == 3 else
+                                          "the worktree can't be staged"))
+            return 1
+        verify_exec(ctx, ho, o["reuse"], d.get("files") or "", runreg.store(ctx).get(run, "worktree"))
+    if check:
+        return 1 if bad or hard else 0
+    return _commit(ctx, o, ho, status, brief, agent, files, bad, set(), push, tree=(run, hard))
+
+
+def _apply_tree(ctx, ho, brief, files, run):
+    """After catching up: stage again on the new HEAD and write it into this checkout, or die with nothing merged."""
+    use = [f for f in files if f != ho]
+    rc, d = _stage(ctx, run, use)
+    if rc != 0:
+        lines, _ = _stage_lines(ctx, brief, ho, rc, d)
+        for line in lines:
+            _say(line)
+        raise Die("%s (nothing merged)" % ("the listed changes conflict with HEAD" if rc == 3 else
+                                           d.get("error") or "the worktree can't be staged"))
+    dirty = _dirty_here(ctx.root, use)
+    if dirty:
+        raise Die("%s %s uncommitted changes in the main checkout (another worker's?) (nothing merged)" % (
+            ", ".join(dirty), "has" if len(dirty) == 1 else "have"))
+    rc, a = runreg.wt(ctx, "apply", "--id", runreg.store(ctx).get(run, "worktree_id"), "--head", d.get("head") or "")
+    if rc != 0:
+        if a.get("restored") is False:
+            raise Die("%s: nothing merged (look before anything else)" % a.get("error"))
+        raise Die("%s: nothing merged; main checkout restored" % (a.get("error") or "apply failed"))
+    if d.get("behind"):
+        _say("merge: worktree %s staged onto HEAD %s (%s)" % (
+            runreg.store(ctx).get(run, "worktree_id"), (d.get("head") or "")[:7],
+            "3-way merge" if d.get("mode") == "merged" else "listed files unchanged upstream"))
+    return use
+
+
+def _commit(ctx, o, ho, status, brief, agent, files, bad, gone, push, tree=None):
+    """The merge itself: commit, push, close the brief's runs, outcome, leftovers. tree = (run, hard) for a worktree
+    run: its stage is written here after catching up, and its tree finished after the close."""
+    root, cfg = ctx.root, ctx.config
+    at = lambda p: os.path.join(root, p)  # noqa: E731 (bash ran in the checkout: paths as given)
+    outcome, reason, keep, force = o["outcome"], o["reason"], o["keep"], o["force"]
     if status == "blocked":
         raise Die("status is blocked — answer its questions first")
+    if tree and tree[1]:
+        raise Die("the worktree's changes can't merge as they are (the ✗ above; --force doesn't pass these) "
+                  "(nothing merged)")
     if bad and not force:
         raise Die("file list doesn't match git status — send it back, or --force")
     owner = cfg.raw("JARVIS_OWNER") or "<name>"
@@ -187,6 +365,7 @@ def cmd_merge(ctx, args):
             raise Die(err)
         if msg:
             _say(msg)
+    applied = _apply_tree(ctx, ho, brief, files, tree[0]) if tree else []
 
     os.makedirs(at(H + "/merged"), exist_ok=True)
     dest = "%s/merged/%s" % (H, os.path.basename(ho))
@@ -264,7 +443,7 @@ def cmd_merge(ctx, args):
         line = "merge: filed %s with no commit (every path is git-ignored):%s" % (dest, skipped_s)
         stop_detail = "filed with no commit"
 
-    closed, note = 0, ""
+    closed, note, stopped = 0, "", {}
     open_list = "".join(r + " " for r in runs)
     store = records.RecordStore(ctx.state)
     if not runs:
@@ -281,9 +460,23 @@ def cmd_merge(ctx, args):
             if records.run_ok(r) and not os.path.isfile(store.path(r)):
                 store.update(r, [("run", r), ("brief", brief), ("host", ctx.host), ("state", "running")])
             ok, out = runreg.stop_run(ctx, r, "merged", stop_detail, dest, br=br)
+            stopped[r] = ok
             if not ok:
                 closed = 0
             line += " · " + out
+    wt_note = ""
+    if tree:
+        run, wtree = tree[0], runreg.store(ctx).get(tree[0], "worktree")
+        if keep:
+            wt_note = "--keep-open: worktree %s stays (merge again from it, or jarvis close %s)" % (wtree, run)
+        elif run in runs and not stopped.get(run):
+            wt_note = "worktree left at %s: its run isn't closed; jarvis close %s removes it" % (wtree, run)
+        else:
+            ok, out = runreg.wt_finish(ctx, run, "merged", applied)
+            if ok:
+                line += " · " + out
+            else:
+                wt_note = out
     if outcome:
         rec = []
         for r in runs:
@@ -302,6 +495,8 @@ def cmd_merge(ctx, args):
     _say("%s · %s updated %s" % (line, name, "in the same commit" if paths else "without a commit"))
     if note:
         _say(note)
+    if wt_note:
+        _say(wt_note)
     if brief and os.path.isfile(at(brief)):
         sys.stdout.flush()
         sys.stderr.flush()

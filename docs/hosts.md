@@ -131,6 +131,15 @@ Every command works the same on each host: `jarvis spawn | read | send |
 close | watch --start` (plus `jarvis watch --ack <token>` and `jarvis watch
 --stop` on headless). The skills only use those, never a host's own CLI.
 
+**Worker worktrees.** A brief with `worktree: yes` (or `jarvis spawn
+--worktree`) gives its worker a git worktree of its own, so the host must start
+the agent with that tree as its cwd. tmux, Rex and headless do, for any agent.
+Superset does only for agy, whose launch script can `cd` there. Araniko refuses
+for now, and so does a host of your own unless it defines the optional
+`<name>_worktree <agent>` function. OpenCode is refused on every host. A
+refused spawn starts nothing. The table and the contract:
+[`hosts.md`, "Worker worktrees on each host"](../plugins/jarvis/skills/run/references/hosts.md#worker-worktrees-on-each-host).
+
 On **headless**, `jarvis send <run> "<text>"` starts the next invocation on the
 worker's saved conversation once its turn has exited; sending text while a turn
 is running is refused as `busy` (nothing is typed mid-turn). `--keys` accepts

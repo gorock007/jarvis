@@ -20,7 +20,7 @@ The fixes:
   The lease is shared by every process on the machine.
 
 ```bash
-handoffs/bin/jarvis close <terminal>               # cancel a worker: close, verify, record
+handoffs/bin/jarvis close <terminal> [--drop-worktree]  # cancel a worker: close, verify, record
 handoffs/bin/jarvis doctor [--apply | --quiet]     # what's alive in this checkout, and why
 handoffs/bin/jarvis budget <terminal> [usd=N ...]  # a worker's budget use; with values, raise its limits
 handoffs/bin/jarvis lock <class> [--wait <sec>] [--reuse] -- <command…>
@@ -473,8 +473,11 @@ act on the FINISHED, lost and ORPHANED ones (nothing else is touched): handoffs/
   manifest can't be trusted or a process of it can't be accounted for. A run
   record stuck at `verify_status: running` with nothing alive is `stale`.
   The block is skipped, at no cost, when there is no verification state.
+- **Worker worktrees** are the trees of `worktree: yes` briefs, each
+  `active`, `kept`, `finished`, `orphan`, `missing` or `stray` (see Worker
+  worktrees). Skipped when there are none.
 
-`--apply` acts on three things, in this order, and prints and audits each:
+`--apply` acts on these, in this order, and prints and audits each:
 
 1. A finished run's open terminal: the same close, wait and verify as merge.
    It skips a terminal whose agent is busy.
@@ -488,6 +491,10 @@ act on the FINISHED, lost and ORPHANED ones (nothing else is touched): handoffs/
    so): it stops that attempt's own check group, removes only its registered
    worktree, marks the result `interrupted` and the run `verify_status:
    stale`. Audited as `verify-orphan` or `verify-stale`.
+5. Worker worktrees that are due: finished, orphaned and missing ones, and
+   kept ones older than `JARVIS_WORKTREE_KEEP_DAYS`. Each is archived first,
+   and never removed while anything has its cwd there. Audited as
+   `worktree-remove` or `worktree-missing`.
 
 ```
 doctor: closed t3 (2026-10-27-0100-b, finished)
@@ -743,6 +750,126 @@ for a lease that was never taken. The host's processes don't inherit the
 lease. Without perl, warn
 mode says `overlap check not atomic` and spawns, while refuse mode refuses.
 
+## Worker worktrees
+
+By default every worker edits the one shared checkout. A brief with
+`worktree: yes` in its header (or one spawn with `--worktree`) gives its
+worker a git worktree of its own instead. Two workers whose scopes meet can
+then run side by side, and they meet at merge, not on disk. `worktree: no`
+or no line is the shared checkout. Any other value is refused.
+
+```bash
+handoffs/bin/jarvis spawn <brief> --worktree               # this spawn only; or worktree: yes in the brief
+handoffs/bin/jarvis spawn <brief> --after <handoff>        # continue in the tree its last run kept
+handoffs/bin/jarvis merge <handoff> --check [--run <id>]   # the summary against the tree and its stage
+handoffs/bin/jarvis close <terminal> [--drop-worktree]     # a clean tree is removed, a dirty one kept
+```
+
+**Spawn.** `jarvis-worktree.py` makes the tree from HEAD, detached and
+locked, under `${JARVIS_WORKTREE_DIR:-~/.jarvis/worktrees}/<repo>-<key>/<id>/`,
+outside the checkout. Its manifest and patches live in
+`handoffs/.jarvis/worktrees/<id>/`. The brief's `verify-inputs` `copy` and
+`dependencies` paths are copied in as seeds. The worker's prompt names the
+tree as its cwd, and says that the brief and its handoff stay in the main
+checkout. Spawn refuses, with `(nothing spawned)`, when:
+
+- `python3` isn't on PATH;
+- the agent is `opencode` (on every host, for now);
+- the host can't start that agent in a tree (`hosts.md`);
+- `handoffs/bin/` or `.claude/settings.json` isn't committed as it is here, or
+  the committed `bin/jarvis` lacks the `jarvis-worktree-1` marker. The tree
+  runs the committed install, so the install must be committed first.
+
+A path in the brief's scope with uncommitted changes here is only a warning:
+the tree starts from HEAD without it. Spawn prints `in its own worktree
+<tree> (from <base>)`.
+
+**Overlap.** The scope check (above) refuses only between two workers in the
+shared checkout. When either one has a tree, the overlap is a note whatever
+`JARVIS_OVERLAP` says:
+
+```
+jarvis spawn: worktree: <brief> will meet <term>'s scope at merge (<entries>)
+```
+
+**Inside the tree,** `jarvis` runs only the hooks, `lock`, `resources`, the
+statusline tap and `leftovers --mine`. These act for the main checkout.
+Anything else exits 1 with `jarvis <cmd> runs in the main checkout <root>;
+this is worker worktree <id>`.
+
+**Merge.** A brief whose run has a tree (`worktree_state` `active` or `kept`)
+merges from it. With several, merge dies listing them (`… has 2 runs with a
+worktree: …; say which: --run <id> (nothing merged)`), and `--run <id>`
+(an id or its start) picks one. The summary reads the tree:
+- each listed path against the tree's `git status`, seeded paths left out;
+- `other changes in the worktree (archived at merge, not merged)`;
+- a `✗` for a handoff written inside the tree;
+- the stage line;
+- a `✗` for each listed path with uncommitted changes in the main checkout;
+- the diff stat.
+
+The stage (`jarvis-worktree.py stage`; exit 0 staged, 1 refused, 2 bad
+arguments, 3 conflict) builds what merge would write, in a private index:
+
+- **untouched**: no listed path changed upstream since the tree's base. The
+  tree's bytes are used as they are.
+- **merged**: HEAD changed some listed paths. A clean `git merge-tree
+  --write-tree` (git 2.38+) combines them: `HEAD moved N commits since base
+  <b>; listed files changed upstream: a.txt → 3-way: clean`.
+- **conflict**: nothing is staged, and the listed changes are kept as
+  `changes.patch`. The summary says how to redo the work on a fresh tree:
+
+  ```
+    ✗ HEAD moved 2 commits since base 1a2b3c4; listed files changed upstream: a.txt → CONFLICT in a.txt
+      nothing can merge from this tree; redo the work on a fresh one: handoffs/bin/jarvis spawn <brief> --after <handoff> --attach <…/changes.patch>
+  ```
+
+  A 3-way result that would also change unlisted paths (an upstream rename)
+  counts as a conflict, so no listed change is dropped silently.
+- **refused**: the tree has a commit of its own (its HEAD left its base), or
+  HEAD doesn't descend from the base.
+
+`--check --verify` runs the brief's checks on the staged bytes
+(`jarvis-verify.py --source <stage> --worktree <tree>`). It exits 1 with
+`verify: not run: …` on a conflict or a refusal. The merge stages again after
+catching up, then writes the files into the checkout (`apply`). Each file goes
+through a temp file renamed into place, and any failure restores every path
+(`…: nothing merged; main checkout restored`). **`--force` never passes a
+conflict, a refusal or a listed path that is dirty here**: `the worktree's
+changes can't merge as they are (the ✗ above; --force doesn't pass these)
+(nothing merged)`. After the usual commit and close, the tree's unlisted
+changes are archived and the tree is removed: `· worktree removed (its
+unlisted changes kept in <patch>)`. `--keep-open` leaves it: `--keep-open:
+worktree <tree> stays (merge again from it, or jarvis close <run>)`.
+
+**Close.** `jarvis close` removes a tree with no changes past what HEAD has.
+A tree with changes is archived and kept for `spawn --after`:
+
+```
+… · kept <tree> (3 changed files; patch at <patch>): spawn --after to continue there, or jarvis close <run> --drop-worktree
+```
+
+`--drop-worktree` archives and removes it, on an already-closed run too. It
+exits 1 (`worktree NOT dropped: …`) while any process has its cwd in the tree.
+Nothing removes a tree something still runs in.
+
+**Status** shows `worktree: <tree> · base <b> · <state>` under each tree
+run, and `handoff written inside worktree <id>: move it to handoffs/ (<path>)`
+for a handoff the worker wrote in the wrong place.
+
+**Doctor** sorts every tree into one of these classes:
+
+| Class | What it means | What `--apply` does |
+| --- | --- | --- |
+| `active` | Its run is running, or its spawn is still setting it up | Leaves it alone |
+| `kept` | Its run ended without a merge (closed with changes, lost, or no record) | Removes it after `JARVIS_WORKTREE_KEEP_DAYS` (patch kept first) |
+| `finished` | Its run merged, or its tree is marked removed, but the tree is still there | Removes it once nothing runs there |
+| `orphan` | No run was bound, and the spawn that made it is gone | Removes it (needs `lsof`) |
+| `missing` | Its tree is gone | Cleans up the admin entry |
+| `stray` | An untrusted manifest, or a tree under the folder with none | Leaves it: look, then remove it yourself |
+
+`--quiet` adds `N worker worktree(s) to look at` (due ones plus strays).
+
 ## jarvis resources
 
 ```
@@ -783,6 +910,8 @@ All in `handoffs/jarvis.conf`:
 | `JARVIS_VERIFY_MAX_SEC` | `7200` | The largest `timeout=` a `bash verify` block may ask for |
 | `JARVIS_OVERLAP` | `warn` | Spawn's scope check: `warn` and spawn, or `refuse` |
 | `JARVIS_SPAWN_WAIT` | `120` | Seconds a spawn waits for another spawn's lease |
+| `JARVIS_WORKTREE_DIR` | empty (`~/.jarvis/worktrees`) | Where `worktree: yes` trees go, under `<repo>-<key>/` |
+| `JARVIS_WORKTREE_KEEP_DAYS` | `7` | Days doctor keeps a closed run's tree (its patch saved) before `--apply` removes it |
 
 The two `JARVIS_REUSE_*` settings apply to `jarvis lock --reuse` and `merge
 --verify --reuse` alike. `verify` and `spawn` are reserved lock class names:
@@ -791,8 +920,9 @@ checkout), and `jarvis lock` refuses them.
 
 State lives under `handoffs/.jarvis/`, which is ignored: `runs/` (the
 registry), `run-locks/` (one write lock per run record), `verify/` (live
-verification attempts, removed when each ends) and `verify-results/` (each
-attempt's result and logs, kept).
+verification attempts, removed when each ends), `verify-results/` (each
+attempt's result and logs, kept) and `worktrees/` (each worker worktree's
+manifest, patches and stage, kept after the tree goes).
 
 `JARVIS_REAP` and `JARVIS_STOP_GRACE` are set in the script and in
 `jarvis.conf`, so an exported variable doesn't change them: edit the conf.

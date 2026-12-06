@@ -7,13 +7,15 @@
 #                                      jarvis.conf's JARVIS_LEAD_AGENT names (agy, codex or
 #                                      opencode): its hooks, its model and the start prompt
 #   jarvis status                      band, workers, new handoffs, git — one short screen
-#   jarvis spawn <brief.md> [--after <partial-handoff>] [--attach <file>]... [--force]
+#   jarvis spawn <brief.md> [--after <partial-handoff>] [--attach <file>]... [--force] [--worktree]
 #                                      lint, enforce the band and the Claude caps (machine-wide,
 #                                      this checkout, Opus; --force passes them, never Fable),
 #                                      a respawn gate (a brief that blew its budget or used its
 #                                      attempts needs --after its handoff), the scope check (a
 #                                      running worker whose May-touch scope meets this one's:
-#                                      JARVIS_OVERLAP=warn | refuse), spawn, record
+#                                      JARVIS_OVERLAP=warn | refuse), spawn, record. --worktree
+#                                      (or the brief's worktree: yes): the worker gets a git
+#                                      worktree of its own; with --after, the one its last run kept
 #   jarvis sessions                    the Claude sessions counting toward the caps, machine-wide,
 #                                      and the ones idle for hours you may want to close
 #   jarvis log "<text>"                append a dated line to handoffs/log/YYYY-MM.md (finished
@@ -27,22 +29,28 @@
 #                                      its conversation with the text once its turn has exited)
 #   jarvis send <terminal> --keys <k,k> press keys: enter, esc, tab, shift+tab, up, 1, y, ctrl+c…
 #                                      (headless: only one esc or ctrl+c, which interrupts the turn)
-#   jarvis close <terminal>            close a worker's terminal and drop it from OPEN.md
+#   jarvis close <terminal> [--drop-worktree]
+#                                      close a worker's terminal and drop it from OPEN.md; its
+#                                      worktree, if it has one, is removed when clean, else kept
+#                                      (patch saved) for spawn --after; --drop-worktree removes it
 #   jarvis budget <terminal> [min=N] [usd=N] [ctx=N[k]] [tests=N]
 #                                      a worker's budget use; with values, set that run's limits
 #                                      and re-arm its ask and pause (logged)
-#   jarvis merge <handoff.md> --check  file list vs git status, diff stat; changes nothing
-#   jarvis merge <handoff.md> --check --verify [--reuse]
+#   jarvis merge <handoff.md> --check [--run <id>]
+#                                      file list vs git status, diff stat; changes nothing
+#   jarvis merge <handoff.md> --check --verify [--reuse] [--run <id>]
 #                                      also run the brief's ```bash verify``` Checks blocks on
 #                                      HEAD plus only the listed changes, in a throwaway worktree
 #                                      (jarvis-verify.py); commits nothing. --reuse: report a
 #                                      recent pass of exactly this candidate instead of re-running
-#   jarvis merge <handoff.md> [-m <msg>] [--outcome <o> [--reason <r>]] [--no-push] [--keep-open] [--force]
+#   jarvis merge <handoff.md> [-m <msg>] [--outcome <o> [--reason <r>]] [--no-push] [--keep-open] [--force] [--run <id>]
 #                                      commit exactly the listed files + the handoff move,
 #                                      push, close the worker, update OPEN.md, stop what the
 #                                      worker left running; --outcome clean|corrected|escalated|
 #                                      respawned goes on the run record (corrected needs --reason
-#                                      checks|scope|logic|other)
+#                                      checks|scope|logic|other). A worker with its own worktree:
+#                                      its listed files come from there (--run picks one of
+#                                      several); a conflict or a dirty path here is never --force-able
 #   jarvis leftovers [<brief.md>] [--stop [--force]]
 #                                      processes workers started that outlived them (their
 #                                      scratch folder on the command line); --stop ends them
@@ -85,8 +93,9 @@
 #   jarvis resources [--json]          who holds each lease, who's queued, stored passes
 #   jarvis doctor [--apply | --quiet]  which agent processes, terminals and runs of this checkout
 #                                      are alive and why; --apply ends only the finished and lost
-#                                      ones Jarvis owns and orphaned verification worktrees, each
-#                                      audited; --quiet: one line or nothing
+#                                      ones Jarvis owns, orphaned verification worktrees and worker
+#                                      worktrees that are done with, each audited; --quiet: one
+#                                      line or nothing
 #
 # Workers run on a host: Superset, Ultron, Rex, tmux, headless (no terminal: a supervised process
 # per turn, run ids hl-…; the last default), or one added in handoffs/bin/hosts/ (see

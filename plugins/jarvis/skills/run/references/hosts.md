@@ -10,11 +10,11 @@ process, and `<terminal>` below is its run id (`hl-…`).
 You never call a host directly. These commands work the same on every host:
 
 ```bash
-handoffs/bin/jarvis spawn <brief.md> [--after <handoff>] [--attach <file>]...
+handoffs/bin/jarvis spawn <brief.md> [--after <handoff>] [--attach <file>]... [--worktree]
 handoffs/bin/jarvis read  <terminal> [<lines>]       # bottom of a worker's screen (default 80 lines)
 handoffs/bin/jarvis send  <terminal> "<text>"        # types it and presses Enter; prints whom it reached
 handoffs/bin/jarvis send  <terminal> --keys enter    # or esc, tab, shift+tab, up, down, 1, y, ctrl+c, comma-separated
-handoffs/bin/jarvis close <terminal>                 # cancel a worker: close, verify it exited, record; merge closes finished ones
+handoffs/bin/jarvis close <terminal> [--drop-worktree]  # cancel a worker: close, verify it exited, record; merge closes finished ones
 handoffs/bin/jarvis watch --start                    # the watcher, in a terminal of its own
 ```
 
@@ -284,15 +284,39 @@ unattended.
   --stop` stops that background watcher.
 - No idle `/clear`: start a fresh session yourself when the context is long.
 
+## Worker worktrees on each host
+
+A brief with `worktree: yes` (or `spawn --worktree`) runs its worker in a git
+worktree of its own (`lifecycle.md`, Worker worktrees). The host has to start
+the agent with that tree as its cwd. Not every host can do that yet:
+
+| Host | Worker worktrees |
+| --- | --- |
+| tmux | yes: the launch script `cd`s into the tree |
+| rex | yes: the tab opens in the tree and its launch script `cd`s there |
+| headless | yes: every turn starts in the tree |
+| superset | agy only: its launch script can `cd` there. `superset agents create` has no cwd, so its agents run in the workspace folder |
+| ultron | refused: Ultron launches the agent itself, and whether it takes a cwd outside a registered project is unchecked |
+| an added host | refused, unless it defines `_worktree` (below) |
+
+`opencode` is refused on every host: whether it can write its handoff into
+the main checkout without a permission prompt is unchecked. A refused spawn
+says `host <host> can't start a <agent> worker in a worktree (nothing
+spawned)` and starts nothing.
+
 ## Adding a host
 
 A host is seven shell functions, `<name>_self`, `_spawn`, `_run`, `_list`,
-`_read`, `_send` and `_close`, in `handoffs/bin/hosts/<name>.sh`. Two more
+`_read`, `_send` and `_close`, in `handoffs/bin/hosts/<name>.sh`. Three more
 are optional:
 
 - `_clear`, if the host can restart an agent on a fresh context.
 - `_titles`, printing `<id><TAB><title>` per open terminal, so `jarvis
   doctor` can name the terminals it doesn't know.
+- `_worktree <agent>`, succeeding when `_spawn` can start that agent with its
+  cwd in `$SPAWN_CWD`, a worker's own worktree. Spawn sets `SPAWN_CWD` only for
+  a `worktree: yes` brief. Without this function, or when it fails, such a
+  spawn is refused.
 
 Select it with `JARVIS_HOST=<name>` in `jarvis.conf`. The contract is spelled out in
 the "hosts" comment block of `handoffs/bin/lib/hosts.sh`, and

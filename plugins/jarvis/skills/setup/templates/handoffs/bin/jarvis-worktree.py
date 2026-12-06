@@ -10,7 +10,24 @@ bin/jarvis and its libs run it with `python3 -I -B`; nothing else should call it
   jarvis-worktree.py archive  --root <checkout> --id ID [--out FILE] [--exclude PATH]...
   jarvis-worktree.py remove   --root <checkout> --id ID [--archived] [--skip-cwd-check]
   jarvis-worktree.py doctor   --root <checkout> [--dir DIR] [--keep-days N] [--apply | --quiet] [--json]
-  jarvis-worktree.py stage | apply                      not yet: exit 2
+  jarvis-worktree.py stage    --root <checkout> --id ID [--head REV] --path P...
+  jarvis-worktree.py apply    --root <checkout> --id ID --head SHA
+  jarvis-worktree.py finish   --root <checkout> --id ID --how merged|closed|drop [--run RUN] [--exclude PATH]...
+
+stage builds what merge would write: the tree's listed paths (--path, the handoff's ## Files
+less the handoff) on top of its base, in a private index (the tree's own is never touched),
+then onto the checkout's HEAD. Its mode: untouched (no listed path changed upstream since
+the base: the tree's bytes as they are), merged (a clean `git merge-tree --write-tree`,
+git 2.38+) or conflict (exit 3, nothing staged; changes.patch kept to re-apply the work on a
+fresh tree). It refuses (exit 1) a tree whose HEAD left its base (a commit in the tree) and a
+HEAD that doesn't descend from the base. The staged bytes go to stage/<HEAD>/: files/ (as
+checked out, modes kept), listed and deleted. apply writes them into the checkout only when
+every listed path there is as HEAD has it, each through a temporary file renamed into place;
+any failure puts back every path it touched (the originals were kept aside) and exits 1, so
+the checkout is as HEAD has it. finish ends a tree after merge or close: merged and drop
+archive (merged: less the listed paths) and remove it once nothing has its cwd there; closed
+removes a tree with no changes and keeps (archived) one with some. It sets the run record's
+worktree_state (removed or kept) and worktree_patch.
 
 Each tree is a detached `git worktree add` of the checkout's HEAD, locked against a stray
 `git worktree prune`, outside the checkout (so the checkout's test runners and tsc never
@@ -20,6 +37,8 @@ crawl it):
   <checkout>/handoffs/.jarvis/worktrees/<id>/             0700, kept after the tree goes
       owner           the ownership manifest (0600), written before `git worktree add`
       unmerged.patch  what archive kept of the tree's changes
+      changes.patch   the listed changes against the base, when stage met a conflict
+      stage/<HEAD>/   what merge writes: files/, listed, deleted (only the latest kept)
 
 <id> is <brief slug>-<UTC yyyymmddTHHMMSS>-<6 hex>, the name of both folders. The manifest
 is a key: value file: schema jarvis-worktree-1, id, root, common, tree, admin, base, brief,
@@ -30,7 +49,7 @@ regular file of this user naming this checkout, its git common dir and a tree wh
 admin entry points back at it; the same user wrote it, so it carries no HMAC.
 
 Every subcommand but doctor prints one JSON object: {"ok": true, …} with exit 0, or
-{"ok": false, "error": "…"} with exit 1 (2: bad arguments, or stage/apply). Nothing here
+{"ok": false, "error": "…"} with exit 1 (2: bad arguments; 3: stage met a conflict). Nothing here
 runs a global `git worktree prune`, and nothing removes a tree something still has its cwd
 in (lsof; without lsof, only the callers that know nothing ran there pass --skip-cwd-check).
 Python 3.9+, standard library only.
@@ -47,9 +66,9 @@ DAY = 86400
 
 
 class Fail(Exception):
-    def __init__(self, msg, code=1):
+    def __init__(self, msg, code=1, **extra):
         Exception.__init__(self, msg)
-        self.msg, self.code = msg, code
+        self.msg, self.code, self.extra = msg, code, extra
 
 
 # ---------------------------------------------------------------- primitives (as jarvis-verify.py's)
@@ -456,12 +475,20 @@ def op_describe(co, a):
     return dict({"ok": True, "manifest": m}, **live)
 
 
+def moved_off_base(m):
+    """The tree's HEAD when it isn't its base (a worker's commit: archive keeps it), else ""."""
+    h = out(git(m["tree"], "rev-parse", "--verify", "--quiet", "HEAD", ok=(0, 1, 128)))
+    return h if h and m.get("base") and h != m["base"] else ""
+
+
 def archive(co, wid, m, dest="", exclude=()):
-    """The tree's changes less seeded and exclude, untracked included, as a binary patch against its HEAD,
-    built in a private index (the tree's own index is never touched). (patch path or "", file count)."""
+    """The tree's changes less seeded and exclude, untracked included, as a binary patch against its base (so a
+    worker's commit is in it too), built in a private index (the tree's own index is never touched).
+    (patch path or "", file count)."""
     paths = co.changes(m, exclude)
-    if not paths:
+    if not paths and not moved_off_base(m):
         return "", 0
+    since = m.get("base") or "HEAD"
     idx = os.path.join(co.sdir(wid), "archive.index.%d" % os.getpid())
     env = git_env({"GIT_INDEX_FILE": idx})
     try:
@@ -469,9 +496,11 @@ def archive(co, wid, m, dest="", exclude=()):
         git(m["tree"], "add", "-A", "--", ".", env=env)
         drop = seeded(m) + list(exclude)
         if drop:
-            # back to HEAD's entry, not out of the index: an excluded tracked file isn't a deletion
-            git(m["tree"], "reset", "-q", "HEAD", "--", *drop, env=env)
-        patch = git(m["tree"], "diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "HEAD", env=env).stdout
+            # back to the base's entry, not out of the index: an excluded tracked file isn't a deletion
+            git(m["tree"], "reset", "-q", since, "--", *drop, env=env)
+        patch = git(m["tree"], "diff", "--cached", "--binary", "--no-color", "--no-ext-diff", since, env=env).stdout
+        if patch and not paths:
+            paths = zsplit(git(m["tree"], "diff", "--cached", "--name-only", "-z", since, env=env).stdout)
     finally:
         for f in (idx, idx + ".lock"):
             try:
@@ -542,8 +571,392 @@ def op_remove(co, a):
     return {"ok": True, "id": a.id, "removed": True, "patch": patch}
 
 
-def op_later(co, a):
-    raise Fail("%s: not yet" % a.op, 2)
+# ---------------------------------------------------------------- stage, apply, finish
+
+MERGE_TREE_GIT = (2, 38)   # `git merge-tree --write-tree`
+
+
+def git_version():
+    m = re.search(r"(\d+)\.(\d+)", out(git("/", "--version")))
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
+def rev(root, r):
+    return out(git(root, "rev-parse", "--verify", "--quiet", r + "^{commit}", ok=(0, 1, 128)))
+
+
+def zsplit(b):
+    return [x.decode("utf-8", "surrogateescape") for x in b.split(b"\0") if x]
+
+
+def tree_entries(root, treeish, paths):
+    """{path: (mode, type, oid)} of the paths treeish has."""
+    if not paths:
+        return {}
+    o = {}
+    for rec in git(root, "ls-tree", "-z", "--full-tree", treeish, "--", *paths).stdout.split(b"\0"):
+        if rec:
+            meta, _, name = rec.partition(b"\t")
+            mode, typ, oid = meta.decode().split()
+            o[name.decode("utf-8", "surrogateescape")] = (mode, typ, oid)
+    return o
+
+
+def listed_paths(a):
+    ps = []
+    for p in a.path:
+        p = p[2:] if p.startswith("./") else p
+        if not rel_ok(p) or p.endswith("/") or "\n" in p:
+            raise Fail("--path %r: give a file path relative to the checkout" % p, 2)
+        if p not in ps:
+            ps.append(p)
+    if not ps:
+        raise Fail("%s needs --path (the listed files)" % a.op, 2)
+    return ps
+
+
+def stage_dir(co, wid, head):
+    return os.path.join(co.sdir(wid), "stage", head)
+
+
+def op_stage(co, a):
+    m = co.load(a.id)
+    tree, base, root = m["tree"], m["base"], co.root
+    paths = listed_paths(a)
+    if not os.path.isdir(tree):
+        raise Fail("worktree %s: its tree is gone" % a.id)
+    head = rev(root, a.head or "HEAD")
+    if not re.fullmatch(r"[0-9a-f]{40,64}", head):
+        raise Fail("no commit %s to stage onto" % (a.head or "HEAD"))
+    th = rev(tree, "HEAD")
+    if th != base:
+        raise Fail("the worktree's HEAD is %s, not its base %s (a commit in the tree?): nothing merges from it"
+                   % (th[:7] or "unknown", base[:7]), refused=True)
+    if git(root, "merge-base", "--is-ancestor", base, head, ok=(0, 1, 128)).returncode:
+        raise Fail("HEAD %s doesn't descend from the worktree's base %s (history rewritten?): nothing merges from it"
+                   % (head[:7], base[:7]), refused=True)
+    for p in paths:
+        full = os.path.join(tree, p)
+        if os.path.isdir(full) and not os.path.islink(full):
+            raise Fail("## Files lists a directory: %s (list each file)" % p, 2)
+    # an untracked listed path the tree's ignore rules cover is never committed (as merge skips it today)
+    ign = set()
+    p = subprocess.run(["git", "-C", tree, "check-ignore", "-z", "--stdin"], input="".join(x + "\0" for x in paths).encode(
+        "utf-8", "surrogateescape"), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=git_env())
+    if p.returncode in (0, 1):
+        ign = set(zsplit(p.stdout))
+    use = [x for x in paths if x not in ign]
+    sd = co.sdir(a.id)
+    shutil.rmtree(os.path.join(sd, "stage"), ignore_errors=True)   # only the latest stage is kept
+    try:
+        os.unlink(os.path.join(sd, "changes.patch"))
+    except OSError:
+        pass
+    # C: the base plus the tree's listed paths, through a private index
+    idx = os.path.join(sd, "stage.index.%d" % os.getpid())
+    env = git_env({"GIT_INDEX_FILE": idx})
+    try:
+        git(tree, "read-tree", base, env=env)
+        if use:
+            pi = subprocess.run(["git", "-C", tree, "update-index", "--add", "--remove", "-z", "--stdin"],
+                                input="".join(x + "\0" for x in use).encode("utf-8", "surrogateescape"),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+            if pi.returncode:
+                raise Fail("git update-index failed: %s" % pi.stderr.decode("utf-8", "replace").strip()[:400])
+        cand = out(git(tree, "write-tree", env=env))
+    finally:
+        for f in (idx, idx + ".lock"):
+            try:
+                os.unlink(f)
+            except OSError:
+                pass
+    behind = int(out(git(root, "rev-list", "--count", "%s..%s" % (base, head))) or 0)
+    upstream = zsplit(git(root, "diff", "--name-only", "-z", base, head, "--", *use).stdout) if use else []
+    res = {"ok": True, "id": a.id, "tree": tree, "base": base, "head": head, "behind": behind, "upstream": upstream,
+           "conflicts": [], "ignored": sorted(ign), "patch": "", "candidate": cand}
+    conflict = why = ""
+    if not upstream:
+        res["mode"], final = "untouched", cand
+    elif git_version() < MERGE_TREE_GIT:
+        conflict, why = upstream, "a 3-way merge needs git 2.38 or newer"
+    else:
+        cenv = git_env({"GIT_AUTHOR_NAME": "jarvis-worktree", "GIT_AUTHOR_EMAIL": "jarvis-worktree@localhost",
+                        "GIT_COMMITTER_NAME": "jarvis-worktree", "GIT_COMMITTER_EMAIL": "jarvis-worktree@localhost"})
+        cc = out(git(root, "commit-tree", cand, "-p", base, "-m", "jarvis-worktree " + a.id, env=cenv))  # unreferenced: gc prunes it
+        mt = git(root, "merge-tree", "--write-tree", "--name-only", "--no-messages", head, cc, ok=(0, 1))
+        lines = out(mt).split("\n")
+        if mt.returncode:
+            conflict, why = [x for x in lines[1:] if x] or upstream, "both changed them"
+        else:
+            final = lines[0]
+            # a rename upstream carries a listed change to a path the list doesn't name: never silently
+            stray = [x for x in zsplit(git(root, "diff", "--name-only", "-z", head, final).stdout) if x not in use]
+            if stray:
+                conflict, why = stray, "the 3-way merge also changed unlisted paths (a rename upstream?)"
+            res["mode"] = "merged"
+    if conflict:
+        patch = os.path.join(sd, "changes.patch")
+        data = git(root, "diff", "--binary", "--no-color", "--no-ext-diff", base, cand, "--", *use).stdout if use else b""
+        fd = os.open(patch + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(patch + ".tmp", patch)
+        res.update(ok=False, mode="conflict", conflicts=sorted(set(conflict)), patch=patch,
+                   error="CONFLICT in %s: %s" % (", ".join(sorted(set(conflict))[:8]), why))
+        return res, 3
+    # what merge writes: each listed path as the final tree has it, as git would check it out
+    sdir = stage_dir(co, a.id, head)
+    files = os.path.join(sdir, "files")
+    os.makedirs(files, 0o700)
+    ents = tree_entries(root, final, use)
+    deleted = []
+    for p in use:
+        e = ents.get(p)
+        if e is None:
+            deleted.append(p)
+            continue
+        mode, typ, oid = e
+        if typ != "blob":
+            raise Fail("%s is a %s in the result, not a file" % (p, "submodule" if mode == "160000" else "directory"), 2)
+        dst = os.path.join(files, p)
+        os.makedirs(os.path.dirname(dst), 0o700, exist_ok=True)
+        if mode == "120000":
+            os.symlink(os.fsdecode(git(root, "cat-file", "blob", oid).stdout), dst)
+        else:
+            with open(dst, "wb") as f:
+                f.write(git(root, "cat-file", "--filters", "--path=" + p, oid).stdout)
+            os.chmod(dst, 0o755 if mode == "100755" else 0o644)
+    with open(os.path.join(sdir, "listed"), "wb") as f:
+        f.write("".join(x + "\0" for x in use).encode("utf-8", "surrogateescape"))
+    with open(os.path.join(sdir, "deleted"), "wb") as f:
+        f.write("".join(x + "\0" for x in deleted).encode("utf-8", "surrogateescape"))
+    changed = zsplit(git(root, "diff", "--name-only", "-z", head, final, "--", *use).stdout) if use else []
+    stat_ = out(git(root, "diff", "--stat", "--no-color", head, final, "--", *use)) if use else ""
+    res.update(result=final, stage=sdir, files=files, deleted=deleted, changed=changed, stat=stat_)
+    return res, 0
+
+
+def keep_aside(full, store):
+    """The file at full moved (or, for a write, hard-linked) aside, so it can be put back exactly."""
+    os.makedirs(os.path.dirname(store), 0o700, exist_ok=True)
+    os.replace(full, store)
+
+
+def op_apply(co, a):
+    m = co.load(a.id)
+    root = co.root
+    head = rev(root, "HEAD")
+    if not a.head or a.head != head:
+        raise Fail("HEAD is %s, not the staged %s: stage again" % (head[:7], (a.head or "?")[:7]))
+    sdir = stage_dir(co, a.id, head)
+    try:
+        listed = zsplit(open(os.path.join(sdir, "listed"), "rb").read())
+        deleted = zsplit(open(os.path.join(sdir, "deleted"), "rb").read())
+    except OSError:
+        raise Fail("nothing staged for worktree %s at HEAD %s: stage first" % (a.id, head[:7]))
+    files = os.path.join(sdir, "files")
+    writes = [p for p in listed if p not in set(deleted)]
+    for p in writes:
+        if not os.path.lexists(os.path.join(files, p)):
+            raise Fail("the stage of worktree %s has no %s: stage again" % (a.id, p))
+    inhead = tree_entries(root, head, listed)
+    # every listed path must be as HEAD has it: then putting HEAD's bytes back is exact
+    st = git(root, "status", "--porcelain", "-z", "-uall", "--no-renames", "--", *listed).stdout if listed else b""
+    dirty = sorted({e[3:] for e in zsplit(st) if len(e) > 3})
+    dirty += [p for p in listed if p not in inhead and os.path.lexists(os.path.join(root, p)) and p not in dirty]
+    if dirty:
+        raise Fail("%s %s uncommitted changes in the main checkout (another worker's?): nothing applied" % (
+            ", ".join(dirty[:8]), "has" if len(dirty) == 1 else "have"), dirty=dirty)
+    goes = {p for p in deleted if p in inhead}
+    clash = []
+    for p in listed:
+        parts = p.split("/")
+        for i in range(1, len(parts)):
+            anc = "/".join(parts[:i])
+            full = os.path.join(root, anc)
+            if os.path.lexists(full) and (os.path.islink(full) or not os.path.isdir(full)) and anc not in goes:
+                clash.append("%s (%s is %s)" % (p, anc, "a symlink" if os.path.islink(full) else "a file"))
+                break
+        full = os.path.join(root, p)
+        if p in writes and os.path.isdir(full) and not os.path.islink(full):
+            clash.append("%s (a directory here)" % p)
+    if clash:
+        raise Fail("file/directory clash in the main checkout: %s: nothing applied" % ", ".join(clash[:8]))
+    fail_at = os.environ.get("JARVIS_WORKTREE_TEST_FAIL_AT", "")   # the tests' injected failure
+    aside = os.path.join(co.sdir(a.id), "apply.%d" % os.getpid())
+    touched, made = [], []   # (path, its original aside or None); directories made
+    n, cur = 0, ""
+
+    def inject(p):
+        if fail_at and p == fail_at:
+            raise OSError(5, "injected failure (JARVIS_WORKTREE_TEST_FAIL_AT)")
+
+    try:
+        for p in sorted(deleted, key=lambda x: -x.count("/")):   # deletions first: a file may become a directory
+            full, cur = os.path.join(root, p), p
+            if not os.path.lexists(full):
+                continue
+            inject(p)
+            n += 1
+            store = os.path.join(aside, str(n))
+            keep_aside(full, store)
+            touched.append((p, store))
+        for p in writes:
+            cur = p
+            inject(p)
+            full = os.path.join(root, p)
+            d = os.path.dirname(full)
+            todo = []
+            while not os.path.lexists(d):
+                todo.append(d)
+                d = os.path.dirname(d)
+            for d in reversed(todo):
+                os.mkdir(d)
+                made.append(d)
+            src = os.path.join(files, p)
+            tmp = os.path.join(os.path.dirname(full), ".%s.jarvis-apply.%d" % (os.path.basename(p), os.getpid()))
+            if os.path.lexists(tmp):
+                os.unlink(tmp)
+            if os.path.islink(src):
+                os.symlink(os.readlink(src), tmp)
+            else:
+                shutil.copyfile(src, tmp)
+                um = os.umask(0)
+                os.umask(um)
+                os.chmod(tmp, (0o777 if os.stat(src).st_mode & 0o111 else 0o666) & ~um)
+            store = None
+            if os.path.lexists(full):
+                n += 1
+                store = os.path.join(aside, str(n))
+                os.makedirs(aside, 0o700, exist_ok=True)
+                if os.path.islink(full):
+                    os.symlink(os.readlink(full), store)
+                else:
+                    try:
+                        os.link(full, store)   # the same inode: its bytes and mode, untouched by the rename below
+                    except OSError:
+                        shutil.copy2(full, store)
+            touched.append((p, store))
+            try:
+                os.replace(tmp, full)
+            except BaseException:
+                if os.path.lexists(tmp):
+                    os.unlink(tmp)
+                raise
+    except BaseException as e:
+        left = restore(root, touched, made)
+        shutil.rmtree(aside, ignore_errors=True)
+        dirty = git(root, "status", "--porcelain", "-uall", "--", *listed).stdout.strip() if listed else b""
+        new = [p for p in listed if p not in inhead and os.path.lexists(os.path.join(root, p))]
+        ok = not left and not dirty and not new
+        why = e.strerror if isinstance(e, OSError) and e.strerror else str(e) or type(e).__name__
+        raise Fail("apply failed at %s (%s)%s" % (
+            cur or "the start", why, "" if ok else "; main checkout NOT fully restored: look at %s" %
+            ", ".join(left + new + [x[3:] for x in out_lines(dirty)])[:400]), restored=ok)
+    shutil.rmtree(aside, ignore_errors=True)
+    for p in deleted:   # git tracks no directories: an emptied one goes, as checkout would remove it
+        d = os.path.dirname(p)
+        while d:
+            try:
+                os.rmdir(os.path.join(root, d))
+            except OSError:
+                break
+            d = os.path.dirname(d)
+    return {"ok": True, "id": a.id, "head": head, "written": writes, "deleted": deleted}
+
+
+def out_lines(b):
+    return b.decode("utf-8", "surrogateescape").splitlines() if b else []
+
+
+def restore(root, touched, made):
+    """Put back every touched path, last first: its original from aside, or gone if it was new. The paths left wrong."""
+    left = []
+    for p, store in reversed(touched):
+        full = os.path.join(root, p)
+        try:
+            if store:
+                d = os.path.dirname(full)
+                if not os.path.isdir(d):
+                    os.makedirs(d)
+                os.replace(store, full)
+            elif os.path.lexists(full):
+                os.unlink(full)
+        except OSError:
+            left.append(p)
+    for d in reversed(made):
+        try:
+            os.rmdir(d)
+        except OSError:
+            pass
+    return left
+
+
+def unmerged(co, m):
+    """The tree's changed paths that the checkout's HEAD doesn't already have as the tree does (a merge with
+    --keep-open put them there)."""
+    paths = co.changes(m)
+    if not paths:
+        return []
+    head = tree_entries(co.root, "HEAD", paths)
+    left = []
+    for p in paths:
+        full = os.path.join(m["tree"], p)
+        h = head.get(p)
+        if not os.path.lexists(full) or h is None:
+            if os.path.lexists(full) or h is not None:
+                left.append(p)
+            continue
+        if os.path.islink(full):
+            mode, data = "120000", os.fsencode(os.readlink(full))
+            oid = out(subprocess.run(["git", "-C", m["tree"], "hash-object", "--stdin"], input=data,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=git_env()))
+        elif os.path.isfile(full):
+            mode = "100755" if os.lstat(full).st_mode & 0o111 else "100644"
+            oid = out(git(m["tree"], "hash-object", "--", p, ok=(0, 128)))
+        else:
+            left.append(p)
+            continue
+        if (mode, oid) != (h[0], h[2]):
+            left.append(p)
+    return left
+
+
+def op_finish(co, a):
+    """After merge or close: merged/drop archive (merged less the listed paths) and remove the tree once nothing has
+    its cwd there; closed removes a tree with no changes and keeps one with some, archived. Sets the run's
+    worktree_state (removed or kept) and worktree_patch."""
+    if a.how not in ("merged", "closed", "drop"):
+        raise Fail("--how merged|closed|drop", 2)
+    m = co.load(a.id)
+    run = a.run or (m["run"] if m["run"] != "-" else "")
+    tree = m["tree"]
+
+    def mark(state, patch=""):
+        if run and co.run_rec(run):
+            run_set(co.state, run, [("worktree_state", state)] + ([("worktree_patch", patch)] if patch else []))
+
+    if not os.path.lexists(tree):
+        if m["phase"] != "removed":
+            remove(co, a.id, m, archived=True, skip_cwd=True)   # its admin entry, only while it points back
+        mark("removed")
+        return {"ok": True, "id": a.id, "tree": tree, "state": "removed", "patch": "", "files": 0, "already": True}
+    if a.how == "closed":
+        n = len(unmerged(co, m)) or bool(moved_off_base(m))
+        if n:
+            patch, n = archive(co, a.id, m)
+            mark("kept", patch)
+            return {"ok": True, "id": a.id, "tree": tree, "state": "kept", "patch": patch, "files": n}
+    patch, n = ("", 0) if a.how == "closed" else archive(co, a.id, m, exclude=a.exclude if a.how == "merged" else ())
+    try:
+        remove(co, a.id, m, archived=True)
+    except Fail as e:
+        mark("kept", patch)
+        audit(co.state, "worktree-remove", run, m["brief"], "tree=" + tree, "refused: " + e.msg)
+        raise Fail(e.msg, 1, tree=tree, state="kept", patch=patch, files=n)
+    mark("removed", patch)
+    audit(co.state, "worktree-remove", run, m["brief"], "tree=" + tree, "ok (%s)" % a.how)
+    return {"ok": True, "id": a.id, "tree": tree, "state": "removed", "patch": patch, "files": n}
 
 
 # ---------------------------------------------------------------- doctor
@@ -710,7 +1123,8 @@ class Doctor:
 
 def main():
     ap = argparse.ArgumentParser(prog="jarvis-worktree.py")
-    ap.add_argument("op", choices=["create", "adopt", "bind", "describe", "archive", "remove", "doctor", "stage", "apply"])
+    ap.add_argument("op", choices=["create", "adopt", "bind", "describe", "archive", "remove", "doctor", "stage", "apply",
+                                   "finish"])
     ap.add_argument("--root", required=True)
     ap.add_argument("--id")
     ap.add_argument("--brief")
@@ -727,10 +1141,11 @@ def main():
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--quiet", action="store_true")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--head")
+    ap.add_argument("--path", action="append", default=[])
+    ap.add_argument("--how")
     a = ap.parse_args()
     try:
-        if a.op in ("stage", "apply"):
-            op_later(None, a)
         if a.spawner is not None and not a.spawner.isdigit():
             raise Fail("--spawner %r isn't a PID" % a.spawner, 2)
         co = Checkout(a.root, a.dir)
@@ -747,15 +1162,19 @@ def main():
             return d.apply() if a.apply else d.report()
         if a.op != "create" and not a.id:
             raise Fail("%s needs --id" % a.op, 2)
+        if a.op == "stage":
+            res, rc = op_stage(co, a)
+            print(json.dumps(res, sort_keys=True))
+            return rc
         res = {"create": op_create, "adopt": op_adopt, "bind": op_bind, "describe": op_describe,
-               "archive": op_archive, "remove": op_remove}[a.op](co, a)
+               "archive": op_archive, "remove": op_remove, "apply": op_apply, "finish": op_finish}[a.op](co, a)
         print(json.dumps(res, sort_keys=True))
         return 0
     except Fail as e:
         if a.op == "doctor" and not a.json:
             print("jarvis doctor: %s" % e.msg, file=sys.stderr)
         else:
-            print(json.dumps({"ok": False, "error": e.msg}, sort_keys=True))
+            print(json.dumps(dict(e.extra, ok=False, error=e.msg), sort_keys=True))
         return e.code
 
 

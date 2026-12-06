@@ -1608,7 +1608,8 @@ class RunsTest(RunsBase):
     def test_close_refusals_without_host(self):
         self.put("handoffs/OPEN.md", "Jarvis session: jt-1 · claude\n")
         ctx = runs_ctx(self.root, host="")
-        for args, msg in (([], "usage: jarvis close <terminal>"), ([""], "usage: jarvis close <terminal>"),
+        use = "usage: jarvis close <terminal> [--drop-worktree]"
+        for args, msg in (([], use), ([""], use),
                           (["t-1"], "no host: run Jarvis in a Superset terminal, an Ultron session, a Rex tab or inside "
                                     "tmux, or set JARVIS_HOST in handoffs/jarvis.conf")):
             with self.assertRaises(Die) as e:
@@ -1721,6 +1722,80 @@ class HeadlessRunsTest(RunsBase):
                          (False, "hl-00000000000000ff is not a headless run of this checkout"))
 
 
+class TreeRunsTest(RunsBase):
+    """Worker worktrees in the core: which runs have one, which one merge takes, and close's words for finish."""
+    B = "handoffs/briefs/b.md"
+
+    def tree(self, run, wstate, spawned, brief=B, wid="wid-%s"):
+        self.rec(run, "run: %s\nbrief: %s\nstate: running\nspawned: %d\nworktree: /trees/%s\nworktree_id: %s\n"
+                      "worktree_state: %s\n" % (run, brief, spawned, run, wid % run if wid else "", wstate))
+
+    def test_tree_runs(self):
+        self.tree("term-kept", "kept", 200)
+        self.tree("term-active", "active", 100)
+        for i, w in enumerate(("adopted", "released", "removed", "")):
+            self.tree("term-%s" % (w or "blank"), w, 300 + i)
+        self.tree("term-noid", "active", 400, wid="")
+        self.tree("term-other", "active", 50, brief="handoffs/briefs/other.md")
+        self.rec("term-plain", "run: term-plain\nbrief: %s\nstate: running\nspawned: 10\n" % self.B)
+        self.assertEqual(runs.tree_runs(self.ctx, self.B), ["term-active", "term-kept"])
+        self.assertEqual(runs.tree_runs(self.ctx, "handoffs/briefs/other.md"), ["term-other"])
+        self.assertEqual(runs.tree_runs(self.ctx, "handoffs/briefs/none.md"), [])
+
+    def test_tree_run(self):
+        self.rec("term-plain", "run: term-plain\nbrief: %s\nstate: running\nspawned: 10\n" % self.B)
+        self.assertEqual(merge._tree_run(self.ctx, self.B, ""), "")      # no tree run: the shared checkout
+        self.assertEqual(merge._tree_run(self.ctx, "", ""), "")
+        self.tree("term-one", "active", 100)
+        self.assertEqual(merge._tree_run(self.ctx, self.B, ""), "term-one")
+        self.tree("term-two", "kept", 200)
+        with self.assertRaises(Die) as e:
+            merge._tree_run(self.ctx, self.B, "")
+        self.assertEqual(e.exception.msg, "%s has 2 runs with a worktree: term-one term-two; say which: --run <id> "
+                                          "(nothing merged)" % self.B)
+        self.assertEqual(merge._tree_run(self.ctx, self.B, "term-two"), "term-two")
+        self.assertEqual(merge._tree_run(self.ctx, self.B, "term-tw"), "term-two")   # cut short, as status prints it
+        with self.assertRaises(Die) as e:
+            merge._tree_run(self.ctx, self.B, "term-plain")
+        self.assertEqual(e.exception.msg, "--run term-plain: not a run of %s with a worktree (those: term-one term-two)"
+                         % self.B)
+
+    def test_wt_finish_messages(self):
+        self.tree("term-w", "active", 100)
+        self.rec("term-none", "run: term-none\nbrief: %s\n" % self.B)
+        calls = []
+
+        def answer(rc, d):
+            def fake(ctx, op, *flags):
+                calls.append((op,) + flags)
+                return rc, d
+            return unittest.mock.patch.object(runs, "wt", fake)
+
+        self.assertEqual(runs.wt_finish(self.ctx, "term-none", "closed"), (True, ""))   # no tree: nothing asked
+        self.assertEqual(calls, [])
+        with answer(0, {"state": "removed"}):
+            self.assertEqual(runs.wt_finish(self.ctx, "term-w", "closed"), (True, "worktree removed"))
+        self.assertEqual(calls[-1], ("finish", "--id", "wid-term-w", "--how", "closed", "--run", "term-w"))
+        with answer(0, {"state": "removed", "patch": "/p/u.patch", "files": 2}):
+            self.assertEqual(runs.wt_finish(self.ctx, "term-w", "merged", ["a.txt", "b.txt"]),
+                             (True, "worktree removed (its unlisted changes kept in /p/u.patch)"))
+        self.assertEqual(calls[-1][-4:], ("--exclude", "a.txt", "--exclude", "b.txt"))
+        with answer(0, {"state": "removed", "patch": "/p/c.patch"}):
+            self.assertEqual(runs.wt_finish(self.ctx, "term-w", "drop"), (True, "worktree removed (its changes kept in /p/c.patch)"))
+        for n, words in ((1, "1 changed file"), (3, "3 changed files")):
+            with answer(0, {"state": "kept", "patch": "/p/k.patch", "files": n}):
+                self.assertEqual(runs.wt_finish(self.ctx, "term-w", "closed"), (
+                    True, "kept /trees/term-w (%s; patch at /p/k.patch): spawn --after to continue there, "
+                          "or jarvis close term-w --drop-worktree" % words))
+        with answer(1, {"ok": False, "error": "a process has its cwd there", "patch": "/p/d.patch"}):
+            self.assertEqual(runs.wt_finish(self.ctx, "term-w", "drop"), (
+                False, "worktree NOT dropped: a process has its cwd there; its changes are in /p/d.patch"))
+        with answer(1, {}):
+            self.assertEqual(runs.wt_finish(self.ctx, "term-w", "closed"), (
+                False, "worktree left at /trees/term-w (jarvis-worktree.py finish failed): jarvis doctor --apply "
+                       "removes it once nothing runs there"))
+
+
 class RunsBinTest(ProcTemp):
     """jarvis close and _run-set through bin/jarvis (core_exec) in a throwaway repo with a fake host."""
 
@@ -1776,7 +1851,7 @@ class RunsBinTest(ProcTemp):
             return fh.read()
 
     def test_close_refusals(self):
-        self.assertEqual(self.jarvis("close"), (1, "", "jarvis: usage: jarvis close <terminal>\n"))
+        self.assertEqual(self.jarvis("close"), (1, "", "jarvis: usage: jarvis close <terminal> [--drop-worktree]\n"))
         self.assertEqual(self.jarvis("close", "jt-1"), (1, "", "jarvis: jt-1 is Jarvis's own terminal\n"))
         self.assertEqual(self.jarvis("close", "hl-0123456789abcdef"),
                          (1, "", "jarvis: hl-0123456789abcdef: no headless run of this checkout (nothing closed)\n"))

@@ -7,7 +7,9 @@
 # Read-only. --apply acts only on what Jarvis positively owns and has finished: a
 # merged/closed run's open terminal (stop_run), a finished worker's verified agent
 # whose terminal is gone (TERM, then KILL), a running run whose terminal is gone and
-# that has no agent (marked lost), an orphaned merge --verify worktree (doc_verify).
+# that has no agent (marked lost), an orphaned merge --verify worktree (doc_verify), a
+# worker worktree whose run is over (doc_worktrees: archived first, never while anything
+# has its cwd there).
 # A busy agent, a session that isn't a worker's and
 # a terminal nobody recorded are reported, never touched. Each action is printed and
 # audited. `status` (and so `start`) prints the --quiet line: the reconciliation
@@ -165,8 +167,23 @@ doc_verify() { # $1 = "" (report; exits 3 when --apply has work) | --quiet | --a
     --lock-dir "${JARVIS_LOCK_DIR:-$HOME/.jarvis/locks}" --grace "$JARVIS_STOP_GRACE" ${1:+"$1"}
 }
 
+# worker worktrees (a brief spawned with `worktree: yes`): every manifest of this checkout
+# and every registered worktree under its folder, sorted into active, kept, finished, orphan,
+# missing and stray; jarvis-worktree.py doctor has the rules. No host needed.
+doc_worktrees() { # $1 = "" (report; exits 3 when --apply has work) | --quiet | --apply
+  local d
+  [ -d "$STATE/worktrees" ] || git worktree list --porcelain 2>/dev/null \
+    | grep -qF "worktree ${JARVIS_WORKTREE_DIR:-$JHOME/worktrees}/" || return 0
+  have python3 || { [ "$1" = --quiet ] || echo "  not checked: no python3 on PATH"; return 0; }
+  d=$(dirname "$0")
+  case "$d" in /*) ;; *) d="$JARVIS_CALLER_PWD/$d" ;; esac
+  [ -f "$d/jarvis-worktree.py" ] || { [ "$1" = --quiet ] || echo "  not checked: no $d/jarvis-worktree.py — re-run jarvis:setup"; return 0; }
+  python3 -I -B "$d/jarvis-worktree.py" doctor --root "$ROOTP" ${JARVIS_WORKTREE_DIR:+--dir "$JARVIS_WORKTREE_DIR"} \
+    --keep-days "$JARVIS_WORKTREE_KEEP_DAYS" ${1:+"$1"}
+}
+
 cmd_doctor() {
-  local apply=0 quiet=0 jt open="" listed=0 procs terms="" lost="" titles="" anc n1 n2 n3 n4 out nv=0 hlr
+  local apply=0 quiet=0 jt open="" listed=0 procs terms="" lost="" titles="" anc n1 n2 n3 n4 out nv=0 nw=0 hlr
   local pid ps sid st class run brief term id r s
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -196,6 +213,8 @@ cmd_doctor() {
 
   if [ $quiet = 1 ]; then
     out=$(doc_verify --quiet)
+    s=$(doc_worktrees --quiet 2>/dev/null)
+    [ -n "$s" ] && out="${out:+$out · }$s"
     [ $((n1 + n2 + n3 + n4)) -gt 0 ] || [ -n "$out" ] || return 0
     [ "$n4" -gt 0 ] && out="$out · $n4 headless run$([ "$n4" = 1 ] || echo s) to look at"
     [ -n "$out" ] && out=" · $out"
@@ -282,11 +301,13 @@ cmd_doctor() {
   echo "locks:"; if [ -n "$out" ]; then printf '%s\n' "$out"; else echo "  none held or queued here or machine-wide"; fi
   out=$(doc_verify); nv=$?
   echo "verification worktrees:"; if [ -n "$out" ]; then printf '%s\n' "$out"; else echo "  none"; fi
+  out=$(doc_worktrees); nw=$?
+  echo "worker worktrees:"; if [ -n "$out" ]; then printf '%s\n' "$out"; else echo "  none"; fi
   if python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then echo "python3: $(python3 -I -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])'), the core runs (_core selfcheck checks it)"; else echo "python3: MISSING or older than 3.9: the core can't run; install python3 3.9 or newer"; fi
   fable_status | grep -v 'blocked (backstop on)'
 
   if [ $apply = 0 ]; then
-    { [ $((n1 + n2 + n3 + n4)) -gt 0 ] || [ $nv = 3 ]; } && echo "act on the FINISHED, lost and ORPHANED ones (nothing else is touched): handoffs/bin/jarvis doctor --apply"
+    { [ $((n1 + n2 + n3 + n4)) -gt 0 ] || [ $nv = 3 ] || [ $nw = 3 ]; } && echo "act on the FINISHED, lost and ORPHANED ones (nothing else is touched): handoffs/bin/jarvis doctor --apply"
     return 0
   fi
 
@@ -339,4 +360,8 @@ cmd_doctor() {
   done
   # 5. an orphaned verification: rechecked under the checkout's verify lease, then removed
   doc_verify --apply </dev/null
+  # 6. worker worktrees: finished, orphaned and missing ones, kept ones past JARVIS_WORKTREE_KEEP_DAYS;
+  # each archived first, never while anything has its cwd there (audited worktree-remove)
+  out=$(doc_worktrees --apply </dev/null)
+  [ -z "$out" ] || { echo "worker worktrees:"; printf '%s\n' "$out"; }
 }

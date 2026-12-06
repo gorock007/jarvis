@@ -80,7 +80,7 @@ out=$($W remove --root "$repo" --id "$id" --archived); rc=$?
 [ $rc = 0 ] && [ ! -e "$T" ] && [ ! -d "$admin" ] && ! git worktree list --porcelain | grep -qxF "worktree $T" && [ "$(mf "$id" phase)" = removed ] && [ -f "$p" ] && [ ! -d "$key" ]; check "remove: the locked tree removed (double force), its admin entry and the empty key folder gone, the manifest marked removed, the patch kept" $?
 grep -q "worktree-remove run=term-1 brief=handoffs/briefs/x.md tree=$T result=ok" handoffs/.jarvis/audit.log; check "…audited" $?
 out=$($W remove --root "$repo" --id "$id"); [ "$(printf '%s' "$out" | jv already)" = True ]; check "…a second remove is a no-op" $?
-out=$($W stage --root "$repo"); rc=$?; [ $rc = 2 ] && [ "$(printf '%s' "$out" | jv error)" = "stage: not yet" ] && $W apply --root "$repo" >/dev/null; [ $? = 2 ]; check "stage and apply: exit 2, not yet" $?
+out=$($W stage --root "$repo"); rc=$?; [ $rc = 2 ] && [ "$(printf '%s' "$out" | jv error)" = "stage needs --id" ] && $W apply --root "$repo" >/dev/null; [ $? = 2 ]; check "stage and apply: exit 2 without --id (eval/worktree/merge.sh tests them)" $?
 out=$($W create --root "$repo" --brief handoffs/briefs/x.md --seed missing.txt); [ $? = 1 ] && [ -z "$(ls "$key" 2>/dev/null)" ] \
   && [ -z "$(git worktree list --porcelain | grep "^worktree $key")" ]; check "a failed create (a seed that isn't there) leaves no tree, no registration" $?
 $W create --root "$repo" --brief handoffs/briefs/x.md --seed ../escape >/dev/null; [ $? = 2 ]; check "…a seed outside the checkout is refused" $?
