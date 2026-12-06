@@ -32,8 +32,8 @@ file:
   and the statusline tap. It needs `jq` and, for `usage`, `merge --verify`
   and the overlap check, `python3`.
 - `handoffs/bin/lib/`: the modules `bin/jarvis` sources: `core.sh`,
-  `hosts.sh` and one file per host, `caps.sh`, `spawn.sh`, `merge.sh`,
-  `watch.sh` and the rest. `bin/jarvis` doesn't run without them. Copy the
+  `hosts.sh` and one file per host, `spawn.sh`, `merge.sh`, `watch.sh`
+  and the rest, plus `jarvis_core/` (the Python core). `bin/jarvis` doesn't run without them. Copy the
   folder whole and never edit one file of it alone.
 - `handoffs/bin/jarvis-lock.pl`: the lease behind `jarvis lock` and
   `jarvis resources`. It needs `perl`, which macOS ships.

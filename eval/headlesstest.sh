@@ -74,8 +74,9 @@ sentinel() { # $1 = name, then argv words: a test-owned process nobody else shou
 sent_alive() { alive "$1" "$(awk -v p="$1" '$1 == p {print $2; exit}' "$tmp/sentinels")"; }
 kid_of() { cut -d' ' -f1 "$HL_FAKE_DIR/kids/$1" 2>/dev/null; }                     # $1 = <slug>.<name>
 kid_alive() { [ -f "$HL_FAKE_DIR/kids/$1" ] && alive $(cat "$HL_FAKE_DIR/kids/$1"); } # $1 = <slug>.<name>
-# $1 run, $2 <slug>.<name>: alive and in the run's recorded descendants (the supervisor looks every 250 ms)
-kid_seen() { kid_alive "$2" && hdesc "$1" '.descendants[].pid' | grep -qx "$(kid_of "$2")"; }
+# $1 run, $2 <slug>.<name>, $3 invocation (default 1): alive and written to the invocation's processes.json
+# (the supervisor snapshots every 250 ms; describe's live view would report it earlier)
+kid_seen() { kid_alive "$2" && jq -r '.procs[].pid' "handoffs/.jarvis/headless/$1/invocations/${3:-1}/processes.json" 2>/dev/null | grep -qx "$(kid_of "$2")"; }
 
 # ---------------------------------------------------------------- a private machine
 mkdir -p "$tmp/home" "$tmp/jh" "$tmp/t" "$tmp/fbin" "$tmp/fbin2" "$tmp/tools" "$tmp/fk/mode" "$tmp/fk/release" "$tmp/fk/kids"

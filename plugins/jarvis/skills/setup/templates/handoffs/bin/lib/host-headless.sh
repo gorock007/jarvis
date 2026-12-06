@@ -197,7 +197,7 @@ headless_job_stop() { hl job-stop "--job=$1" "--grace=$JARVIS_STOP_GRACE" "--rea
 
 # $JHOME/headless-active/<checkout>.<run>.<invocation>: a live headless Claude invocation,
 # which Claude Code's session records leave out (its entrypoint is sdk-*). Written once
-# its CLI has started, before the pending slot goes; caps.sh counts it while that PID and
+# its CLI has started, before the pending slot goes; lib/jarvis_core/caps.py counts it while that PID and
 # start time still match, machine-wide.
 headless_cap_put() { # $1 run, $2 invocation, $3 generation, $4 canonical model, $5 prepare's JSON, $6 activate's JSON
   local f
