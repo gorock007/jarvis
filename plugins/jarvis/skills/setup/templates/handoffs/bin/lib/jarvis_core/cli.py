@@ -1,12 +1,12 @@
-"""argv → command. Every submodule is imported here, at startup: a long-running command
-must never import one lazily after an upgrade replaced the files, which would mix versions.
+"""argv → command. One-shot commands import only their command module. Watch preloads
+the whole package before running, so an upgrade cannot mix module versions in memory.
 A Die prints `jarvis: <msg>` and exits with its code; the rest is __main__'s."""
+import importlib
 import os
 import sys
 import time
 
 from jarvis_core import Die
-from jarvis_core import bridge, budget, caps, cksum, context, fsutil, gitio, handoff, locks, logs, merge, models, openmd, procs, prompt_guard, records, runs, textio, watch  # noqa: F401
 
 # set by bin/jarvis for itself, not settings: a fresh bash in the checkout sets them its own way
 RUNTIME = ("JARVIS_CALLER_PWD",)
@@ -16,6 +16,7 @@ def cmd_selfcheck(ctx, args):
     """_core selfcheck: the python, the package, and the config snapshot round-tripped through one bridge call."""
     if args:
         raise Die("usage: jarvis _core selfcheck", 2)
+    from jarvis_core import bridge
     v = sys.version_info
     print("python3: %d.%d.%d at %s" % (v[0], v[1], v[2], sys.executable))
     print("package: %s" % os.path.dirname(os.path.realpath(__file__)))
@@ -35,29 +36,42 @@ def cmd_selfcheck(ctx, args):
 
 
 COMMANDS = {
-    "selfcheck": cmd_selfcheck,
-    "models": models.cmd_models,
-    "merge": merge.cmd_merge,
-    "handoff": handoff.cmd_handoff,
-    "close": runs.cmd_close,
-    "run-set": runs.cmd_run_set,
-    "runs": runs.cmd_runs,
-    "sessions": caps.cmd_sessions,
-    "claim": caps.cmd_claim,
-    "caps": caps.cmd_caps,
-    "watch": watch.cmd_watch,
-    "budget": budget.cmd_budget,
-    "budget-op": budget.cmd_budget_op,
+    "selfcheck": (None, "cmd_selfcheck"),
+    "models": ("models", "cmd_models"),
+    "merge": ("merge", "cmd_merge"),
+    "handoff": ("handoff", "cmd_handoff"),
+    "close": ("runs", "cmd_close"),
+    "run-set": ("runs", "cmd_run_set"),
+    "runs": ("runs", "cmd_runs"),
+    "sessions": ("caps", "cmd_sessions"),
+    "claim": ("caps", "cmd_claim"),
+    "caps": ("caps", "cmd_caps"),
+    "watch": ("watch", "cmd_watch"),
+    "budget": ("budget", "cmd_budget"),
+    "budget-op": ("budget", "cmd_budget_op"),
 }
+
+
+def preload_all():
+    """Load every package module before watch can outlive an on-disk upgrade."""
+    package = os.path.dirname(__file__)
+    for name in sorted(os.listdir(package)):
+        if name.endswith(".py") and name not in ("__init__.py", "__main__.py"):
+            importlib.import_module("jarvis_core." + name[:-3])
 
 
 def main(argv):
     try:
         if not argv or argv[0] not in COMMANDS:
             raise Die("_core: no command %s (the core's commands: %s)" % (argv[0] if argv else "given", ", ".join(sorted(COMMANDS))), 2)
+        from jarvis_core import context
         context.restore_env(os.environ)
         ctx = context.Context.from_env()
-        rc = COMMANDS[argv[0]](ctx, argv[1:])
+        module, func = COMMANDS[argv[0]]
+        if argv[0] == "watch":
+            preload_all()
+        command = getattr(importlib.import_module("jarvis_core." + module), func) if module else globals()[func]
+        rc = command(ctx, argv[1:])
         sys.stdout.flush()
         return rc
     except Die as e:

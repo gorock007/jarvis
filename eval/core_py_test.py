@@ -393,6 +393,41 @@ class MainTest(Temp):
         self.assertEqual(p.returncode, 2)
         self.assertIn("_core: no command nope", p.stderr.decode())
 
+    def test_lightweight_command_imports_only_its_dependencies(self):
+        handoff_file = self.path("handoff.md")
+        with open(handoff_file, "w") as fh:
+            fh.write("# Test\n## Files\n- a.txt — modified\n## Checks run\nnone\n")
+        code = ("import json, sys\n"
+                "sys.path.insert(0, %r)\n"
+                "from jarvis_core import cli\n"
+                "before = sorted(n for n in sys.modules if n.startswith('jarvis_core.'))\n"
+                "rc = cli.main(['handoff', 'files', %r])\n"
+                "after = sorted(n for n in sys.modules if n.startswith('jarvis_core.'))\n"
+                "print(json.dumps([before, after, rc]))\n" % (str(LIB), handoff_file))
+        env = dict(os.environ)
+        for key in context.CORE:
+            env["JARVIS_CORE_" + key] = self.tmp
+        p = subprocess.run([PY, "-I", "-B", "-c", code], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(p.returncode, 0, p.stderr.decode())
+        before, after, rc = json.loads(p.stdout.decode().splitlines()[-1])
+        self.assertEqual(rc, 0)
+        self.assertNotIn("jarvis_core.watch", before + after)
+        self.assertNotIn("jarvis_core.merge", before + after)
+        self.assertIn("jarvis_core.handoff", after)
+
+    def test_preload_all_includes_every_package_module(self):
+        code = ("import json, sys\n"
+                "sys.path.insert(0, %r)\n"
+                "from jarvis_core import cli\n"
+                "cli.preload_all()\n"
+                "print(json.dumps(sorted(n for n in sys.modules if n.startswith('jarvis_core.'))))\n" % str(LIB))
+        p = subprocess.run([PY, "-I", "-B", "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(p.returncode, 0, p.stderr.decode())
+        loaded = set(json.loads(p.stdout.decode()))
+        expected = {"jarvis_core." + path.stem for path in (LIB / "jarvis_core").glob("*.py")
+                    if path.stem not in ("__init__", "__main__")}
+        self.assertTrue(expected <= loaded, sorted(expected - loaded))
+
     def test_internal_error(self):
         env = dict(os.environ, JARVIS_CORE_ROOT=self.tmp)
         p = self.harness("def boom(argv): raise RuntimeError('kaboom\\nsecond line')\ncli.main = boom\nsys.exit(m.run(['boom', 'x']))\n", env)

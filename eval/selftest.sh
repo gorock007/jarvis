@@ -8,6 +8,7 @@
 #   eval/selftest.sh                 every section
 #   eval/selftest.sh --list          the section names, one per line; runs nothing
 #   eval/selftest.sh --filter <s>    only sections whose name holds <s> (any case; repeatable)
+#   SELFTEST_JOBS=N eval/selftest.sh  child suites in parallel (default 4; 1 is sequential)
 set -u
 # One brace group ending in exit, so bash reads the whole file before running any of it:
 # it reads a script as it goes, and an edit made mid-run (another worker's, in a shared
@@ -39,12 +40,26 @@ if [ -n "$filters" ] && [ -z "$list" ]; then
 $filters
 EOT
 fi
+jobs=${SELFTEST_JOBS:-4}
+case "$jobs" in
+  *[!0-9]*|'') echo "selftest: SELFTEST_JOBS must be a positive integer" >&2; exit 2 ;;
+esac
+[ "$jobs" -gt 0 ] 2>/dev/null || { echo "selftest: SELFTEST_JOBS must be a positive integer" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 jev="$here/../plugins/jarvis/skills/setup/templates/handoffs/bin/jev.sh"
 brief="$here/briefs/$(ls "$here/briefs" | head -n 1)"
 term="$here/terminals/$(ls "$here/terminals" | head -n 1)"
 tpl="$here/../plugins/jarvis/skills/setup/templates"
 if [ -n "$list" ]; then tmp=; else tmp=$(mktemp -d "${TMPDIR:-/tmp}/jev-selftest.XXXXXX"); fi
+child_pids=('')  # bash 3.2 with set -u treats an empty array expansion as unbound
+stop_children() {
+  local pid
+  for pid in "${child_pids[@]}"; do [ -z "$pid" ] || kill "$pid" 2>/dev/null || :; done
+  for pid in "${child_pids[@]}"; do [ -z "$pid" ] || wait "$pid" 2>/dev/null || :; done
+}
+trap stop_children EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 export JEV_LOG_DIR="$tmp/log"
 # spawn counts every Claude session on the machine and reads ~/.jarvis: keep the real ones out
 export HOME="$tmp/home" JARVIS_HOME="$tmp/jh" CLAUDE_CONFIG_DIR="$tmp/cc" GIT_AUTHOR_NAME=selftest GIT_AUTHOR_EMAIL=selftest@example.invalid GIT_COMMITTER_NAME=selftest GIT_COMMITTER_EMAIL=selftest@example.invalid
@@ -2419,10 +2434,39 @@ if want "brief template"; then
   printf '%s\n' "$body" | grep -qx '<.*>' && ! "$BASH" -n -c "$body" 2>/dev/null; check "its verify block is a placeholder bash won't run" $?
 fi
 
-# A child suite: $1 its section name, $2 its script in eval/, $3 the stem of its output file
+# Child suites run up to SELFTEST_JOBS at once. Wait and print in declaration order.
+child_names=(); child_scripts=(); child_stems=(); child_total=0; child_next=0
+wait_child() {
+  local i=$child_next rc=0 n
+  wait "${child_pids[$i]}" || rc=$?
+  child_pids[$i]=
+  echo "${child_names[$i]}"
+  if [ "${child_scripts[$i]}" = core_py_test.py ]; then
+    tail -n 3 "$tmp/${child_stems[$i]}.out" | sed 's/^/  /'
+    [ "$rc" = 0 ] && grep -qx 'OK' "$tmp/${child_stems[$i]}.out"; check "python3 -I -B eval/core_py_test.py passes" $?
+    [ "$rc" = 0 ] || grep -E '^(FAIL|ERROR):' "$tmp/${child_stems[$i]}.out" | sed 's/^/    /'
+  else
+    cat "$tmp/${child_stems[$i]}.out"
+    if [ "$rc" != 0 ] || ! grep -q "^${child_scripts[$i]%.sh}: all passed" "$tmp/${child_stems[$i]}.out"; then
+      n=$(grep -c '^  FAIL' "$tmp/${child_stems[$i]}.out")
+      fails=$((fails + (n > 0 ? n : 1)))
+    fi
+  fi
+  child_next=$((child_next + 1))
+}
 suite() {
   want "$1" || return 0
-  echo "$1"; "$BASH" "$here/$2" 2>&1 | tee "$tmp/$3.out"; grep -q "^${2%.sh}: all passed" "$tmp/$3.out" || { n=$(grep -c '^  FAIL' "$tmp/$3.out"); fails=$((fails + (n > 0 ? n : 1))); }
+  child_names[$child_total]=$1
+  child_scripts[$child_total]=$2
+  child_stems[$child_total]=$3
+  if [ "$2" = core_py_test.py ]; then
+    ( CORE_TEST_BASH="$BASH" python3 -I -B "$here/$2" ) > "$tmp/$3.out" 2>&1 &
+  else
+    ( "$BASH" "$here/$2" ) > "$tmp/$3.out" 2>&1 &
+  fi
+  child_pids[$child_total]=$!
+  child_total=$((child_total + 1))
+  if [ $((child_total - child_next)) -ge "$jobs" ]; then wait_child; fi
 }
 suite "jarvis lock (eval/locktest.sh)" locktest.sh lock
 suite "merge --verify (eval/verifytest.sh)" verifytest.sh verify
@@ -2434,19 +2478,8 @@ suite "installer (eval/installtest.sh)" installtest.sh install
 suite "headless host (eval/headlesstest.sh)" headlesstest.sh headless
 suite "watch wake delivery (eval/waketest.sh)" waketest.sh wake
 suite "worker worktrees (eval/worktreetest.sh)" worktreetest.sh worktree
-
-# The Python core's unit and interop tests (lib/jarvis_core/), on this run's bash
-if want "core_py (eval/core_py_test.py)"; then
-  echo "core_py (eval/core_py_test.py)"
-  if command -v python3 >/dev/null 2>&1; then
-    CORE_TEST_BASH="$BASH" python3 -I -B "$here/core_py_test.py" > "$tmp/core_py.out" 2>&1; rc=$?
-    tail -n 3 "$tmp/core_py.out" | sed 's/^/  /'
-    [ $rc = 0 ] && grep -qx 'OK' "$tmp/core_py.out"; check "python3 -I -B eval/core_py_test.py passes" $?
-    [ $rc = 0 ] || grep -E '^(FAIL|ERROR):' "$tmp/core_py.out" | sed 's/^/    /'
-  else
-    bad "no python3: Jarvis needs python3 3.9 or newer"
-  fi
-fi
+suite "core_py (eval/core_py_test.py)" core_py_test.py core_py
+while [ "$child_next" -lt "$child_total" ]; do wait_child; done
 
 # Keep setup's no-prompt surface equal to the security-reviewed command set.
 if want "setup permission allowlist"; then
