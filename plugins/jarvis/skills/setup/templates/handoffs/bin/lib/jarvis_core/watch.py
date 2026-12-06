@@ -456,6 +456,10 @@ def watch_auto_prompt(t, run, detected, src="screen"):
     agent, brief = rs.get(run, "agent"), rs.get(run, "brief")
     if rs.get(run, "state") != "running" or not brief or not os.path.isfile(os.path.join(ctx.root, brief)):
         return False
+    # a worker in its own worktree: the guard's path checks resolve against the main checkout,
+    # not the tree it edits, so its prompts wake Jarvis instead (fail closed)
+    if rs.get(run, "worktree"):
+        return False
     if not ((agent == "codex" and fastpath_on(ctx, "trust")) or (agent == "claude" and fastpath_on(ctx, "edit"))):
         return False
     screen = detected

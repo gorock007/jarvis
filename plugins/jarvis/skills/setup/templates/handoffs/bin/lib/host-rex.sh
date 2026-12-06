@@ -37,6 +37,8 @@ rex_session() { # a block id in Jarvis's Rex session; rex -s resolves its sessio
   rex_block "$b"
 }
 
+rex_worktree() { return 0; } # $1 = agent: the tab opens in SPAWN_CWD and its launch script cd's there
+
 rex_spawn() {
   local agent=$1 model=$2 effort=$3 prompt=$4 name=$5 cmd a sess launch out bid
   shift 5
@@ -48,7 +50,7 @@ rex_spawn() {
   {
     echo "# written by jarvis spawn; Rex runs it in the worker's tab"
     echo "unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN"
-    echo "cd $(tmux_sq "$ROOT") || exit 1"
+    echo "cd $(tmux_sq "${SPAWN_CWD:-$ROOT}") || exit 1"   # the checkout, or the worker's own worktree
     echo "export JARVIS_AGENT=$(tmux_sq "$agent") JARVIS_MODEL=$(tmux_sq "$model") JARVIS_EFFORT=$(tmux_sq "$effort") JARVIS_PROMPT=$(tmux_sq "$prompt")"
     # a worker's hooks write its events (jarvis hook event) under its brief, signed with
     # its run: the stripped block id, which Rex gives the tab as $REX_BLOCK and spawn as the id
@@ -66,7 +68,7 @@ rex_spawn() {
   } > "$launch" || return 1
   # --shell=none --env PATH preserves Jarvis's exact PATH without a login shell reordering it,
   # while Rex still injects REX_BLOCK and prepends its own rex binary directory.
-  out=$(rex_cli window new -s "$sess" "$name" -c "$ROOT" --focus=false --keep-open --shell=none --env PATH --json -- sh "$ROOT/$launch" 2>&1) \
+  out=$(rex_cli window new -s "$sess" "$name" -c "${SPAWN_CWD:-$ROOT}" --focus=false --keep-open --shell=none --env PATH --json -- sh "$ROOT/$launch" 2>&1) \
     || { echo "$out" >&2; return 1; }
   bid=$(printf '%s' "$out" | jq -r '.block_ids[0] // .block_id // empty' 2>/dev/null)
   [ -n "$bid" ] || { echo "no block_id in: $out" >&2; return 1; }

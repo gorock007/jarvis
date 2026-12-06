@@ -832,6 +832,80 @@ class Live(unittest.TestCase):
         self.cli("read", "--run", p["run"], code=2)
         self.assertEqual(self.cli("list")["runs"], [])
 
+    def worktree(self, name="wt-1", manifest=True, **override):
+        """A linked git worktree of the checkout outside it, as jarvis-worktree.py makes one, and its manifest."""
+        def git(*args, cwd=self.root):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"] + list(args),
+                           cwd=str(cwd), check=True, capture_output=True)
+        if not (self.root / ".git").exists():
+            git("init", "-q")
+            (self.root / "a.txt").write_text("a\n")
+            git("add", "a.txt")
+            git("commit", "-qm", "init")
+        tree = Path(os.path.realpath(str(self.tmp))) / "trees" / name
+        git("worktree", "add", "-q", "--detach", str(tree), "HEAD")
+        if manifest:
+            d = self.root / "handoffs/.jarvis/worktrees" / name
+            d.mkdir(parents=True, mode=0o700)
+            m = dict({"schema": "jarvis-worktree-1", "id": name, "root": str(self.root),
+                      "common": os.path.realpath(str(self.root / ".git")), "tree": str(tree), "run": "-",
+                      "phase": "ready"}, **override)
+            (d / "owner").write_text("".join("%s: %s\n" % kv for kv in m.items()))
+            os.chmod(str(d / "owner"), 0o600)
+        return tree
+
+    def prepare_in(self, cwd, code=0):
+        return self.cli("prepare", "--agent", "codex", "--brief", "handoffs/briefs/2026-11-30-task.md",
+                        "--prompt", "x", "--cwd", str(cwd), code=code)
+
+    def test_cwd_worktree(self):
+        tree = self.worktree()
+        p = self.prepare_in(tree)
+        self.cli("activate", "--run", p["run"], "--generation", p["generation"])
+        d = self.settled(p["run"])
+        self.assertEqual((d["phase"], d["exit_code"], d["cwd"]), ("exited", 0, str(tree)))
+        call = self.calls()[-1]
+        self.assertEqual((call["cwd"], call["env"]["PWD"]), (str(tree), str(tree)))
+        cur = json.loads((self.rundir(p["run"]) / "current.json").read_text())
+        self.assertEqual((cur["cwd"], cur["root"]), (str(tree), str(self.root)))
+        self.assertEqual([e["kind"] for e in self.events()], ["working", "stop", "ended"],
+                         "its events land in the main checkout's state")
+        self.assertFalse((tree / "handoffs").exists(), "nothing of the run's state in the tree")
+        r = self.cli("prepare", "--run", p["run"], "--prompt", "go on")
+        self.cli("activate", "--run", p["run"], "--generation", r["generation"])
+        self.settled(p["run"])
+        self.assertEqual(self.calls()[-1]["cwd"], str(tree), "a resume starts in the same tree")
+        other = self.worktree("wt-2")
+        r = self.cli("prepare", "--run", p["run"], "--prompt", "go on", "--cwd", str(other), code=2)
+        self.assertIn("keeps the run's folder", r["message"])
+        q, _ = self.spawn("claude")
+        self.settled(q["run"])
+        self.assertEqual(self.calls()[-1]["cwd"], str(self.root), "without --cwd: the checkout, as before")
+        self.assertNotIn("cwd", json.loads((self.rundir(q["run"]) / "current.json").read_text()))
+
+    def test_cwd_refused(self):
+        tree = self.worktree()
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        bare = self.worktree("wt-bare", manifest=False)
+        elsewhere = self.worktree("wt-else", tree=str(self.tmp / "trees/wt-1"))
+        foreign = self.worktree("wt-foreign", root="/elsewhere")
+        gone = self.worktree("wt-gone", phase="removed")
+        linked = self.worktree("wt-link")
+        mf = self.root / "handoffs/.jarvis/worktrees/wt-link/owner"
+        os.rename(str(mf), str(self.tmp / "owner-real"))
+        os.symlink(str(self.tmp / "owner-real"), str(mf))
+        for cwd, why in ((self.tmp / "nope", "an existing folder"), ("trees/wt-1", "absolute path"),
+                         (self.root, "linked worktree"), (plain, "linked worktree"), (bare, "no manifest"),
+                         (elsewhere, "doesn't name tree"), (foreign, "doesn't name root"), (gone, "it is removed"),
+                         (linked, "no manifest")):
+            with self.subTest(cwd=str(cwd)):
+                r = self.prepare_in(cwd, code=2)
+                self.assertIn(why, r["message"])
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.cli("list")["runs"], [], "a refused --cwd leaves no run behind")
+        self.prepare_in(tree)   # the good one still goes
+
     def test_list_and_read(self):
         p, _ = self.spawn("agy")
         self.settled(p["run"])

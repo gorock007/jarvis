@@ -31,9 +31,12 @@ Subcommands. Each prints one JSON object on stdout ({"ok": true, ...} or {"ok": 
 which prints nothing.
 
   prepare  --root R --agent A --brief B [--model M] [--effort E] [--settings F]
-           (--prompt TEXT | --prompt-file F) [--attach PATH]...
+           (--prompt TEXT | --prompt-file F) [--attach PATH]... [--cwd TREE]
            A new run and its invocation 1, prepared but not started: a detached supervisor
-           waits for activate. → run, invocation, generation, session (Claude's allocated UUID,
+           waits for activate. --cwd runs the worker in TREE, a worker's own git worktree of
+           the checkout (a registered linked worktree whose manifest,
+           <root>/handoffs/.jarvis/worktrees/<TREE's name>/owner, names it); it is kept in
+           current.json as cwd, and every invocation of the run starts there. → run, invocation, generation, session (Claude's allocated UUID,
            else null), supervisor_pid, supervisor_start, scratch, log, command (argv with the
            prompt shown as <prompt>).
   prepare  --root R --run ID (--prompt TEXT | --prompt-file F) [--settings F]
@@ -80,6 +83,7 @@ Python 3.8+, standard library only.
 import argparse, contextlib, errno, fcntl, json, os, re, secrets, shutil, signal, stat, subprocess, sys, time, uuid
 
 SCHEMA = 1
+WT_SCHEMA = "jarvis-worktree-1"   # a worker worktree's manifest (jarvis-worktree.py)
 LINE_LIMIT = 1 << 20          # a stdout line longer than this is not parsed, only noted
 RENDER_MAX = 2000             # one rendered log line at most
 SNAP_SEC = 0.25
@@ -494,6 +498,8 @@ def child_env(base, run, cur, inv, gen, scratch):
     env.update({"JARVIS_ROLE": "worker", "JARVIS_BRIEF": cur["brief"], "JARVIS_RUN": run,
                 "JARVIS_HEADLESS_INVOCATION": str(inv), "JARVIS_HEADLESS_GENERATION": gen,
                 "JARVIS_HEADLESS_EVENTS": "1", "JARVIS_HEADLESS_SCRATCH": scratch})
+    if cur.get("cwd"):
+        env["PWD"] = cur["cwd"]   # a worker worktree: the CLI starts there, and a shell it runs trusts PWD
     if "DISABLE_PROMPT_CACHING" in base:
         cache = "DISABLE_PROMPT_CACHING (user)"
     else:
@@ -861,6 +867,59 @@ def read_prompt(a):
     return p
 
 
+def worktree_cwd(root, cwd):
+    """--cwd: a worker's own git worktree of this checkout, as its physical path. Only a linked worktree git
+    lists for root, whose manifest root/handoffs/.jarvis/worktrees/<its name>/owner is a regular file of ours
+    (schema jarvis-worktree-1) naming root, it and root's common git dir, as lib/worktree.sh's wt_find."""
+    t = os.path.realpath(cwd)
+
+    def no(why):
+        return Fail(EX_INVALID, "--cwd %s isn't a worker worktree of %s: %s" % (cwd, root, why))
+    if not os.path.isabs(cwd) or not os.path.isdir(t):
+        raise no("give the tree's absolute path, an existing folder")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        common = subprocess.run(["git", "-C", root, "rev-parse", "--git-common-dir"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+        listed = subprocess.run(["git", "-C", root, "worktree", "list", "--porcelain"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+    except OSError:
+        raise no("git can't be run")
+    if common.returncode or listed.returncode:
+        raise no("git can't list the checkout's worktrees")
+    common = os.path.realpath(os.path.join(root, common.stdout.decode("utf-8", "surrogateescape").strip()))
+    trees = [os.path.realpath(l[9:]) for l in listed.stdout.decode("utf-8", "surrogateescape").splitlines()
+             if l.startswith("worktree ")]
+    if t not in trees[1:]:   # the first is the main worktree
+        raise no("git doesn't list it as a linked worktree of the checkout")
+    f = os.path.join(root, "handoffs", ".jarvis", "worktrees", os.path.basename(t), "owner")
+    try:
+        fd = os.open(f, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        raise no("no manifest of it in the checkout (a regular file, not a symlink)")
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            raise no("its manifest isn't a regular file of yours")
+        with os.fdopen(fd, "rb") as h:
+            fd = None
+            text = h.read(65536).decode("utf-8", "surrogateescape")
+    finally:
+        if fd is not None:
+            os.close(fd)
+    m = {}
+    for line in text.splitlines():
+        k, sep, v = line.partition(": ")
+        if sep and k not in m:
+            m[k] = v
+    for k, want in (("schema", WT_SCHEMA), ("root", root), ("tree", t), ("common", common)):
+        if m.get(k) != want:
+            raise no("its manifest doesn't name %s %s" % (k, want))
+    if m.get("phase") in ("removing", "removed"):
+        raise no("its manifest says it is %s" % m["phase"])
+    return t
+
+
 def prepare_wait_sec():
     try:
         return max(0.2, float(os.environ.get("JARVIS_HEADLESS_PREPARE_SEC", "10")))
@@ -879,6 +938,8 @@ def prepare(a):
             cur = run.current()
             if a.agent is not None and a.agent != cur["agent"]:
                 raise Fail(EX_INVALID, "a resume keeps the run's agent; start a new attempt to change it")
+            if a.cwd is not None and os.path.realpath(a.cwd) != cur.get("cwd"):
+                raise Fail(EX_INVALID, "a resume keeps the run's folder; start a new attempt to change it")
             if (a.model, a.effort) != (None, None) and norm_opts(
                     cur["agent"], cur["model"] if a.model is None else a.model,
                     cur["effort"] if a.effort is None else a.effort) != (cur["model"], cur["effort"]):
@@ -911,6 +972,7 @@ def prepare(a):
         if not SLUG_RE.match(slug):
             raise Fail(EX_INVALID, "brief name can't make an event file: %r" % a.brief)
         model, effort = norm_opts(a.agent, a.model, a.effort)
+        cwd = worktree_cwd(root, a.cwd) if a.cwd is not None else None
         session = str(uuid.uuid4()) if a.agent == "claude" else None
         build_argv(a.agent, model, effort, prompt, session, settings=a.settings)   # refuse before any write
         exe = shutil.which(a.agent)
@@ -933,12 +995,14 @@ def prepare(a):
                    "model": model, "effort": effort, "invocation": n, "generation": gen, "native_session": session,
                    "session_error": None, "phase": "starting", "created": now(), "started": None, "ended": None,
                    "exit_code": None, "signal": None, "interrupt_requested": None, "closed": None}
+            if cwd:
+                cur["cwd"] = cwd
             d = run.inv_dir(n, create=True)
             scratch = safe_dir(os.path.join(d, "scratch"), True)
             argv = build_argv(a.agent, model, effort, prompt + TRAILER % scratch, session, settings=a.settings)
             write_request(run, n, gen, cur, argv, exe, prompt, a.settings, False, None, scratch)
             run.save(cur)
-    sup = spawn_supervisor(run, n, gen)
+    sup = spawn_supervisor(run, n, gen, cur.get("cwd") or run.root)
     out({"ok": True, "run": run.id, "invocation": n, "generation": gen, "session": cur["native_session"],
          "supervisor_pid": sup["pid"], "supervisor_start": sup["start"], "scratch": scratch,
          "log": run.path("log.txt"), "command": show_argv(argv, argv[-1])})
@@ -958,13 +1022,13 @@ def write_request(run, n, gen, cur, argv, exe, prompt, settings, resume, prior, 
         "activation_deadline": time.time() + prepare_wait_sec()})
 
 
-def spawn_supervisor(run, n, gen):
+def spawn_supervisor(run, n, gen, cwd):
     d = run.inv_dir(n)
     log = os.open(os.path.join(d, "supervisor.log"), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         p = subprocess.Popen([sys.executable, "-I", "-B", os.path.realpath(__file__), "supervise", "--root", run.root,
                               "--run", run.id, "--invocation", str(n), "--generation", gen],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log, cwd=run.root,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log, cwd=cwd,
                              close_fds=True, start_new_session=True)
     finally:
         os.close(log)
@@ -1131,8 +1195,8 @@ class Supervisor(object):
             errfd = os.open(self.p("stderr.log"), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
             started = time.time()
             try:
-                proc = subprocess.Popen(req["argv"], executable=req["executable"], cwd=run.root, env=env,
-                                        stdin=subprocess.DEVNULL, stdout=outfd, stderr=errfd, close_fds=True,
+                proc = subprocess.Popen(req["argv"], executable=req["executable"], cwd=cur.get("cwd") or run.root,
+                                        env=env, stdin=subprocess.DEVNULL, stdout=outfd, stderr=errfd, close_fds=True,
                                         start_new_session=True)
             except OSError as e:
                 proc = None
@@ -1537,8 +1601,8 @@ def describe(a):
             total += c["active_sec"]
     desc = [brief_proc(p) for p in live(owned_procs(run, table), table) if p["role"] == "descendant"]
     why, _ = resume_blocker(run, cur, table)
-    out({"ok": True, "run": run.id, "root": run.root, "agent": cur["agent"], "brief": cur["brief"],
-         "slug": cur["slug"], "model": cur["model"], "effort": cur["effort"], "phase": ph, "effective_phase": eff,
+    out({"ok": True, "run": run.id, "root": run.root, "cwd": cur.get("cwd"), "agent": cur["agent"],
+         "brief": cur["brief"], "slug": cur["slug"], "model": cur["model"], "effort": cur["effort"], "phase": ph, "effective_phase": eff,
          "invocation": n, "generation": cur["generation"], "session": cur.get("native_session"),
          "session_error": cur.get("session_error"), "started": cur.get("started"), "ended": cur.get("ended"),
          "exit_code": cur.get("exit_code"), "signal": cur.get("signal"),
@@ -1664,6 +1728,7 @@ def parser():
     p.add_argument("--prompt")
     p.add_argument("--prompt-file")
     p.add_argument("--attach", action="append")
+    p.add_argument("--cwd")
     for name, fn in (("activate", activate), ("abort", abort)):
         p = cmd(name, fn)
         p.add_argument("--run", required=True)

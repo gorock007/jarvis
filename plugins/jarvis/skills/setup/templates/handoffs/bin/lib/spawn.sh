@@ -5,30 +5,31 @@
 # Codex trusts folders one path at a time and asks "Trust this folder?" on its first
 # run in each one; a worker spawned into that prompt sits there until someone answers.
 # Record the answer up front, as pressing Yes would. An existing entry is left alone.
-codex_trust() {
-  local cfg="${CODEX_HOME:-$HOME/.codex}/config.toml"
-  case "$ROOT" in *\"*|*\\*) return 0 ;; esac
-  grep -qF "[projects.\"$ROOT\"]" "$cfg" 2>/dev/null && return 0
+codex_trust() { # $1 = the folder the worker starts in (default: this checkout)
+  local cfg="${CODEX_HOME:-$HOME/.codex}/config.toml" dir=${1:-$ROOT}
+  case "$dir" in *\"*|*\\*) return 0 ;; esac
+  grep -qF "[projects.\"$dir\"]" "$cfg" 2>/dev/null && return 0
   mkdir -p "$(dirname "$cfg")" \
-    && printf '\n[projects."%s"]\ntrust_level = "trusted"\n' "$ROOT" >> "$cfg" \
-    && echo "trusted $ROOT in $cfg, so Codex starts without its folder prompt"
+    && printf '\n[projects."%s"]\ntrust_level = "trusted"\n' "$dir" >> "$cfg" \
+    && echo "trusted $dir in $cfg, so Codex starts without its folder prompt"
 }
 
 cmd_spawn() {
-  local brief="" after="" force=0 atts="" worker model effort tier canon prompt name b ifs
+  local brief="" after="" force=0 atts="" worker model effort tier canon prompt name b ifs wt wtflag=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --after) after="${2:-}"; shift 2 ;;
       --attach) [ -f "${2:-}" ] || die "no file to attach: ${2:-}"; atts="$atts${atts:+
 }$2"; shift 2 ;;
       --force) force=1; shift ;;
+      --worktree) wtflag=1; shift ;;
       *) brief="$1"; shift ;;
     esac
   done
   case "$JARVIS_OVERLAP" in warn|refuse) ;; *)
     echo "jarvis spawn: JARVIS_OVERLAP='$JARVIS_OVERLAP' in $H/jarvis.conf must be warn or refuse (nothing spawned)" >&2; exit 2 ;;
   esac
-  [ -f "$brief" ] || die "usage: jarvis spawn <handoffs/briefs/file.md> [--after <partial handoff>] [--attach <file>]... [--force]"
+  [ -f "$brief" ] || die "usage: jarvis spawn <handoffs/briefs/file.md> [--after <partial handoff>] [--attach <file>]... [--force] [--worktree]"
   have jq || die "jq is needed to read the spawn result"
   need_host
 
@@ -42,6 +43,12 @@ cmd_spawn() {
   case "$effort" in \<*) effort="" ;; esac
   case "$worker" in claude|codex) [ -n "$model" ] || die "brief header needs a model" ;; esac
   [ "$worker" = opencode ] && effort=""
+  # worktree: yes (or --worktree for this one spawn): the worker gets a git worktree of its own;
+  # with --after, the brief's kept one if its last run left one
+  wt=$(field worktree "$brief" | awk '{print $1}')
+  case "$wt" in yes|no|"") ;; *) die "brief header worktree: takes yes or no, not '$wt'" ;; esac
+  [ $wtflag = 1 ] && wt=yes
+  if [ "$wt" = yes ]; then wt=new; [ -n "$after" ] && wt=after; else wt=""; fi
   # agy: a model id that ends in its effort (gemini-4-neon-high) is the effort; agy refuses a
   # different --effort beside it, so effort: counts only for an id without one
   [ "$worker" = agy ] && case "$model" in *-low|*-medium|*-high|*-xhigh|*-max) effort="" ;; esac
@@ -88,7 +95,7 @@ cmd_spawn() {
   set -- $atts
   set +f
   IFS=$ifs
-  spawn_leased "$brief" "$worker" "$model" "$effort" "$canon" "$force" "$name" "$prompt" "$@"
+  spawn_leased "$brief" "$worker" "$model" "$effort" "$canon" "$force" "$name" "$prompt" "$wt" "$@"
 }
 
 # The scope check, the launch and the record, one spawn at a time per checkout: under
@@ -122,25 +129,39 @@ spawn_leased() { # $@ = spawn_go's arguments
   spawn_go "$@"
 }
 
-# "<terminal>\t<brief>" for each running worker: the registry's running runs, then the
-# OPEN.md lines no record covers (spawned before the registry). A record in any other
+# "<terminal>\t<brief>\t<wt|->" for each running worker: the registry's running runs, then
+# the OPEN.md lines no record covers (spawned before the registry). A record in any other
 # state is a finished worker, whatever OPEN.md still says. One with no brief is listed
-# with an empty one: jarvis-scope.py counts its scope as unknown.
+# with an empty one: jarvis-scope.py counts its scope as unknown. The third column says
+# whether it runs in a worktree of its own (its record's worktree:).
 overlap_running() {
-  local f t b
+  local f t b w
   for f in "$RUNS"/*; do
-    [ -f "$f" ] && [ "$(rec_get "$f" state)" = running ] && printf '%s\t%s\n' "${f##*/}" "$(rec_get "$f" brief)"
+    [ -f "$f" ] && [ "$(rec_get "$f" state)" = running ] || continue
+    w=-; [ -z "$(rec_get "$f" worktree)" ] || w=wt
+    printf '%s\t%s\t%s\n' "${f##*/}" "$(rec_get "$f" brief)" "$w"
   done
   running_lines | awk -F' · ' '{t = $3; sub(/^term /, "", t); print t "\t" $4}' | while IFS="$TAB" read -r t b; do
     [ -n "$t$b" ] || continue
     run_ok "$t" && [ -f "$RUNS/$t" ] && continue
-    printf '%s\t%s\n' "$t" "$b"
+    printf '%s\t%s\t-\n' "$t" "$b"
   done
 }
 
-spawn_overlap() { # $1 = brief: print where its May-touch scope meets a running worker's; refuse on it with JARVIS_OVERLAP=refuse
+# $1 = brief, $2 = its worktree mode (empty: the shared checkout). Where its May-touch scope
+# meets a running worker's: printed, and refused with JARVIS_OVERLAP=refuse, when both work
+# in the shared checkout; when either has a worktree of its own, only a note (the two meet
+# at merge, which stages the tree's files against HEAD), whatever JARVIS_OVERLAP says.
+spawn_overlap() {
   local running out="" rc=0 why="" d
   running=$(overlap_running)
+  [ -n "$running" ] || return 0
+  if [ -n "${2:-}" ]; then
+    spawn_overlap_note "$1" "$running"
+    return 0
+  fi
+  spawn_overlap_note "$1" "$(printf '%s\n' "$running" | awk -F'\t' '$3 == "wt"')"
+  running=$(printf '%s\n' "$running" | awk -F'\t' '$3 != "wt" {print $1 "\t" $2}')
   [ -n "$running" ] || return 0
   d=$(dirname "$0")
   case "$d" in /*) ;; *) d="$JARVIS_CALLER_PWD/$d" ;; esac
@@ -163,10 +184,34 @@ spawn_overlap() { # $1 = brief: print where its May-touch scope meets a running 
   [ -z "$why" ] || echo "jarvis spawn: spawning anyway (JARVIS_OVERLAP=warn)" >&2
 }
 
-spawn_go() { # $1 brief, $2 worker, $3 model, $4 effort, $5 canon, $6 force, $7 name, $8 prompt, then the attachments
-  local brief=$1 worker=$2 model=$3 effort=$4 canon=$5 force=$6 name=$7 prompt=$8 id old spawned
-  shift 8
-  spawn_overlap "$brief"
+spawn_overlap_note() { # $1 = brief, $2 = overlap_running's lines to note, one jarvis-scope.py call each: never refuses
+  local t b w out rc p
+  [ -n "$2" ] || return 0
+  p="${JARVIS_LIB%/lib}/jarvis-scope.py"
+  printf '%s\n' "$2" | while IFS="$TAB" read -r t b w; do
+    [ -n "$t" ] || continue
+    rc=0
+    if ! have python3 || [ ! -f "$p" ]; then out="not compared: no python3 or $BIN/jarvis-scope.py"; rc=1
+    else
+      out=$(printf '%s\t%s\n' "$t" "$b" | python3 -I "$p" overlap "$ROOTP" "$1" 2>/dev/null) || rc=$?
+      [ $rc = 1 ] || [ $rc = 0 ] || { out="not compared: jarvis-scope.py failed (exit $rc)"; rc=1; }
+    fi
+    [ $rc = 1 ] || continue
+    # its entries that meet, else the reason, without the advice to queue it (a tree run needn't wait)
+    out=$(printf '%s\n' "$out" | head -n 1 | sed -e 's/ — .*//' -e 's/^[a-z ]*overlap: [^[]*\[\(.*\)\] with running .*/\1/')
+    echo "jarvis spawn: worktree: $1 will meet $t's scope at merge (${out:-its scope})" >&2
+  done
+}
+
+# $9: the worktree mode, empty for the shared checkout; new (a fresh tree) or after (spawn
+# --after: the brief's kept tree when its last run left one, else a fresh one).
+spawn_go() { # $1 brief, $2 worker, $3 model, $4 effort, $5 canon, $6 force, $7 name, $8 prompt, $9 worktree mode, then the attachments
+  local brief=$1 worker=$2 model=$3 effort=$4 canon=$5 force=$6 name=$7 prompt=$8 wt=$9 id old spawned
+  shift 9
+  SPAWN_CWD=""; SPAWN_WT_ID=""; SPAWN_WT_UNDO=""; SPAWN_WT_FROM=""
+  [ -z "$wt" ] || wt_preflight "$brief" "$worker"
+  spawn_overlap "$brief" "$wt"
+  [ "$wt" != new ] || wt_dirty_scope "$brief"
   old=$(runs_of "$brief" running | tr '\n' ' ' | sed 's/ $//')
   # the caps: counted, checked and the slot taken under the machine-wide spawn lease;
   # a launch that fails gives the slot back
@@ -176,9 +221,14 @@ spawn_go() { # $1 brief, $2 worker, $3 model, $4 effort, $5 canon, $6 force, $7 
     trap 'rm -f "$SPAWN_PENDING"' EXIT
   fi
   # a headless codex exec reads no trust prompt: nothing is written to the user's config for it
-  [ "$worker" = codex ] && [ "$HOST" != headless ] && codex_trust
+  [ "$worker" = codex ] && [ "$HOST" != headless ] && [ -z "$wt" ] && codex_trust
   # used up here, last thing before the launch: a failed launch needs a new `fable allow`
   [ "$canon" = fable ] && fable_consume "$brief" "$name"
+  if [ -n "$wt" ]; then
+    wt_make "$brief" "$wt"   # sets SPAWN_CWD; a launch that fails from here undoes it (spawn_undo)
+    [ "$worker" = codex ] && [ "$HOST" != headless ] && codex_trust "$SPAWN_CWD"
+    prompt="$prompt You work in your own git worktree, \`$SPAWN_CWD\` (your cwd), started from commit \`$(short "$WT_BASE")\`: edit files only there. The brief and your handoff live in the main checkout: read \`$ROOT/$brief\` and write your handoff into \`$ROOT/handoffs/\`, listing paths relative to the repo root. Never run git commands that change state, in either checkout."
+  fi
   # taken before the host starts the agent, so the agent's own start time is never earlier
   spawned=$(now)
   # shellcheck disable=SC2034 # read by lib/host-tmux.sh
@@ -188,18 +238,20 @@ spawn_go() { # $1 brief, $2 worker, $3 model, $4 effort, $5 canon, $6 force, $7 
     id=$HL_SPAWNED
   else
     id=$(host spawn "$worker" "$model" "$effort" "$prompt" "$name" "$@") \
-      || die "spawn failed on $HOST (a failed Claude spawn can mean the red band)"
+      || die "spawn failed on $HOST (a failed Claude spawn can mean the red band)${SPAWN_WT_UNDO:+; its worktree removed}"
     [ -n "$id" ] || die "spawn on $HOST returned no terminal id"
     if [ -n "${SPAWN_PENDING:-}" ]; then # launched: the entry stays until its session shows up, or the run ends
       trap - EXIT
       run_ok "$id" && printf 'run: %s\n' "$id" >> "$SPAWN_PENDING"
     fi
+    SPAWN_WT_UNDO=""   # launched: the tree is the worker's now
 
     brief_set_started "$brief" "started: $(date '+%Y-%m-%d %H:%M') · terminal: $id"
     if run_ok "$id"; then
       rm -f "$RUNS/$id"
       run_set "$id" run "$id" brief "$brief" agent "$worker" model "${model:-default}" effort "${effort:--}" \
         host "$HOST" spawned "$spawned" state running
+      [ -z "$SPAWN_WT_ID" ] || wt_bind "$id"
     else
       echo "warning: terminal id '$id' has characters the run registry doesn't take: not recorded in $RUNS, so merge closes it only through the brief's started: line"
     fi
@@ -207,6 +259,7 @@ spawn_go() { # $1 brief, $2 worker, $3 model, $4 effort, $5 canon, $6 force, $7 
   fi
   cap_counts
   echo "spawned $(short "$id") $worker/${model:-default}${effort:+ $effort} ← $brief (claude sessions: $(cap_summary))"
+  [ -z "$SPAWN_WT_ID" ] || echo "  in its own worktree $SPAWN_CWD (from $(short "$WT_BASE")${SPAWN_WT_FROM:+, kept by run $SPAWN_WT_FROM})"
   [ -n "$old" ] && echo "warning: $brief already had a running worker ($old); merge closes every worker of this brief. To close the old one now: handoffs/bin/jarvis close ${old%% *}"
   return 0
 }
@@ -226,9 +279,12 @@ spawn_go_headless() { # $1 brief, $2 worker, $3 model, $4 effort, $5 canon, $6 n
   out=$(headless_prepare "$worker" "$model" "$effort" "$prompt" "$brief" "$@") || die "spawn failed on headless: $(hl_msg "$out")"
   id=$(hl_val "$out" .run); gen=$(hl_val "$out" .generation); inv=$(hl_val "$out" .invocation); sess=$(hl_val "$out" .session)
   hl_id "$id" || die "spawn on headless returned no run id"
+  # a worktree goes in the record before its worker can start, so the watcher never auto-answers it
   { run_set "$id" run "$id" brief "$brief" agent "$worker" model "${model:-default}" effort "${effort:--}" \
       host headless spawned "$spawned" state running headless_invocation "$inv" headless_phase starting \
       headless_exit "" headless_log "$(hl_val "$out" .log)" \
+    && { [ -z "${SPAWN_WT_ID:-}" ] || run_set "$id" worktree "$SPAWN_CWD" worktree_id "$SPAWN_WT_ID" \
+           worktree_base "$WT_BASE" worktree_state active; } \
     && { [ -z "$sess" ] || { mkdir -p "$STATE/sessions" && printf '%s\n' "$sess" > "$STATE/sessions/$id"; }; } \
     && { [ -z "${SPAWN_PENDING:-}" ] || printf 'run: %s\ninvocation: %s\n' "$id" "$inv" >> "$SPAWN_PENDING"; } \
     && brief_set_started "$brief" "started: $(date '+%Y-%m-%d %H:%M') · terminal: $id" \
@@ -240,6 +296,8 @@ spawn_go_headless() { # $1 brief, $2 worker, $3 model, $4 effort, $5 canon, $6 n
     trap - EXIT
   fi
   run_set "$id" headless_phase running
+  SPAWN_WT_UNDO=""   # launched: the tree is the worker's now
+  [ -z "${SPAWN_WT_ID:-}" ] || wt_bind "$id" recorded
   echo "headless run $id: $worker ${model:-default}, pid $(hl_val "$act" .cli_pid); its log: jarvis read $(short "$id")"
   HL_SPAWNED=$id
 }
@@ -248,6 +306,8 @@ spawn_headless_undo() { # $1 run, $2 generation, $3 brief, $4 why: dies
   headless_abort "$1" "$2" >/dev/null || hl close "--run=$1" "--grace=$JARVIS_STOP_GRACE" "--reap=$JARVIS_REAP" >/dev/null 2>&1
   [ -z "${SPAWN_PENDING:-}" ] || rm -f "$SPAWN_PENDING"
   run_set "$1" state closed ended "$(now)" reason "spawn failed: $4" headless_phase closed
+  # its tree: removed by spawn_undo as this dies (made for it), or back with the run that kept it (adopted)
+  [ -z "${SPAWN_WT_ID:-}" ] || run_set "$1" worktree_state "$([ -n "${SPAWN_WT_UNDO:-}" ] && echo removed || echo released)"
   open_drop "term $1 "
   audit spawn-abort "$1" "$3" "run=$1" "$4"
   die "spawn failed on headless: $4 (run $1 closed; its files stay in $STATE/headless/$1)"
@@ -282,4 +342,137 @@ brief_set_started() { # $1 = brief, $2 = the line; fails if the brief can't be r
   fi
   rm -f "${tmp:-}"
   return $rc
+}
+
+# ---------------------------------------------------------------- worker worktrees
+
+# A brief with `worktree: yes` (or spawn --worktree) runs in a git worktree of its own,
+# outside the checkout: jarvis-worktree.py makes it from HEAD, detached and locked, and
+# the host starts the agent there (SPAWN_CWD). Its hooks find the main checkout from git
+# (lib/worktree.sh), so they need the committed install to be this one. A launch that
+# fails removes a tree spawn made; a kept tree it took over (--after) stays its old run's.
+
+wt_py_run() { # $1 = subcommand, then its flags: jarvis-worktree.py on this checkout; its JSON on stdout
+  local sub=$1
+  shift
+  python3 -I -B "${JARVIS_LIB%/lib}/jarvis-worktree.py" "$sub" "--root=$ROOTP" \
+    ${JARVIS_WORKTREE_DIR:+"--dir=$JARVIS_WORKTREE_DIR"} "$@"
+}
+
+# What a worktree spawn needs, checked before a cap slot, a Fable authorization or a tree
+# is taken: python3, an agent and host that can start there, and a committed install the
+# tree's hooks can run. Sets WT_BASE (HEAD) and WT_SEEDS (the brief's verify-inputs copy
+# and dependency paths, one per line, copied into the tree). Dies.
+wt_preflight() { # $1 = brief, $2 = agent
+  have python3 || die "worktree: yes needs python3 on PATH (nothing spawned)"
+  [ "$2" != opencode ] || die "opencode can't work in a worktree yet: whether it can write its handoff into the main checkout without a permission prompt is unchecked. Spawn it without worktree: yes (nothing spawned)"
+  host_worktree "$2" || die "host $HOST can't start a $2 worker in a worktree (nothing spawned)"
+  [ -f "${JARVIS_LIB%/lib}/jarvis-worktree.py" ] || die "no $BIN/jarvis-worktree.py: re-run jarvis:setup (nothing spawned)"
+  { git ls-files --error-unmatch -- "$BIN" .claude/settings.json && git diff --quiet HEAD -- "$BIN" .claude/settings.json; } >/dev/null 2>&1 \
+    || die "$BIN/ or .claude/settings.json isn't committed as it is here, and the tree would run the committed Jarvis install, which differs: commit it first (nothing spawned)"
+  git show "HEAD:$BIN/jarvis" 2>/dev/null | grep -q jarvis-worktree-1 \
+    || die "the committed $BIN/jarvis predates worker worktrees (no jarvis-worktree-1 marker), and the tree would run the committed Jarvis install, which differs: commit it first (nothing spawned)"
+  WT_BASE=$(git rev-parse --verify -q 'HEAD^{commit}') || die "no commit to start the worktree from (nothing spawned)"
+  WT_SEEDS=$(python3 -I -B -c '
+import json, re, sys
+lines = open(sys.argv[1], encoding="utf-8").read().split("\n")
+for i, l in enumerate(lines):
+    m = re.match(r"^(`{3,}|~{3,})[ \t]*(.*)$", l)
+    if not m or m.group(2).split() != ["json", "verify-inputs"]:
+        continue
+    end = re.compile(r"^%s{%d,}[ \t]*$" % (re.escape(m.group(1)[0]), len(m.group(1))))
+    j = next((k for k in range(i + 1, len(lines)) if end.match(lines[k])), len(lines))
+    d = json.loads("\n".join(lines[i + 1:j]))
+    copy, deps = d.get("copy", []), d.get("dependencies", [])
+    if not isinstance(copy, list) or not isinstance(deps, list) or not all(isinstance(x, str) for x in copy) \
+            or not all(isinstance(x, dict) and isinstance(x.get("path"), str) for x in deps):
+        raise ValueError("copy is a list of paths, dependencies a list of {\"path\": ...}")
+    for p in copy + [x["path"].rstrip("/") for x in deps]:
+        print(p)
+    break
+' "$1" 2>&1) || die "$1: its verify-inputs block can't be read for the worktree's seeds: $(printf '%s' "$WT_SEEDS" | tail -n 1) (nothing spawned)"
+}
+
+# A new tree starts from HEAD: warn (never refuse) when a path in the brief's May-touch
+# scope has uncommitted changes here, which the tree won't have.
+wt_dirty_scope() { # $1 = brief
+  local p="${JARVIS_LIB%/lib}/jarvis-scope.py" dirty
+  [ -f "$p" ] || return 0
+  dirty=$(python3 -I -B -c '
+import importlib.util, subprocess, sys
+spec = importlib.util.spec_from_file_location("jarvis_scope", sys.argv[1])
+sc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sc)
+root, brief = sys.argv[2], sys.argv[3]
+try:
+    mine = sc.scope_of(brief, root)
+except sc.Unknown:
+    sys.exit(0)
+raw = subprocess.run(["git", "status", "--porcelain=v1", "-z"], stdout=subprocess.PIPE,
+                     stderr=subprocess.DEVNULL).stdout.decode("utf-8", "surrogateescape").split("\0")
+hits, i = [], 0
+while i < len(raw):
+    e = raw[i]
+    i += 1
+    if len(e) < 4:
+        continue
+    if "R" in e[:2] or "C" in e[:2]:
+        i += 1   # the name it had
+    try:
+        ent = sc.parse_path(e[3:], root)
+    except sc.Unknown:
+        continue
+    if any(sc.meet(m, ent) for m in mine):
+        hits.append(e[3:])
+if hits:
+    print(sc.shown(hits))
+' "$p" "$ROOTP" "$1" 2>/dev/null) || return 0
+  [ -z "$dirty" ] || echo "jarvis spawn: $dirty have uncommitted changes here; the worktree starts from $(short "$WT_BASE") without them (merge those first if this brief builds on them)" >&2
+}
+
+# The tree, after the caps and Fable: with --after, the kept tree of the brief's last run
+# (adopted: its partial work carries on in place), else a new one from WT_BASE with the
+# seeds. Sets SPAWN_CWD, SPAWN_WT_ID, WT_BASE, and SPAWN_WT_FROM (the run that kept it) or
+# SPAWN_WT_UNDO (a tree made here, which spawn_undo removes if the launch fails). Dies.
+wt_make() { # $1 = brief, $2 = worktree mode (new | after)
+  local brief=$1 out last s
+  if [ "$2" = after ]; then
+    last=$(runs_of "$brief" | tail -n 1)
+    if [ -n "$last" ] && [ "$(run_get "$last" worktree_state)" = kept ] && [ "$(run_get "$last" state)" != running ] \
+      && [ -n "$(run_get "$last" worktree_id)" ]; then
+      out=$(wt_py_run adopt "--id=$(run_get "$last" worktree_id)" "--spawner=$$") \
+        || die "can't take over the worktree run $last kept: $(hl_val "$out" .error) (nothing spawned; jarvis doctor shows it)"
+      SPAWN_WT_FROM=$last
+    fi
+  fi
+  if [ -z "$SPAWN_WT_FROM" ]; then
+    set --
+    while IFS= read -r s; do [ -z "$s" ] || set -- "$@" "--seed=$s"; done <<SEEDS
+$WT_SEEDS
+SEEDS
+    out=$(wt_py_run create "--brief=$brief" "--base=$WT_BASE" "--spawner=$$" "$@") \
+      || die "can't make the worktree: $(hl_val "$out" .error) (nothing spawned)"
+    SPAWN_WT_UNDO=1
+  fi
+  SPAWN_WT_ID=$(hl_val "$out" .id); SPAWN_CWD=$(hl_val "$out" .tree); WT_BASE=$(hl_val "$out" .base)
+  trap spawn_undo EXIT
+}
+
+spawn_undo() { # the EXIT trap of a worktree spawn not yet launched: the pending cap slot back, a tree made for it removed
+  [ -z "${SPAWN_PENDING:-}" ] || rm -f "$SPAWN_PENDING"
+  [ -n "${SPAWN_WT_UNDO:-}" ] && [ -n "${SPAWN_WT_ID:-}" ] || return 0
+  SPAWN_WT_UNDO=""
+  # nothing ran in it yet: nothing to archive, and no cwd for lsof to find
+  wt_py_run remove "--id=$SPAWN_WT_ID" --skip-cwd-check --archived >/dev/null 2>&1 \
+    || echo "jarvis spawn: couldn't remove the worktree $SPAWN_CWD: jarvis doctor --apply removes it" >&2
+}
+
+# The launched run: its record's worktree keys (unless $2 says the record has them), the
+# manifest bound to it, and the run that kept an adopted tree marked adopted, so only the
+# new run has it active.
+wt_bind() { # $1 = run, $2 = non-empty when its record already has the keys
+  [ -n "${2:-}" ] || run_set "$1" worktree "$SPAWN_CWD" worktree_id "$SPAWN_WT_ID" worktree_base "$WT_BASE" worktree_state active
+  wt_py_run bind "--id=$SPAWN_WT_ID" "--run=$1" >/dev/null 2>&1 \
+    || echo "warning: worktree $SPAWN_WT_ID isn't bound to run $1 (jarvis doctor lists it)" >&2
+  [ -z "$SPAWN_WT_FROM" ] || run_set "$SPAWN_WT_FROM" worktree_state adopted worktree_adopted_by "$1"
 }

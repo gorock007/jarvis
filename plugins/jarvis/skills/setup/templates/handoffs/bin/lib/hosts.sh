@@ -22,6 +22,10 @@
 #   clear <id>                           optional: restart Jarvis's agent on a fresh
 #                                        context in the same terminal; without it the
 #                                        watcher types /clear
+#   worktree <agent>                     optional: succeeds when spawn can start that agent
+#                                        with its cwd in SPAWN_CWD, a worker's own git
+#                                        worktree (a `worktree: yes` brief); without it, or
+#                                        when it fails, such a spawn is refused
 # Built in: superset, ultron, rex, tmux and headless (lib/host-headless.sh: no terminal; a
 # worker's id is its run, hl-…, its screen its log, a send resumes its conversation after
 # its turn exits). Another (an IDE, a remote box) defines the same functions in
@@ -53,6 +57,10 @@ host_pick() {
 
 need_host() {
   [ -n "$HOST" ] || die "no host: run Jarvis in a Superset terminal, an Ultron session, a Rex tab or inside tmux, or set JARVIS_HOST in $H/jarvis.conf"
+}
+
+host_worktree() { # $1 = agent: whether $HOST can start it in a worker worktree (fails closed)
+  type "${HOST}_worktree" >/dev/null 2>&1 && "${HOST}_worktree" "$1"
 }
 
 host() { # $1 = op, then its arguments

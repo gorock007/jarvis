@@ -10,6 +10,8 @@ tmux_session() { # the session Jarvis runs in, where workers go
   tmux display-message -p -t "${TMUX_PANE:-$(jarvis_terminal)}" '#{session_id}' 2>/dev/null
 }
 
+tmux_worktree() { return 0; } # $1 = agent: the launch script cd's into SPAWN_CWD (spawn refuses opencode itself)
+
 tmux_spawn() {
   local agent=$1 model=$2 effort=$3 prompt=$4 name=$5 cmd a sess launch id
   shift 5
@@ -23,6 +25,8 @@ tmux_spawn() {
   {
     echo "# written by jarvis spawn; tmux runs it in the worker's window"
     echo "unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN"
+    # the checkout, or the worker's own worktree (SPAWN_CWD), whatever the window opened in
+    echo "cd $(tmux_sq "${SPAWN_CWD:-$ROOT}") || exit 1"
     # a worker's hooks write its events (jarvis hook event) under its brief, signed with
     # its run: the pane id, which tmux gives the window as $TMUX_PANE and spawn as the id
     # shellcheck disable=SC2016
@@ -38,9 +42,10 @@ tmux_spawn() {
     case "$agent" in opencode|agy) [ -n "${SPAWN_BRIEF:-}" ] && echo "$(tmux_sq "$ROOT/$BIN/jarvis") hook event ended </dev/null" ;; esac
     echo "exec tail -f /dev/null"
   } > "$launch"
-  id=$(tmux new-window -d -P -F '#{pane_id}' -t "$sess:" -n "$name" -c "$ROOT" \
+  # the script by its absolute path: the window may open in a worktree, where a relative one isn't there
+  id=$(tmux new-window -d -P -F '#{pane_id}' -t "$sess:" -n "$name" -c "${SPAWN_CWD:-$ROOT}" \
     -e "JARVIS_AGENT=$agent" -e "JARVIS_MODEL=$model" -e "JARVIS_EFFORT=$effort" -e "JARVIS_PROMPT=$prompt" \
-    "sh $launch") || return 1
+    "sh $(tmux_sq "$ROOT/$launch")") || return 1
   tmux set-option -p -t "$id" @jarvis "$name" 2>/dev/null
   echo "$id"
 }
@@ -62,8 +67,9 @@ url_path() { # a file path as a URL's path: % first; # and ? would end it, \ rea
 #   OPENCODE_CONFIG_CONTENT (its plugin list adds to the user's); none if that's set.
 # - agy: an agy() wrapper adds --add-dir handoffs/.jarvis/launch/agy, whose
 #   .agents/hooks.json agy loads beside the user's own hooks (PreInvocation of a turn's
-#   first model call → working, Stop → stop), and --settings trusting the checkout for
-#   this session only, so its "Do you trust this folder?" screen never comes up.
+#   first model call → working, Stop → stop), and --settings trusting the checkout (and a
+#   worker's worktree, SPAWN_CWD) for this session only, so its "Do you trust this
+#   folder?" screen never comes up.
 # Superset's other agents and Ultron launch their agents themselves: the screen path stays.
 tmux_event_lines() { # $1 = agent
   local j e c v d
@@ -95,6 +101,7 @@ tmux_event_lines() { # $1 = agent
       c=$(printf '%s' "$ROOT" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')   # a JSON string
       v=$(printf '%s' "$ROOTP" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
       [ "$v" = "$c" ] || c="$c\",\"$v"
+      [ -z "${SPAWN_CWD:-}" ] || c="$c\",\"$(printf '%s' "$SPAWN_CWD" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
       # shellcheck disable=SC2016
       echo "agy() { command agy --add-dir $(tmux_sq "$d") --settings $(tmux_sq "{\"trustedWorkspaces\":[\"$c\"]}") \"\$@\"; }" ;;
   esac

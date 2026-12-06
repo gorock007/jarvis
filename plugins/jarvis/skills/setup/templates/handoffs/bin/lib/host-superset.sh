@@ -2,6 +2,10 @@
 # Sourced by bin/jarvis; not run on its own.
 superset_self() { printf '%s' "${SUPERSET_TERMINAL_ID:-}"; }
 
+# A worker worktree: only agy, whose launch script can cd into it. `superset agents create`
+# has no cwd: its agent runs in the workspace folder.
+superset_worktree() { [ "$1" = agy ]; }
+
 superset_spawn() {
   local agent=$1 model=$2 effort=$3 prompt=$4 name=$5 a out cmd launch
   shift 5
@@ -13,7 +17,7 @@ superset_spawn() {
     {
       echo "# written by jarvis spawn; Superset runs it in the worker's terminal"
       echo "unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN"
-      echo "cd $(tmux_sq "$ROOT") || exit 1"
+      echo "cd $(tmux_sq "${SPAWN_CWD:-$ROOT}") || exit 1"   # the checkout, or the worker's own worktree
       echo "export JARVIS_AGENT=agy JARVIS_MODEL=$(tmux_sq "$model") JARVIS_EFFORT=$(tmux_sq "$effort") JARVIS_PROMPT=$(tmux_sq "$prompt")"
       if [ -n "${SPAWN_BRIEF:-}" ]; then
         echo "export JARVIS_ROLE=worker JARVIS_BRIEF=$(tmux_sq "$SPAWN_BRIEF")"

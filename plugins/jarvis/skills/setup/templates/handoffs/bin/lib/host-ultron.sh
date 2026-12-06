@@ -12,6 +12,10 @@ ultron_chat() { # whether session $1 is a chat session
   [ "$(ult term get "$1" --json 2>/dev/null | jq -r '.transport // empty' 2>/dev/null)" = stream ]
 }
 
+# A worker worktree: not yet. Ultron launches the agent itself, and whether it takes a
+# --cwd outside a registered project is unchecked.
+ultron_worktree() { return 1; }
+
 ultron_spawn() {
   local agent=$1 model=$2 effort=$3 prompt=$4 name=$5 a out
   shift 5

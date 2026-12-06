@@ -71,7 +71,8 @@ hl_settings() { # an authorized Fable launch (FABLE_LIFT=1): its allowlist as th
 
 # Prepared, not started: a detached supervisor waits for activate (it gives up after 10 s)
 # and nothing has run a model. Prints prepare's JSON: run, invocation, generation, session
-# (Claude's allocated id), supervisor_pid/start, scratch, log, command.
+# (Claude's allocated id), supervisor_pid/start, scratch, log, command. With SPAWN_CWD (spawn's
+# worker worktree) the helper checks it is one of this checkout's and starts every turn there.
 headless_prepare() { # $1 agent, $2 model, $3 effort, $4 prompt, $5 brief, then attachments
   local agent=$1 model=$2 effort=$3 prompt=$4 brief=$5 a s
   shift 5
@@ -80,13 +81,15 @@ headless_prepare() { # $1 agent, $2 model, $3 effort, $4 prompt, $5 brief, then 
   s=$(hl_settings) || { echo "can't write the Fable allowlist for --settings (nothing launched)" >&2; return 1; }
   # --flag=value: a prompt or model that starts with - stays a value
   hl prepare "--agent=$agent" "--brief=$brief" ${model:+"--model=$model"} ${effort:+"--effort=$effort"} \
-    ${s:+"--settings=$s"} "--prompt=$prompt" "$@" 2>/dev/null
+    ${s:+"--settings=$s"} ${SPAWN_CWD:+"--cwd=$SPAWN_CWD"} "--prompt=$prompt" "$@" 2>/dev/null
 }
 
 headless_activate() { hl activate "--run=$1" "--generation=$2" 2>/dev/null; } # $1 run, $2 generation: the CLI started → cli_pid, cli_start
 headless_abort() { hl abort "--run=$1" "--generation=$2" 2>/dev/null; }       # $1 run, $2 generation: a prepared invocation cancelled
 
 # ---------------------------------------------------------------- the host contract
+
+headless_worktree() { return 0; } # $1 = agent: any of them can start in a worker worktree (prepare --cwd)
 
 headless_self() { # a headless worker: its run; the lead has no terminal id here
   [ "${JARVIS_ROLE:-}" = worker ] && hl_id "${JARVIS_RUN:-}" && printf '%s' "$JARVIS_RUN"

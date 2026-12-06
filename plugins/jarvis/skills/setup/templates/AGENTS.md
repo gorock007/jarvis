@@ -23,6 +23,10 @@ Several workers edit the same checkout at once, on separate terminals. So:
   `git clean`, `git switch`, `git worktree`, or `git rebase`/`merge`.** Any of
   them silently reverts other workers' uncommitted edits. Read-only git
   (`status`, `diff`, `log`, `show`, `blame`) is fine.
+- **If your prompt says you work in a worktree:** edit only inside it; read
+  the brief and write your handoff in the main checkout, at the paths the
+  prompt gives; list paths relative to the repo root; the git rules above
+  apply in both.
 - **Touch only the files your task needs.** The brief's "may touch" list is a
   hard boundary, not a hint — several workers share this checkout, and a file
   you edit outside it is someone else's work you just broke. If you must edit a shared file
