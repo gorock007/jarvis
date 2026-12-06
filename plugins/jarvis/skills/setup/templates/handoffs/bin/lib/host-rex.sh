@@ -60,7 +60,7 @@ rex_spawn() {
     tmux_fable_lines "$model"
     echo "$cmd"
     # shellcheck disable=SC2016
-    echo 's=$?; printf "\n[jarvis] %s exited (%s). Its tab stays open until jarvis merge or close.\n" "$JARVIS_AGENT" "$s"'
+    printf '%s\n' 's=$?; printf "\n[jarvis] %s exited (%s). Its tab stays open until jarvis merge or close.\n" "$JARVIS_AGENT" "$s"'
     # OpenCode and agy have no session-end event a hook can rely on: their exit is the end
     case "$agent" in opencode|agy) [ -n "${SPAWN_BRIEF:-}" ] && echo "$(tmux_sq "$ROOT/$BIN/jarvis") hook event ended </dev/null" ;; esac
   } > "$launch" || return 1

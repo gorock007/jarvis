@@ -216,11 +216,14 @@ session. OpenCode events come from the root session only. Codex has no idle
 or waiting event, and its `Interrupt` isn't mapped.
 
 **Who counts as a worker.** `JARVIS_ROLE=worker` with `JARVIS_BRIEF` set.
-On tmux the launch script sets both for Claude, Codex and OpenCode workers,
-and `JARVIS_RUN` too, the window's pane id. On Superset and Ultron there is
-no launch script of ours: the hook finds the run record named after
+On tmux and Rex the launch script sets both for Claude, Codex, OpenCode and
+agy workers, and `JARVIS_RUN` too: the window's pane id on tmux, the
+`$REX_BLOCK` id without its `block:` prefix on Rex. On Superset and Ultron
+there is no launch script of ours: the hook finds the run record named after
 `$SUPERSET_TERMINAL_ID` or `$ULTRON_SESSION_ID`, which must say `agent: claude`,
-`state: running` and a brief, and writes that id as `run`. Jarvis's own
+`state: running` and a brief, and writes that id as `run`. A Claude worker on
+Rex without the launch script's variables falls back the same way, with
+`$REX_BLOCK` without its `block:` prefix. Jarvis's own
 terminal has no such record, so its hooks do nothing. `run` is empty when
 `JARVIS_ROLE=worker` is set without `JARVIS_RUN`.
 
