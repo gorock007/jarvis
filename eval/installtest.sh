@@ -44,6 +44,11 @@ p=$(command -v jq) && ln -s "$p" "$sys/jq"
 # the same tools less python3 or perl: the headless host can't run on either
 nopy="$tmp/sys-nopy"; cp -R "$sys" "$nopy"; rm -f "$nopy/python3"
 noperl="$tmp/sys-noperl"; cp -R "$sys" "$noperl"; rm -f "$noperl/perl"
+# a python3 older than 3.9, and one that is there but fails (a Mac's /usr/bin/python3 without the CLT)
+oldpy="$tmp/sys-oldpy"; cp -R "$sys" "$oldpy"; rm -f "$oldpy/python3"
+printf '#!/bin/sh\ncase "$*" in *"(3, 9)"*) exit 1 ;; *print*) echo 3.8 ;; esac\n' > "$oldpy/python3"; chmod +x "$oldpy/python3"
+deadpy="$tmp/sys-deadpy"; cp -R "$sys" "$deadpy"; rm -f "$deadpy/python3"
+printf '#!/bin/sh\necho "xcrun: error: invalid active developer path" >&2; exit 1\n' > "$deadpy/python3"; chmod +x "$deadpy/python3"
 
 # fakes <names…>: a folder of fake CLIs, printed. Each logs "<name> <args>" and answers
 # what install.sh and jarvis lead --print may ask; anything else just exits 0.
@@ -103,13 +108,17 @@ F=$(fakes tmux); newrepo; before=$(snap); inst "$F" --yes
 F=$(fakes claude codex); newrepo; before=$(snap); inst_on "$nojq" "$F" --yes
 [ $RC = 1 ] && said "no host" && said "install jq for the headless host" && said "tmux 3.0" && said "superset" && [ "$(snap)" = "$before" ]; check "no terminal host and no jq: refused, says what to install" $?
 inst_on "$nopy" "$F" --yes
-[ $RC = 1 ] && said "no host" && said "install python3 for the headless host" && [ "$(snap)" = "$before" ]; check "…no python3: the same, naming python3" $?
+[ $RC = 1 ] && said "no python3 on PATH: Jarvis needs python3 3.9 or newer" && [ "$(snap)" = "$before" ]; check "no python3: refused before writing, naming python3 3.9 (bin/jarvis's core needs it on every host)" $?
+inst_on "$oldpy" "$F" --yes
+[ $RC = 1 ] && said "python3 is 3.8; Jarvis needs 3.9 or newer" && [ "$(snap)" = "$before" ]; check "python3 3.8: refused before writing, naming the version" $?
+inst_on "$deadpy" "$F" --yes
+[ $RC = 1 ] && said "python3 is on PATH but doesn't run" && said "xcode-select --install" && [ "$(snap)" = "$before" ]; check "a python3 that doesn't run (no CLT): refused before writing" $?
 F=$(fakes claude tmux); FAKE_TMUX_V=2.9 inst_on "$noperl" "$F" --yes
 [ $RC = 1 ] && said "tmux 2.9 is too old" && said "install perl for the headless host" && [ "$(snap)" = "$before" ]; check "tmux older than 3.0 and no perl: refused, naming both" $?
 F=$(fakes $ALL); inst_on "$nojq" "$F" --yes --host headless
 [ $RC = 1 ] && said "--host headless needs python3, perl, jq" && said "(missing: jq)" && [ "$(snap)" = "$before" ]; check "--host headless without jq: refused before writing, inside a terminal host too" $?
 inst_on "$nopy" "$F" --yes --host headless
-[ $RC = 1 ] && said "(missing: python3)" && [ "$(snap)" = "$before" ]; check "--host headless without python3: refused before writing" $?
+[ $RC = 1 ] && said "no python3 on PATH" && [ "$(snap)" = "$before" ]; check "--host headless without python3: refused before writing" $?
 F=$(fakes $ALL); newrepo "handoffs/JARVIS.md=# old"; before=$(snap); inst "$F" --yes
 [ $RC = 1 ] && said "already set up; upgrade with install.sh --upgrade" && [ "$(snap)" = "$before" ]; check "handoffs/JARVIS.md exists: already set up" $?
 newrepo "handoffs/OPEN.md=# old"; before=$(snap); inst "$F" --yes
@@ -168,7 +177,7 @@ cmp -s "$TPL/handoffs/bin/lib/lead.sh" "$R/handoffs/bin/lib/lead.sh" && cmp -s "
 [ ! -e "$R/handoffs/skills" ]; check "a Claude lead gets no handoffs/skills/ copy" $?
 jq -S . "$TPL/.claude/settings.json" > "$tmp/want.json" && jq -S . "$R/.claude/settings.json" | cmp -s - "$tmp/want.json"; check ".claude/settings.json is the template (no file there before)" $?
 cmp -s "$TPL/.claude/agents/scout.md" "$R/.claude/agents/scout.md" && cmp -s "$TPL/.claude/agents/diff-reviewer.md" "$R/.claude/agents/diff-reviewer.md"; check ".claude/agents/ copied" $?
-for l in handoffs/.jev/ handoffs/.jarvis/ handoffs/jarvis.local.conf; do grep -qxF "$l" "$R/.gitignore" || false; done; check ".gitignore has the three local paths" $?
+for l in handoffs/.jev/ handoffs/.jarvis/ handoffs/jarvis.local.conf 'handoffs/bin/**/__pycache__/'; do grep -qxF "$l" "$R/.gitignore" || false; done; check ".gitignore has the three local paths and python's cache" $?
 said "you're Jarvis" && said "claude plugin install jarvis@jarvis"; check "next step: open Claude Code and say you're Jarvis" $?
 only_listings; check "it called no agent CLI beyond tmux -V and opencode models" $?
 home_clean; check "it wrote nothing to the home folder (user config untouched)" $?
@@ -278,7 +287,7 @@ v=$(cd "$R" && sh -c '. handoffs/jarvis.conf; printf %s "$JARVIS_STATUSLINE_CMD"
 [ "$(head -n 1 "$R/CLAUDE.md")" = "# My rules" ] && grep -q '^# Working in repo' "$R/CLAUDE.md" && [ "$(head -n 1 "$R/AGENTS.md")" = "# Agents: be nice" ] && grep -q 'as a worker$' "$R/AGENTS.md"; check "existing CLAUDE.md and AGENTS.md kept, Jarvis's part appended" $?
 said "appended Jarvis's part to your CLAUDE.md"; check "…and it says so" $?
 [ "$(cat "$R/.claude/agents/scout.md")" = "my scout" ] && said "kept your .claude/agents/scout.md" && [ -f "$R/.claude/agents/diff-reviewer.md" ]; check "an existing agent of the same name is left alone, and named" $?
-[ "$(head -n 1 "$R/.gitignore")" = node_modules ] && [ "$(grep -c . "$R/.gitignore")" = 4 ]; check ".gitignore: its line kept, three added on lines of their own" $?
+[ "$(head -n 1 "$R/.gitignore")" = node_modules ] && [ "$(grep -c . "$R/.gitignore")" = 5 ]; check ".gitignore: its line kept, four added on lines of their own" $?
 
 echo "--upgrade"
 VER=$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$root/plugins/jarvis/.claude-plugin/plugin.json" | head -n 1)
@@ -472,7 +481,33 @@ printf '\n## Running workers\n- 2026-11-27 08:00 · claude/claude-opus-5-5 high 
 inst "$F" --upgrade; [ $RC = 1 ] && said "workers are running" && said "term abc123" && [ "$(sums)" = "$before" ] && no_stage; check "OPEN.md lists a running worker: refused" $?
 oldrepo "$F"; echo 'JARVIS_PLUGIN_VERSION=99.0.0' >> "$R/handoffs/jarvis.conf"; commit "from the future"; before=$(sums)
 inst "$F" --upgrade; [ $RC = 1 ] && said "jarvis 99.0.0 upgraded this repo last" && [ "$(sums)" = "$before" ] && no_stage; check "a repo upgraded by a newer plugin: refused" $?
+inst_on "$nopy" "$F" --upgrade; [ $RC = 1 ] && said "no python3 on PATH" && [ "$(sums)" = "$before" ] && no_stage; check "--upgrade without python3: refused, nothing written" $?
+inst_on "$oldpy" "$F" --upgrade; [ $RC = 1 ] && said "python3 is 3.8" && [ "$(sums)" = "$before" ] && no_stage; check "--upgrade on python3 3.8: refused, nothing written" $?
 home_clean; check "no refusal wrote to the home folder" $?
+
+echo "python's cache (never shipped, never left behind)"
+FC=$(fakes claude tmux)
+newrepo "Makefile=test:"; inst "$FC" --yes --host tmux
+git -C "$R" check-ignore -q handoffs/bin/lib/jarvis_core/__pycache__/x.pyc; check "a fresh install's .gitignore keeps handoffs/bin/**/__pycache__/ out of git" $?
+grep -vxF 'handoffs/bin/**/__pycache__/' "$R/.gitignore" > "$tmp/gi" && cp "$tmp/gi" "$R/.gitignore"   # as a repo set up before the line has it
+echo '# a module the core dropped' > "$R/handoffs/bin/lib/jarvis_core/retired.py"; commit "set up before the cache line, with a retired core module"
+mkdir -p "$R/handoffs/bin/lib/jarvis_core/__pycache__" "$R/handoffs/bin/__pycache__" \
+  && echo x > "$R/handoffs/bin/lib/jarvis_core/__pycache__/x.cpython-39.pyc" && echo x > "$R/handoffs/bin/__pycache__/y.pyc"
+inst "$FC" --upgrade
+[ $RC = 0 ] && [ -z "$(find "$R/handoffs/bin" -name __pycache__)" ]; check "--upgrade: a planted __pycache__ (untracked, not ignored) is removed and doesn't block it" $?
+said "handoffs/bin/lib/jarvis_core/__pycache__/ removed" && ! said "__pycache__/x.cpython-39.pyc"; check "…said under left as they were, never listed as a change" $?
+[ ! -e "$R/handoffs/bin/lib/jarvis_core/retired.py" ] && said 'handoffs/bin/lib/jarvis_core/retired.py — deleted' \
+  && diff -r "$TPL/handoffs/bin/lib" "$R/handoffs/bin/lib" >/dev/null; check "…a retired lib/jarvis_core/ module is deleted, the package replaced whole" $?
+grep -qxF 'handoffs/bin/**/__pycache__/' "$R/.gitignore" && said '.gitignore — modified' && [ "$(changed_list)" = "$(git_list)" ]; check "….gitignore gains the cache line; the list is exactly git status" $?
+# a plugin copy with a developer's stray cache in its templates: none of it reaches a repo
+pc="$tmp/plugin copy"; mkdir -p "$pc" && cp -R "$root/plugins/jarvis" "$pc/"
+mkdir -p "$pc/jarvis/skills/setup/templates/handoffs/bin/lib/jarvis_core/__pycache__" \
+  && echo x > "$pc/jarvis/skills/setup/templates/handoffs/bin/lib/jarvis_core/__pycache__/cli.cpython-313.pyc" \
+  && echo x > "$pc/jarvis/skills/setup/templates/handoffs/bin/stray.pyc"
+newrepo; OUT=$(cd "$R" && PATH="$FC:$sys" "$BASH" "$pc/jarvis/install.sh" --yes --host tmux </dev/null 2>&1); RC=$?
+[ $RC = 0 ] && [ -f "$R/handoffs/bin/lib/jarvis_core/cli.py" ] && [ -z "$(find "$R" -path "$R/.git" -prune -o \( -name __pycache__ -o -name '*.pyc' \) -print)" ]; check "a fresh install copies no template __pycache__ or .pyc" $?
+commit "fresh"; OUT=$(cd "$R" && PATH="$FC:$sys" "$BASH" "$pc/jarvis/install.sh" --upgrade </dev/null 2>&1); RC=$?
+[ $RC = 0 ] && said "changed: nothing" && [ -z "$(git_list)" ] && [ -z "$(find "$R/handoffs" -name __pycache__ -o -name '*.pyc')" ]; check "…nor does --upgrade from it: a no-op" $?
 
 echo "--upgrade: what it can't place"
 oldrepo "$F"

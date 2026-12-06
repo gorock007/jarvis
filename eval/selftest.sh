@@ -1909,6 +1909,15 @@ if want "lib/ beside bin/jarvis"; then
     done
     out=$(cd handoffs && "$BASH" bin/jarvis band 2>&1); rc=$?
     [ $rc = 0 ] && printf '%s' "$out" | grep -Eq '^(green|amber|red) '; check "band as bin/jarvis from handoffs/" $?
+    # the Python core rides along in lib/jarvis_core/: launched, its config round-tripped through one _bridge call
+    for l in rel abs rel2; do
+      out=$(cd sub && "$BASH" "$tmp/lr/links/$l" _core selfcheck 2>&1); rc=$?
+      [ $rc = 0 ] && printf '%s\n' "$out" | grep -q "^package: $(pwd -P)/handoffs/bin/lib/jarvis_core\$" && printf '%s\n' "$out" | tail -n 1 | grep -qx 'selfcheck: ok'
+      check "_core selfcheck through the $l symlink, from a subdirectory: the core beside the real file" $?
+    done
+    out=$(cd handoffs && "$BASH" bin/jarvis _core selfcheck 2>&1); rc=$?
+    [ $rc = 0 ] && printf '%s\n' "$out" | grep -q '^config: [0-9]* settings, the same in a fresh bash through the bridge'; check "_core selfcheck as bin/jarvis from handoffs/" $?
+    [ -z "$(find "$lr/handoffs" -name __pycache__)" ]; check "…and no __pycache__ written anywhere" $?
     rm -rf handoffs/bin/lib
     out=$("$BASH" handoffs/bin/jarvis status 2>&1); rc=$?
     [ $rc = 1 ] && [ "$out" = "jarvis: no $PWD/handoffs/bin/lib/ beside bin/jarvis — re-run jarvis:setup" ]
@@ -2416,6 +2425,19 @@ suite "installer (eval/installtest.sh)" installtest.sh install
 suite "headless host (eval/headlesstest.sh)" headlesstest.sh headless
 suite "watch wake delivery (eval/waketest.sh)" waketest.sh wake
 
+# The Python core's unit and interop tests (lib/jarvis_core/), on this run's bash
+if want "core_py (eval/core_py_test.py)"; then
+  echo "core_py (eval/core_py_test.py)"
+  if command -v python3 >/dev/null 2>&1; then
+    CORE_TEST_BASH="$BASH" python3 -I -B "$here/core_py_test.py" > "$tmp/core_py.out" 2>&1; rc=$?
+    tail -n 3 "$tmp/core_py.out" | sed 's/^/  /'
+    [ $rc = 0 ] && grep -qx 'OK' "$tmp/core_py.out"; check "python3 -I -B eval/core_py_test.py passes" $?
+    [ $rc = 0 ] || grep -E '^(FAIL|ERROR):' "$tmp/core_py.out" | sed 's/^/    /'
+  else
+    bad "no python3: Jarvis needs python3 3.9 or newer"
+  fi
+fi
+
 # Keep setup's no-prompt surface equal to the security-reviewed command set.
 if want "setup permission allowlist"; then
   echo "setup permission allowlist"
@@ -2429,6 +2451,12 @@ expected = ["Bash(" + path + command + ")" for command in commands for path in p
 raise SystemExit(0 if allow == expected else 1)
 PY
   check "only reviewed Jarvis commands are allowed without a prompt, in both path spellings" $?
+fi
+
+# Nothing above (nor a developer's run) may leave python's cache in the templates: install.sh would skip it, but it must not exist
+if want "no __pycache__ in the templates"; then
+  echo "no __pycache__ in the templates"
+  [ -z "$(find "$tpl" -name __pycache__ -o -name '*.pyc')" ]; check "find plugins/jarvis/skills/setup/templates -name __pycache__ is empty" $?
 fi
 
 [ -z "$list" ] || exit 0

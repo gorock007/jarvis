@@ -35,6 +35,22 @@ jobs:
             plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-lessons.py \
             plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-headless.py \
             eval/headless_fakes.py
+          python3 -I -X pycache_prefix="$RUNNER_TEMP/pycache" -m compileall -q \
+            plugins/jarvis/skills/setup/templates/handoffs/bin/lib/jarvis_core
+
+  core-py39:
+    # the core's floor: macOS's Command Line Tools ship python3 3.9
+    name: core on python 3.9
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.9'
+      - name: core_py_test (python 3.9)
+        run: |
+          python3 -c 'import sys; assert sys.version_info[:2] == (3, 9), sys.version'
+          python3 -I -B eval/core_py_test.py
 
   selftest:
     name: selftest (${{ matrix.name }})
@@ -107,6 +123,9 @@ jobs:
       - name: headless helper test
         if: ${{ !cancelled() }}
         run: python3 -I -B eval/headless_py_test.py
+      - name: core python test
+        if: ${{ !cancelled() }}
+        run: python3 -I -B eval/core_py_test.py
       - name: headlesstest
         if: ${{ !cancelled() }}
         run: eval/headlesstest.sh

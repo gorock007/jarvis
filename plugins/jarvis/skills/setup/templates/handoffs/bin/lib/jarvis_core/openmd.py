@@ -1,0 +1,49 @@
+"""OPEN.md, read as lib/core.sh reads it (jarvis_terminal, jarvis_external, running_lines).
+The writers (open_add_running, open_drop, open_set) come with the first command that needs them."""
+import re
+
+from jarvis_core import textio
+
+_SESSION = re.compile(r"Jarvis session:[ \t\n\r\v\f]*")  # sed's [[:space:]]*
+
+
+def _lines(path):
+    try:
+        return textio.read_lines(path)
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+        return []
+
+
+def _session_word(path):
+    """awk '{print $1}' of the first "Jarvis session:" line, after the label; None when there's no such line."""
+    for line in _lines(path):
+        m = _SESSION.match(line)
+        if m:
+            w = textio.words(line[m.end():])
+            return w[0] if w else ""
+    return None
+
+
+def jarvis_terminal(path):
+    """Jarvis's terminal id; "" for none, a <placeholder> or external."""
+    w = _session_word(path) or ""
+    if w.startswith("<") or w == "external":
+        return ""
+    return w
+
+
+def jarvis_external(path):
+    """A lead in the user's own terminal or ADE (the headless host): "Jarvis session: external · …"."""
+    return _session_word(path) == "external"
+
+
+def running_lines(path):
+    """The "- " items under "## Running workers"."""
+    out, on = [], False
+    for line in _lines(path):
+        if line.startswith("## "):
+            on = line.startswith("## Running workers")
+            continue
+        if on and line.startswith("- "):
+            out.append(line)
+    return out

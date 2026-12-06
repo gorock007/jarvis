@@ -31,7 +31,7 @@ AGENTS="claude codex agy opencode"    # also the lead's default order
 HOSTS="superset ultron rex tmux headless" # also the host's default order
 HEADLESS_NEEDS="python3 perl jq"     # what the headless host runs on
 MODEL_RE='^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$'
-IGNORES="handoffs/.jev/ handoffs/.jarvis/ handoffs/jarvis.local.conf"
+IGNORES="handoffs/.jev/ handoffs/.jarvis/ handoffs/jarvis.local.conf handoffs/bin/**/__pycache__/"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
@@ -92,6 +92,14 @@ if [ $UPGRADE = 0 ]; then
   done
   [ -f CLAUDE.md ] && grep -qE 'handoffs/bin/jarvis|Jarvis workflow' CLAUDE.md \
     && die "already set up; upgrade with jarvis:setup (CLAUDE.md names the Jarvis workflow: an older Jarvis)"
+fi
+# handoffs/bin/jarvis runs part of itself in python3 (lib/jarvis_core/): 3.9 or newer, run, not
+# just found (a Mac without the Command Line Tools has a /usr/bin/python3 that only offers to install them)
+if ! python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then
+  v=$(python3 -I -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null) || v=""
+  if [ -n "$v" ]; then die "python3 is $v; Jarvis needs 3.9 or newer: install a newer python3, then run this again"
+  elif have python3; then die "python3 is on PATH but doesn't run (on a Mac: xcode-select --install); Jarvis needs python3 3.9 or newer, then run this again"
+  else die "no python3 on PATH: Jarvis needs python3 3.9 or newer; install it, then run this again"; fi
 fi
 
 found_agents=""
@@ -175,9 +183,10 @@ conf_put() { # $1 = file, $2 = key, $3 = value: the last "KEY=" line, else the f
       if (!at) print k "=" v
     }' "$1" > "$1.install.$$" && mv "$1.install.$$" "$1" || die "can't write $1"
 }
+tpl_files() { find . -name __pycache__ -prune -o -type f ! -name .DS_Store ! -name '*.pyc' -print; } # in a template folder: what ships (no python cache)
 copy_tree() { # $1 = from, $2 = to: every file not already there; prints the ones kept
-  (cd "$1" && find . -type d) | while IFS= read -r d; do mkdir -p "$2/$d" || exit 1; done || die "can't make the folders in $2"
-  (cd "$1" && find . -type f ! -name .DS_Store) | while IFS= read -r f; do
+  (cd "$1" && find . -name __pycache__ -prune -o -type d -print) | while IFS= read -r d; do mkdir -p "$2/$d" || exit 1; done || die "can't make the folders in $2"
+  (cd "$1" && tpl_files) | while IFS= read -r f; do
     if [ -e "$2/$f" ]; then echo "  kept your ${2%/}/${f#./}"; continue; fi
     cp -p "$1/$f" "$2/$f" || exit 1
   done || die "can't copy $1 to $2"
@@ -185,7 +194,9 @@ copy_tree() { # $1 = from, $2 = to: every file not already there; prints the one
 gitignore_add() { # $1 = a .gitignore: the local paths added, each on a line of its own
   touch "$1" || die "can't write $1"
   [ ! -s "$1" ] || [ -z "$(tail -c 1 "$1")" ] || printf '\n' >> "$1"
+  set -f   # handoffs/bin/**/__pycache__/ is a line to add, not a glob
   for l in $IGNORES; do grep -qxF "$l" "$1" || printf '%s\n' "$l" >> "$1"; done
+  set +f
 }
 settings_merge() { # .claude/settings.json and the template merged into $merged; dies, writing nothing, when it can't
   have jq || die ".claude/settings.json exists and merging into it needs jq: install jq, then run this again"
@@ -252,7 +263,7 @@ u_tree() { # $1 = template folder, $2 = repo folder: $2 staged as a copy of $1 (
     [ -n "$f" ] || continue
     mkdir -p "$(dirname "$UN/$2/$f")" && cp -p "$1/$f" "$UN/$2/$f" || die "can't stage $2/$f"
   done <<EOF
-$(cd "$1" && find . -type f ! -name .DS_Store | sed 's|^\./||')
+$(cd "$1" && tpl_files | sed 's|^\./||')
 EOF
   [ -d "$2" ] || return 0
   while IFS= read -r f; do
@@ -432,10 +443,18 @@ $running"
       || die "the template ${f%%:*} has no one ${f#*:} block: this install.sh doesn't match the templates"
   done
 
-  # 1. handoffs/bin: lib/ replaced whole, then every helper beside bin/jarvis (hosts/ left alone)
+  # 1. handoffs/bin: lib/ replaced whole, then every helper beside bin/jarvis (hosts/ left alone).
+  # Python's cache is generated, never anyone's edit: gone first, so it is neither listed as
+  # deleted nor, untracked, the dirty check's refusal.
+  s=$(find handoffs/bin -type d -name __pycache__ -prune -print 2>/dev/null)
+  if [ -n "$s" ]; then
+    printf '%s\n' "$s" | while IFS= read -r f; do rm -rf "$f" && u_note "$f/ removed: python's cache, never tracked" || exit 1; done \
+      || die "can't remove the python cache in handoffs/bin"
+  fi
   u_tree "$T/handoffs/bin/lib" handoffs/bin/lib
   for f in "$T"/handoffs/bin/*; do
     [ -f "$f" ] || continue
+    case ${f##*/} in *.pyc) continue ;; esac   # a stray python cache file never ships
     if [ "${f##*/}" = jev.sh ] && [ ! -e handoffs/bin/jev.sh ]; then u_note "handoffs/bin/jev.sh isn't there (Jev was left out at setup), so it wasn't added"; continue; fi
     cp -p "$f" "$UN/handoffs/bin/${f##*/}" || die "can't stage handoffs/bin/${f##*/}"
   done
@@ -872,7 +891,6 @@ say "- verification: $verify (handoffs/JARVIS.md, AGENTS.md)"
 [ $claude_files = 1 ] || say "- no .claude/: claude isn't installed (jarvis:setup adds it once it is)"
 say "- Jev installed and inert: handoffs/bin/jev.sh does nothing without TYPESAFE_API_KEY"
 have jq || say "- jq is missing: jarvis spawn, the hooks and the band need it"
-have python3 || say "- python3 is missing: jarvis usage, merge --verify and spawn's overlap check need it"
 have perl || say "- perl is missing: jarvis lock needs it"
 
 say ""

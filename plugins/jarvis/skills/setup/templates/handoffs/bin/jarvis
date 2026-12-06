@@ -246,6 +246,18 @@ case "$cmd" in
   models) cmd_models "$@" ;;
   statusline) cmd_statusline ;;
   fable) cmd_fable "$@" ;;
+  _core) core_exec "$@" ;; # the Python core (lib/jarvis_core/) by its own command name: _core selfcheck
+  _bridge) # the Python core's calls back into bash (lib/jarvis_core/bridge.py)
+    case "${1:-}" in
+      host) shift; [ "${1:-}" = spawn ] && die "_bridge host spawn: spawn stays in bash"; host "$@" ;;
+      config) # each named setting as this bash resolved it, NUL-ended: s<value>, or u when unset
+        shift
+        for JARVIS_M in "$@"; do
+          case "$JARVIS_M" in JARVIS_*[!A-Za-z0-9_]*|JARVIS_CORE_*) die "_bridge config: $JARVIS_M isn't a setting" ;; JARVIS_?*) ;; *) die "_bridge config: $JARVIS_M isn't a setting" ;; esac
+          if [ -n "${!JARVIS_M+x}" ]; then printf 's%s\0' "${!JARVIS_M}"; else printf 'u\0'; fi
+        done ;;
+      *) die "_bridge: no ${1:-op}" ;;
+    esac ;;
   hook)
     case "${1:-}" in
       prompt) hook_prompt ;;

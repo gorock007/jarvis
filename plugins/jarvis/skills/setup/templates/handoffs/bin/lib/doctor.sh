@@ -282,6 +282,7 @@ cmd_doctor() {
   echo "locks:"; if [ -n "$out" ]; then printf '%s\n' "$out"; else echo "  none held or queued here or machine-wide"; fi
   out=$(doc_verify); nv=$?
   echo "verification worktrees:"; if [ -n "$out" ]; then printf '%s\n' "$out"; else echo "  none"; fi
+  if python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then echo "python3: $(python3 -I -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])'), the core runs (_core selfcheck checks it)"; else echo "python3: MISSING or older than 3.9: the core can't run; install python3 3.9 or newer"; fi
   fable_status | grep -v 'blocked (backstop on)'
 
   if [ $apply = 0 ]; then

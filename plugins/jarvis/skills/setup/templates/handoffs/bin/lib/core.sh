@@ -7,6 +7,36 @@ now() { date +%s; }
 short() { printf '%s' "$1" | cut -c1-8; }
 mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; } # GNU first: GNU stat -f is a filesystem stat and succeeds
 
+# ---------------------------------------------------------------- the Python core (lib/jarvis_core/)
+
+core_runner() { # this script as the caller named it, made absolute: what the core's _bridge runs
+  local d; d=$(dirname "$0")
+  case "$d" in /*) ;; *) d="$JARVIS_CALLER_PWD/$d" ;; esac
+  printf '%s/%s' "$d" "$(basename "$0")"
+}
+# This run's resolved settings ride in the core's environment; JARVIS_CORE_ENVKEYS names the
+# caller's own JARVIS_* env, which is all of it the bridge hands back to bash.
+core_env() { # exports, in the current (sub)shell, everything core_py's child needs
+  local v
+  JARVIS_CORE_ENVKEYS=$(compgen -e JARVIS_ | tr '\n' ' ')
+  for v in $(compgen -v JARVIS_); do case $v in JARVIS_HOOK_IN|JARVIS_M|JARVIS_M_F|JARVIS_LINK) ;; *) export "${v?}" ;; esac; done
+  # python sets LC_CTYPE in its own environment under a C locale (PEP 538, even with -I): the core puts this back
+  JARVIS_CORE_LC_CTYPE=u; [ -z "${LC_CTYPE+x}" ] || JARVIS_CORE_LC_CTYPE="s$LC_CTYPE"
+  JARVIS_CORE_RUNNER=$(core_runner)
+  export JARVIS_CORE_ENVKEYS JARVIS_CORE_LC_CTYPE JARVIS_CORE_DEPTH=1 JARVIS_CORE_ROOT="$ROOT" JARVIS_CORE_ROOTP="$ROOTP" \
+    JARVIS_CORE_OPEN="$OPEN" JARVIS_CORE_HOST="$HOST" JARVIS_CORE_TEAM_ROLE="$TEAM_ROLE" JARVIS_CORE_TEAM_CONF="$TEAM_CONF" \
+    JARVIS_CORE_JHOME="$JHOME" JARVIS_CORE_CLAUDE_DIR="$CLAUDE_DIR" JARVIS_CORE_BASH="$BASH" \
+    JARVIS_CORE_RUNNER JARVIS_CORE_CALLER_PWD="$JARVIS_CALLER_PWD" JARVIS_CORE_LIB="$JARVIS_LIB"
+}
+core_py() { # a core command whose output a bash caller uses: in a subshell
+  [ -z "${JARVIS_CORE_DEPTH:-}" ] || die "internal: the Python core called back into itself (${1:-})"
+  ( core_env; exec python3 -I -B -X utf8 "$JARVIS_LIB/jarvis_core/__main__.py" "$@" )
+}
+core_exec() { # a whole command handed to the core: same PID, its signals and its exit code
+  [ -z "${JARVIS_CORE_DEPTH:-}" ] || die "internal: the Python core called back into itself (${1:-})"
+  core_env; exec python3 -I -B -X utf8 "$JARVIS_LIB/jarvis_core/__main__.py" "$@"
+}
+
 # ---------------------------------------------------------------- OPEN.md
 
 # "Jarvis session: external · <agent>/<model>": a lead in the user's own terminal or ADE
