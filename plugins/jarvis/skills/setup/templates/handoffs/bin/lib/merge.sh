@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Sourced by bin/jarvis; not run on its own.
-# ---------------------------------------------------------------- read / send / close
-# (jarvis merge is the Python core's: lib/jarvis_core/merge.py)
+# ---------------------------------------------------------------- read / send
+# (jarvis merge and jarvis close are the Python core's: lib/jarvis_core/merge.py, runs.py)
 
 cmd_read() {
   [ -n "${1:-}" ] || die "usage: jarvis read <terminal> [<lines>]"
@@ -34,30 +34,4 @@ cmd_send() {
     [ "$after" != "$before" ] || die "sent to $t ($who), but its screen hasn't changed in $sec s: the text didn't arrive. Look with: jarvis read $t"
   fi
   echo "sent to $t · $who"
-}
-
-cmd_close() { # a worker given up on; a merged one is closed by merge
-  local run=${1:-} brief="" b out
-  [ -n "$run" ] || die "usage: jarvis close <terminal>"
-  run=$(run_resolve "$run") || exit 1
-  hl_is "$run" || need_host
-  [ "$run" = "$(jarvis_terminal)" ] && die "$run is Jarvis's own terminal"
-  # a headless id is closed only when this checkout's helper state is its: no record is made up for it
-  if hl_id "$run" && ! hl_is "$run"; then die "$run: no headless run of this checkout (nothing closed)"; fi
-  if hl_is "$run" && [ ! -f "$RUNS/$run" ]; then
-    run_set "$run" run "$run" brief "$(jq -r '.brief // empty' "$STATE/headless/$run/current.json" 2>/dev/null)" host headless state running
-  elif [ ! -f "$RUNS/$run" ]; then
-    # a terminal from before the registry: its brief from Running workers or a started: line
-    brief=$(running_lines | grep -F "· term $run ·" | grep -o "$H/briefs/[^ ]*\.md" | head -n 1)
-    if [ -z "$brief" ]; then
-      for b in "$H"/briefs/*.md; do [ "$(brief_terminal "$b")" = "$run" ] && { brief=$b; break; }; done
-    fi
-    run_set "$run" run "$run" brief "$brief" host "$HOST" state running
-  fi
-  if out=$(stop_run "$run" closed "jarvis close"); then
-    open_drop "term $run "
-    echo "$out · dropped it from Running workers"
-  else
-    echo "$out"; exit 1
-  fi
 }

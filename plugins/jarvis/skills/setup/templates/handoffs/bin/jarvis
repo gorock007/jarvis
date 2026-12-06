@@ -231,14 +231,14 @@ case "$cmd" in
   _headless-resume) cmd_headless_resume "$@" ;; # send's resume of a headless run, under this checkout's spawn lease
   read) cmd_read "$@" ;;
   send) cmd_send "$@" ;;
-  close) cmd_close "$@" ;;
+  close) core_exec close "$@" ;; # lib/jarvis_core/runs.py
   budget) cmd_budget "$@" ;;
   merge) core_exec merge "$@" ;; # lib/jarvis_core/merge.py
   leftovers) cmd_leftovers "$@" ;;
   lock) cmd_lock "$@" ;;
   _verify-lock) cmd_lock "$@" ;; # merge --verify's lock: the original checkout's lease (verify_ctx set ROOT)
   _verify-class) lock_class "${1:-}" && echo "$scope $cap" ;; # merge --verify's preflight: the lock class resolved
-  _run-set) cmd_run_set "$@" ;; # merge --verify's run-record writes, under the record's lock
+  _run-set) core_exec run-set "$@" ;; # merge --verify's run-record writes, under the record's lock: lib/jarvis_core/runs.py
   resources) cmd_resources "$@" ;;
   doctor) cmd_doctor "$@" ;;
   watch) cmd_watch "$@" ;;
@@ -256,8 +256,6 @@ case "$cmd" in
           case "$JARVIS_M" in JARVIS_*[!A-Za-z0-9_]*|JARVIS_CORE_*) die "_bridge config: $JARVIS_M isn't a setting" ;; JARVIS_?*) ;; *) die "_bridge config: $JARVIS_M isn't a setting" ;; esac
           if [ -n "${!JARVIS_M+x}" ]; then printf 's%s\0' "${!JARVIS_M}"; else printf 'u\0'; fi
         done ;;
-      brief-runs) brief_runs "${2:-}" ;; # merge, until runs move to the core (P3)
-      stop-run) shift; stop_run "$@" ;;
       merge-leftovers) shift; merge_leftovers "$@" ;;
       *) die "_bridge: no ${1:-op}" ;;
     esac ;;

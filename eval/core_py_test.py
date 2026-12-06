@@ -31,7 +31,7 @@ MAIN = LIB / "jarvis_core/__main__.py"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(LIB))
 
-from jarvis_core import Die, bridge, cksum, context, fsutil, gitio, handoff, locks, logs, merge, models, openmd, records, textio  # noqa: E402
+from jarvis_core import Die, bridge, cksum, context, fsutil, gitio, handoff, locks, logs, merge, models, openmd, procs, records, runs, textio  # noqa: E402
 
 BASH = os.environ.get("CORE_TEST_BASH") or shutil.which("bash")
 PY = sys.executable
@@ -1204,6 +1204,611 @@ class MergeBinTest(Temp):
         self.assertEqual(git(r, "show", "--no-renames", "--name-status", "--format=", "HEAD"), "D\told.txt\n")
         # nothing to git add, and no bare `git add -A --` across the checkout: the bystander stays untracked
         self.assertEqual(git(r, "status", "--porcelain"), "A  new.txt\n?? bystander.txt\n")
+
+
+# ---------------------------------------------------------------- P3: procs.py and runs.py
+
+# lib/runs.sh's run_resolve, runs_of and brief_runs as they were before P3 moved them here
+OLD_RUNS = r'''
+run_resolve() {
+  local f m="" n=0
+  run_ok "$1" && [ ! -f "$RUNS/$1" ] || { printf '%s\n' "$1"; return 0; }
+  for f in "$RUNS/$1"*; do
+    [ -f "$f" ] || continue
+    case ${f##*/} in .*) continue ;; esac
+    m="$m ${f##*/}"; n=$((n + 1))
+  done
+  [ "$n" -le 1 ] || die "$1 starts $n runs:$m; give more of the id"
+  m=${m# }
+  printf '%s\n' "${m:-$1}"
+}
+runs_of() {
+  local b=$1 s=${2:-}
+  set -- "$RUNS"/*
+  [ -f "$1" ] || return 0
+  awk -v b="$b" -v s="$s" '
+    FNR == 1 { n++; f[n] = FILENAME; sub(/.*\//, "", f[n]) }
+    index($0, "brief: ") == 1 { br[n] = substr($0, 8) }
+    index($0, "state: ") == 1 { st[n] = substr($0, 8) }
+    index($0, "spawned: ") == 1 { sp[n] = substr($0, 10) + 0 }
+    END { for (i = 1; i <= n; i++) if (br[i] == b && (s == "" || st[i] == s)) print sp[i] + 0, f[i] }' "$@" \
+    | sort -n | awk '{print $2}'
+}
+brief_runs() {
+  { runs_of "$1" running
+    brief_terminal "$1"
+    running_lines | awk -v b="$1" '{n = split($0, f, " · "); for (i = 1; i <= n; i++) if (f[i] == b) print}' \
+      | sed -n 's/.*· term \([^ ]*\) ·.*/\1/p'
+  } | awk 'NF && !seen[$0]++' | while read -r r; do
+    case "$(run_get "$r" state)" in ""|running) echo "$r" ;; esac
+  done
+}
+'''
+# the bash modules sourced in the checkout $1 (cd'd into), with STATE/RUNS/OPEN/H as bin/jarvis sets them
+RUNS_PRELUDE = 'cd "$1" || exit 1; shift; H=handoffs; STATE=handoffs/.jarvis; OPEN=handoffs/OPEN.md; . "$L/runs.sh"; ' \
+               '. "$L/host-headless.sh"; . "$L/leftovers.sh"\n'
+C_ENV = dict(os.environ, LC_ALL="C")
+
+
+def runs_ctx(root, host="fakeh", lib=None, **config):
+    cfg = {"JARVIS_STOP_GRACE": "0", "JARVIS_REAP": "1"}
+    cfg.update(config)
+    return context.Context(root, os.path.realpath(root), "handoffs/OPEN.md", host, "lead", "", os.path.join(root, "jh"),
+                           os.path.join(root, "cc"), BASH, os.path.join(root, "handoffs/bin/jarvis"), root,
+                           lib or str(LIB), [], context.Config(cfg))
+
+
+def audit_lines(state):
+    try:
+        with open(os.path.join(state, "audit.log")) as fh:
+            return [STAMP.sub("T", line.rstrip("\n"), 1) for line in fh]
+    except FileNotFoundError:
+        return []
+
+
+TERM_TRAP = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(60)"
+
+
+class ProcTemp(Temp):
+    def tearDown(self):
+        Temp.tearDown(self)
+        for p in self.procs:
+            if p.stdout:
+                p.stdout.close()
+
+    def spawn(self, *argv, ready=False, **kw):
+        """A child of this test, stopped by PID in tearDown; ready: wait for its first line."""
+        p = subprocess.Popen(list(argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if ready else subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, **kw)
+        self.procs.append(p)
+        if ready:
+            self.assertEqual(p.stdout.readline().strip(), b"ready")
+        for _ in range(50):
+            if procs.lstart_of(p.pid):
+                break
+            time.sleep(0.02)
+        return p
+
+
+class ProcsTest(ProcTemp):
+    def test_lstart_parity(self):
+        p = self.spawn("sleep", "30")
+        st = procs.lstart_of(p.pid)
+        self.assertRegex(st, r"^[A-Z][a-z]{2}_[A-Z][a-z]{2}_[0-9]{1,2}_[0-9]{2}:[0-9]{2}:[0-9]{2}_[0-9]{4}$")
+        self.assertEqual(st, bash_fn('. "$L/runs.sh"; lstart_of "$1"', str(p.pid)).stdout.decode().strip())
+        self.assertEqual(procs.proc_info(p.pid), {"uid": os.getuid(), "start": st})
+        self.assertTrue(procs.same_proc(p.pid, st))
+        self.assertTrue(procs.same_proc(str(p.pid), st, uid=os.getuid()))
+        self.assertFalse(procs.same_proc(p.pid, st, uid=os.getuid() + 1), "another UID's process is never ours")
+        self.assertFalse(procs.same_proc(p.pid, "Mon_Jan_1_00:00:00_2001"))
+        self.assertFalse(procs.same_proc(p.pid, ""))
+        for bad in ("", "abc", "-1", "12 34"):
+            self.assertEqual(procs.lstart_of(bad), "")
+            self.assertIsNone(procs.proc_info(bad))
+        p.kill()
+        p.wait()
+        self.assertEqual(procs.lstart_of(p.pid), "")
+        self.assertFalse(procs.same_proc(p.pid, st))
+
+    def test_zombie_is_gone(self):
+        p = self.spawn("sleep", "30")
+        st = procs.lstart_of(p.pid)
+        os.kill(p.pid, signal.SIGKILL)  # our own child, not reaped yet: a zombie
+        for _ in range(100):
+            if procs.lstart_of(p.pid) == "":
+                break
+            time.sleep(0.02)
+        self.assertEqual(procs.lstart_of(p.pid), "")
+        self.assertEqual(bash_fn('. "$L/runs.sh"; lstart_of "$1"', str(p.pid)).stdout, b"")
+        self.assertFalse(procs.same_proc(p.pid, st))
+        p.wait()
+
+    def test_start_epoch_and_after_end(self):
+        st = procs.lstart_of(os.getpid())
+        e = procs.start_epoch(st)
+        self.assertEqual(e, int(bash_fn('. "$L/runs.sh"; start_epoch "$1"', st).stdout))
+        fixed = "Sun_Dec_6_17:27:00_2026"
+        self.assertEqual(procs.start_epoch(fixed), 1796578020)
+        self.assertEqual(int(bash_fn('. "$L/runs.sh"; start_epoch "$1"', fixed).stdout), 1796578020)
+        self.assertIsNone(procs.start_epoch("bogus"))
+        self.assertIsNone(procs.start_epoch(""))
+        self.assertFalse(procs.after_end(st, str(e - 60)), "60 s after the end is still the run's")
+        self.assertTrue(procs.after_end(st, str(e - 61)))
+        self.assertFalse(procs.after_end(st, str(e)))
+        for end in ("", "12a", " 12", "-5", "1.5"):
+            self.assertFalse(procs.after_end(st, end), end)
+        self.assertFalse(procs.after_end("bogus", "1"))
+
+    def test_ancestors(self):
+        p = self.spawn("sleep", "30")
+        a = procs.ancestors()
+        self.assertIn(os.getpid(), a)
+        self.assertIn(os.getppid(), a)
+        self.assertNotIn(1, a)
+        self.assertNotIn(p.pid, a)
+        b = procs.ancestors(p.pid)
+        self.assertTrue({p.pid, os.getpid()} <= b)
+
+    def test_signal_procs_refuses(self):
+        state = self.path("state")
+        p = self.spawn("sleep", "30")
+        st = procs.lstart_of(p.pid)
+        me = procs.lstart_of(os.getpid())
+        procs.signal_procs(state, "TERM", [(str(p.pid), "Mon_Jan_1_00:00:00_2001", "s1", "-")], "run1", "b.md")
+        procs.signal_procs(state, "KILL", ["%d %s s2 busy" % (os.getpid(), me)], "run1", "")
+        procs.signal_procs(state, "KILL", ["%d %s" % (os.getppid(), procs.lstart_of(os.getppid()))], "run1", "")
+        procs.signal_procs(state, "TERM", ["1 x", "abc y", ""], "run1", "b.md")
+        procs.signal_procs(state, "TERM", [(str(p.pid), st)], "run1", "b.md", protect={p.pid})
+        procs.signal_procs(state, "TERM", [(str(p.pid), st)], "run1", "b.md", protect=set())  # protect given: not the default
+        self.assertEqual(p.wait(timeout=10), -signal.SIGTERM)
+        pp = os.getppid()
+        self.assertEqual(audit_lines(state), [
+            "T signal run=run1 brief=b.md pid=%d procstart=Mon_Jan_1_00:00:00_2001 result=skipped: no longer that process" % p.pid,
+            "T signal run=run1 brief=- pid=%d procstart=%s result=skipped: this command or one above it" % (os.getpid(), me),
+            "T signal run=run1 brief=- pid=%d procstart=%s result=skipped: this command or one above it" % (pp, procs.lstart_of(pp)),
+            "T signal run=run1 brief=b.md pid=1 procstart=x result=skipped: no longer that process",
+            "T signal run=run1 brief=b.md pid=abc procstart=y result=skipped: no longer that process",
+            "T signal run=run1 brief=b.md pid=%d procstart=%s result=skipped: this command or one above it" % (p.pid, st),
+            "T signal run=run1 brief=b.md pid=%d procstart=%s result=TERM sent" % (p.pid, st)])
+
+    def test_reap_left(self):
+        state = self.path("state")
+        p1 = self.spawn("sleep", "30")
+        p2 = self.spawn(PY, "-I", "-c", TERM_TRAP, ready=True)
+        s1, s2 = procs.lstart_of(p1.pid), procs.lstart_of(p2.pid)
+        lines = "%d %s sid1 -\n%d %s sid2 busy\n" % (p1.pid, s1, p2.pid, s2)
+        slept = []
+        out = procs.reap_left(state, lines, "run2", "b.md", timeout=1, sleep_fn=lambda s: (slept.append(s), time.sleep(s)))
+        self.assertEqual(out, [(str(p1.pid), "stopped (TERM)"), (str(p2.pid), "stopped (KILL)")])
+        self.assertEqual(slept, [1, 1], "one poll of the TERM wait, then the second after KILL")
+        self.assertEqual((p1.wait(timeout=10), p2.wait(timeout=10)), (-signal.SIGTERM, -signal.SIGKILL))
+        self.assertEqual(audit_lines(state), [
+            "T signal run=run2 brief=b.md pid=%d procstart=%s result=TERM sent" % (p1.pid, s1),
+            "T signal run=run2 brief=b.md pid=%d procstart=%s result=TERM sent" % (p2.pid, s2),
+            "T signal run=run2 brief=b.md pid=%d procstart=%s result=KILL sent" % (p2.pid, s2)])
+        # a row already gone: audited as skipped, reported stopped (TERM), no wait
+        out = procs.reap_left(state, [(str(p1.pid), s1)], "run3", "", sleep_fn=lambda s: self.fail("no wait"))
+        self.assertEqual(out, [(str(p1.pid), "stopped (TERM)")])
+        self.assertEqual(audit_lines(state)[-1],
+                         "T signal run=run3 brief=- pid=%d procstart=%s result=skipped: no longer that process" % (p1.pid, s1))
+
+    def test_claude_here(self):
+        root = self.path("repo")
+        os.makedirs(root)
+        ctx = runs_ctx(root)
+        sess = os.path.join(ctx.claude_dir, "sessions")
+        os.makedirs(sess)
+        os.makedirs(self.path("home", ".claude"))
+        os.symlink(sess, self.path("home", ".claude", "sessions"))  # the same folder twice: read once
+        os.makedirs(self.path("bin"))
+        os.symlink(shutil.which("sleep"), self.path("bin", "claude"))
+        ok = self.spawn("sleep", "30")
+        bad = self.spawn("sleep", "30")
+        nostart = self.spawn("sleep", "30")
+        claude = self.spawn(self.path("bin", "claude"), "30")
+        elsewhere = self.spawn("sleep", "30")
+        ls = {p.pid: procs.lstart_of(p.pid) for p in (ok, bad, nostart, claude, elsewhere)}
+
+        def rec(name, d):
+            with open(os.path.join(sess, name), "w") as fh:
+                fh.write(d if isinstance(d, str) else json.dumps(d))
+        spaced = " " + ls[ok.pid].replace("_", " \t ") + " "  # Claude Code's spacing: blanks are collapsed
+        rec("1.json", {"pid": ok.pid, "sessionId": "sid-ok", "cwd": root, "procStart": spaced, "status": "busy"})
+        rec("2.json", {"pid": bad.pid, "sessionId": "sid-bad", "cwd": root, "procStart": "Mon Jan 1 00:00:00 2001"})
+        rec("3.json", {"pid": nostart.pid, "sessionId": "sid-nostart", "cwd": root})
+        rec("4.json", {"pid": str(claude.pid), "sessionId": "sid-c", "cwd": ctx.rootp, "procStart": None, "status": ""})
+        rec("5.json", {"pid": elsewhere.pid, "sessionId": "sid-e", "cwd": self.path("other")})
+        rec("6.json", "{not json")
+        rec("7.json", "[1, 2]")
+        rec("8.json", {"sessionId": "no-pid", "cwd": root})
+        rec("9.json", {"pid": os.getpid(), "cwd": root})
+        rec(".hidden.json", {"pid": nostart.pid, "sessionId": "dot", "cwd": root, "procStart": ls[nostart.pid].replace("_", " ")})
+        old = os.environ.get("HOME")
+        os.environ["HOME"] = self.path("home")
+        try:
+            got = sorted(procs.claude_here(ctx))
+        finally:
+            os.environ["HOME"] = old
+        self.assertEqual(got, sorted([(str(ok.pid), ls[ok.pid], "sid-ok", "busy"),
+                                      (str(claude.pid), ls[claude.pid], "sid-c", "-")]))
+
+
+class RunsBase(ProcTemp):
+    def setUp(self):
+        Temp.setUp(self)
+        self.root = self.path("repo")
+        for d in ("handoffs/.jarvis/runs", "handoffs/briefs"):
+            os.makedirs(os.path.join(self.root, d))
+        self.ctx = runs_ctx(self.root)
+        self.state = self.ctx.state
+
+    def rec(self, name, text):
+        with open(os.path.join(self.state, "runs", name), "w") as fh:
+            fh.write(text)
+
+    def put(self, rel, text):
+        p = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as fh:
+            fh.write(text)
+        return p
+
+    def old(self, script, *args):
+        return bash_fn(RUNS_PRELUDE + OLD_RUNS + script, self.root, *args, env=C_ENV, check=False)
+
+
+class RunsTest(RunsBase):
+    def test_hl_id_and_hl_is_match_bash(self):
+        self.rec("hl-aaaaaaaaaaaaaaaa", "run: hl-aaaaaaaaaaaaaaaa\nhost: headless\n")
+        self.put("handoffs/.jarvis/headless/hl-bbbbbbbbbbbbbbbb/current.json", "{}")
+        self.rec("hl-cccccccccccccccc", "host: fakeh\n")
+        self.rec("term-1", "host: headless\n")
+        ids = ["hl-aaaaaaaaaaaaaaaa", "hl-bbbbbbbbbbbbbbbb", "hl-cccccccccccccccc", "term-1", "hl-0123456789abcdef",
+               "hl-0123456789ABCDEF", "hl-0123456789abcde", "hl-0123456789abcdef0", "hl-0123456789abcdeg",
+               "xhl-0123456789abcdef", "hl-", "", "hl-0123456789abcde\n"]
+        want = bash_fn(RUNS_PRELUDE + 'for r; do hl_id "$r" && a=1 || a=0; hl_is "$r" && b=1 || b=0; echo "$a$b"; done',
+                       self.root, *ids).stdout.decode().split()
+        got = ["%d%d" % (runs.hl_id(r), runs.hl_is(self.ctx, r)) for r in ids]
+        self.assertEqual(got, want)
+        self.assertEqual(got[:5], ["11", "11", "10", "00", "10"])
+
+    def test_run_resolve(self):
+        for n in ("term-abc1", "term-abc2", "term-xyz", "term-ab", ".tmp.term-q.1"):
+            self.rec(n, "run: %s\n" % n)
+        os.makedirs(os.path.join(self.state, "runs", "term-dir1"))
+        for arg in ("term-xyz", "term-x", "term-ab", "term-abc", "term-a", "term-d", "zzz", ".tmp", "a b", "", "term-abc1"):
+            p = self.old('run_resolve "$1"', arg)
+            try:
+                got = (0, runs.run_resolve(self.ctx, arg) + "\n", "")
+            except Die as e:
+                got = (e.code, "", "jarvis: %s\n" % e.msg)
+            self.assertEqual(got, (p.returncode, p.stdout.decode(), p.stderr.decode()), arg)
+        with self.assertRaises(Die) as e:
+            runs.run_resolve(self.ctx, "term-a")
+        self.assertEqual(e.exception.msg, "term-a starts 3 runs: term-ab term-abc1 term-abc2; give more of the id")
+
+    def test_runs_of(self):
+        self.rec("a", "brief: B\nstate: running\nspawned: 300\n")
+        self.rec("b", "brief: B\nstate: merged\nspawned: 100\n")
+        self.rec("c", "brief: X\nbrief: B\nstate: closed\nstate: running\nspawned: 200\n")  # the last line counts
+        self.rec("d", "brief: B\nstate: running\nspawned: abc\n")
+        self.rec("e", "brief: B\nstate: running\n")
+        self.rec("f", "")
+        self.rec("g", "brief: B\nbrief: X\n")
+        self.rec("h", "spawned: 150.7junk\nbrief: B\n")
+        self.rec("i", "brief: B \nspawned: 1\n")
+        self.rec(".tmp.z.1", "brief: B\n")
+        for b, s in (("B", ""), ("B", "running"), ("B", "merged"), ("X", ""), ("nosuch", ""), ("", "")):
+            want = self.old('runs_of "$1" "$2"', b, s).stdout.decode().split()
+            self.assertEqual(runs.runs_of(self.ctx, b, s), want, (b, s))
+        self.assertEqual(runs.runs_of(self.ctx, "B"), ["d", "e", "b", "h", "c", "a"])
+        self.assertEqual(runs.runs_of(self.ctx, "B", "running"), ["d", "e", "c", "a"])
+
+    def test_brief_terminal_matches_bash(self):
+        cases = ["started: 2026-12-06 17:27 · terminal: term-1\n", "started: x · terminal: <terminal id>\n",
+                 "no line\n", "a terminal:\tterm-2 tail\nterminal: term-3\n", "x terminal: a terminal: b\n",
+                 "terminal:\n", "terminal:  term-4\n"]
+        for i, text in enumerate(cases):
+            f = self.put("handoffs/briefs/t%d.md" % i, text)
+            want = bash_fn(RUNS_PRELUDE + 'brief_terminal "$1"', self.root, f).stdout.decode().rstrip("\n")
+            self.assertEqual(runs.brief_terminal(f), want, text)
+        self.assertEqual(runs.brief_terminal(self.path("missing.md")), "")
+
+    def test_brief_runs(self):
+        b = "handoffs/briefs/b.md"
+        self.put(b, "# b\nstarted: 2026-12-06 12:00 · terminal: term-L\n")
+        self.rec("r1", "brief: %s\nstate: running\nspawned: 1\n" % b)
+        self.rec("r2", "brief: %s\nstate: closed\nspawned: 2\n" % b)
+        self.rec("term-O", "brief: %s\nstate: merged\n" % b)
+        self.put("handoffs/OPEN.md", "# Open\nJarvis session: jt\n\n## Running workers\n"
+                 "- 12:00 · claude/opus high · term term-O · %s · x\n"
+                 "- 12:01 · claude/opus high · term r1 · %s · y\n"
+                 "- 12:02 · codex/x · term term-N · %s · z\n"
+                 "- 12:03 · codex · term term-Z · handoffs/briefs/bb.md · w\n"
+                 "- 12:04 · codex · term term-P · %s/x · w\n"
+                 "## Other\n- term term-Q · %s ·\n" % (b, b, b, b, b))
+        want = self.old('brief_runs "$1"', b).stdout.decode().split()
+        self.assertEqual(runs.brief_runs(self.ctx, b), want)
+        self.assertEqual(want, ["r1", "term-L", "term-N"])
+
+    def test_run_by_start(self):
+        b = "handoffs/briefs/b.md"
+        e = 1796578020
+        st = time.strftime("%a_%b_%d_%H:%M:%S_%Y", time.gmtime(e))
+        self.rec("r1", "brief: %s\nspawned: %d\n" % (b, e - 100))
+        self.rec("r2", "brief: %s\nspawned: %d\n" % (b, e + 1))
+        self.rec("r3", "brief: %s\nspawned: %d\n" % (b, e + 2))
+        self.rec("r4", "brief: %s\nspawned: soon\n" % b)
+        self.assertEqual(runs.run_by_start(self.ctx, b, st), "r2")
+        self.assertEqual(runs.run_by_start(self.ctx, b, "bogus"), "")
+        self.assertEqual(runs.run_by_start(self.ctx, "nosuch", st), "")
+        os.unlink(os.path.join(self.state, "runs", "r1"))
+        os.unlink(os.path.join(self.state, "runs", "r2"))
+        self.assertEqual(runs.run_by_start(self.ctx, b, st), "r4", "spawned: soon counts as 0")
+
+    def test_cmd_run_set(self):
+        import contextlib
+        import io
+        f = os.path.join(self.state, "runs", "t1")
+        self.rec("t1", "run: t1\nverify_attempt: a1\n")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            codes = [runs.cmd_run_set(self.ctx, a) for a in (
+                ["nosuch", "k", "v"], ["--if"], ["--if", "k"], ["t1", "k"], ["bad name", "k", "v"], [],
+                ["--if", "k", "v"], ["--if", "verify_attempt", "zz", "t1", "verify_status", "failed"])]
+        self.assertEqual(codes, [4, 2, 2, 2, 4, 4, 4, 3])
+        self.assertFalse(os.path.exists(os.path.join(self.state, "runs", "nosuch")))
+        with open(f) as fh:
+            self.assertEqual(fh.read(), "run: t1\nverify_attempt: a1\n")
+        self.assertEqual(runs.cmd_run_set(self.ctx, ["--if", "verify_attempt", "a1", "t1", "verify_status", "passed",
+                                                     "k2", "two\nlines"]), 0)
+        self.assertEqual(runs.cmd_run_set(self.ctx, ["t1"]), 0)
+        with open(f) as fh:
+            self.assertEqual(fh.read(), "run: t1\nverify_attempt: a1\nverify_status: passed\nk2: two lines\n")
+
+    def test_close_refusals_without_host(self):
+        self.put("handoffs/OPEN.md", "Jarvis session: jt-1 · claude\n")
+        ctx = runs_ctx(self.root, host="")
+        for args, msg in (([], "usage: jarvis close <terminal>"), ([""], "usage: jarvis close <terminal>"),
+                          (["t-1"], "no host: run Jarvis in a Superset terminal, an Ultron session, a Rex tab or inside "
+                                    "tmux, or set JARVIS_HOST in handoffs/jarvis.conf")):
+            with self.assertRaises(Die) as e:
+                runs.cmd_close(ctx, args)
+            self.assertEqual(e.exception.msg, msg)
+        with self.assertRaises(Die) as e:
+            runs.cmd_close(self.ctx, ["jt-1"])
+        self.assertEqual(e.exception.msg, "jt-1 is Jarvis's own terminal")
+        with self.assertRaises(Die) as e:
+            runs.cmd_close(self.ctx, ["hl-0123456789abcdef"])
+        self.assertEqual(e.exception.msg, "hl-0123456789abcdef: no headless run of this checkout (nothing closed)")
+        self.assertEqual(os.listdir(os.path.join(self.state, "runs")), [])
+
+
+FAKE_HL = r'''import json, os, sys
+d = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(d, "calls.log"), "a") as fh:
+    fh.write(json.dumps(sys.argv[1:]) + "\n")
+with open(os.path.join(d, "control.json")) as fh:
+    c = json.load(fh)[sys.argv[1]]
+sys.stdout.write(c["out"] if isinstance(c["out"], str) else json.dumps(c["out"]))
+sys.exit(c["rc"])
+'''
+
+
+class HeadlessRunsTest(RunsBase):
+    """The headless branch against a fake jarvis-headless.py beside a fake lib/ (canned JSON, argv logged)."""
+
+    RUN = "hl-00000000000000aa"
+
+    def setUp(self):
+        RunsBase.setUp(self)
+        self.fb = self.path("fb")
+        os.makedirs(os.path.join(self.fb, "lib"))
+        with open(os.path.join(self.fb, "jarvis-headless.py"), "w") as fh:
+            fh.write(FAKE_HL)
+        self.ctx = runs_ctx(self.root, lib=os.path.join(self.fb, "lib"))
+        self.rec(self.RUN, "run: %s\nbrief: handoffs/briefs/b.md\nhost: headless\nstate: running\n" % self.RUN)
+        self.control = {"describe": {"rc": 0, "out": {"ok": True}}, "close": {"rc": 0, "out": {"ok": True}}}
+
+    def set(self, sub, rc, out):
+        self.control[sub] = {"rc": rc, "out": out}
+        with open(os.path.join(self.fb, "control.json"), "w") as fh:
+            json.dump(self.control, fh)
+
+    def calls(self):
+        with open(os.path.join(self.fb, "calls.log")) as fh:
+            return [json.loads(line) for line in fh]
+
+    def test_procs_declared_and_close(self):
+        self.assertEqual(runs.hl_py(self.ctx), os.path.join(self.fb, "jarvis-headless.py"))
+        cli = self.spawn("sleep", "30")
+        kid = self.spawn("sleep", "30", start_new_session=True)
+        other = self.spawn("sleep", "30", start_new_session=True)
+        st = {p.pid: procs.lstart_of(p.pid) for p in (cli, kid, other)}
+        self.set("describe", 0, {"ok": True, "cli": {"pid": cli.pid, "start": st[cli.pid], "alive": True},
+                                 "supervisor": {"pid": 5, "start": "x", "alive": False},
+                                 "descendants": [{"pid": kid.pid, "start": st[kid.pid], "role": "descendant"},
+                                                 {"pid": other.pid, "start": st[other.pid], "role": "descendant"}]})
+        self.assertEqual(runs.headless_procs(self.ctx, self.RUN), [
+            (str(cli.pid), st[cli.pid], "cli"), (str(kid.pid), st[kid.pid], "descendant"),
+            (str(other.pid), st[other.pid], "descendant")])
+        self.assertEqual(self.calls()[-1], ["describe", "--root", self.ctx.rootp, "--run=" + self.RUN])
+        self.assertEqual(runs.agent_procs(self.ctx, self.RUN), [
+            (str(cli.pid), st[cli.pid], self.RUN, "cli"), (str(kid.pid), st[kid.pid], self.RUN, "descendant"),
+            (str(other.pid), st[other.pid], self.RUN, "descendant")])
+        ho = self.put("handoffs/h.md", "# h\n## Processes left running\n- `pid %d` — a server\n- 99999999 — gone\n"
+                      "  * PID 7 x\n- pid: 8\n## Notes\n- %d\n" % (kid.pid, other.pid))
+        self.assertEqual(runs.declared_pids(ho), [str(kid.pid), "99999999", "7"])
+        self.assertEqual(runs.declared_pids(ho), bash_fn(RUNS_PRELUDE + 'declared_pids "$1"', self.root, ho).stdout.decode().split())
+        self.assertEqual(runs.headless_declared(self.ctx, self.RUN, "handoffs/h.md"), ["%d:%s" % (kid.pid, st[kid.pid])])
+        self.assertEqual(runs.headless_declared(self.ctx, self.RUN, "handoffs/none.md"), [])
+
+        # a merge: the helper closes it, keeping the declared descendant; the cap index entries go
+        jh = os.path.join(self.ctx.jhome, "headless-active")
+        os.makedirs(jh)
+        crc = cksum.crc(self.ctx.rootp)
+        for n in ("%d.%s.1" % (crc, self.RUN), "%d.%s.2" % (crc, self.RUN), "%d.hl-00000000000000bb.1" % crc, "9.%s.1" % self.RUN):
+            open(os.path.join(jh, n), "w").close()
+        ok, out = runs.stop_run(self.ctx, self.RUN, "merged", "merged abc1234", "handoffs/h.md")
+        self.assertEqual((ok, out), (True, "closed hl-00000 · kept pid %d (declared under Processes left running)" % kid.pid))
+        self.assertEqual(self.calls()[-1], ["close", "--root", self.ctx.rootp, "--run=" + self.RUN, "--grace=0", "--reap=1",
+                                            "--keep=%d:%s" % (kid.pid, st[kid.pid])])
+        self.assertEqual(sorted(os.listdir(jh)), sorted(["%d.hl-00000000000000bb.1" % crc, "9.%s.1" % self.RUN]))
+        s = records.RecordStore(self.state)
+        self.assertEqual([s.get(self.RUN, k) for k in ("state", "reason", "outcome", "headless_phase")],
+                         ["merged", "merged abc1234", out, "closed"])
+        self.assertRegex(s.get(self.RUN, "ended"), r"^[0-9]+$")
+        self.assertEqual(audit_lines(self.state), ["T close run=%s brief=handoffs/briefs/b.md run=%s result=ok" % (self.RUN, self.RUN)])
+        for p in (cli, kid, other):
+            self.assertIsNone(p.poll(), "the fake helper signals nothing")
+
+    def test_close_failures(self):
+        s = records.RecordStore(self.state)
+        self.set("close", 1, {"ok": False, "remaining": [{"pid": 11}, {"pid": 12}]})
+        self.assertEqual(runs.headless_close(self.ctx, self.RUN),
+                         (False, "pid 11, 12 still running after close; the run stays closing: close it again"))
+        ctx0 = runs_ctx(self.root, lib=os.path.join(self.fb, "lib"), JARVIS_REAP="0")
+        self.assertEqual(runs.headless_close(ctx0, self.RUN),
+                         (False, "pid 11, 12 still running after close (JARVIS_REAP=0); the run stays closing: close it again"))
+        self.assertEqual(self.calls()[-1][-1], "--reap=0")
+        self.set("close", 2, {"ok": False, "error": "invalid", "message": "boom"})
+        ok, out = runs.stop_run(self.ctx, self.RUN, "closed", "jarvis close")
+        self.assertEqual((ok, out), (False, "close FAILED for hl-00000: boom"))
+        self.assertEqual([s.get(self.RUN, k) for k in ("state", "outcome", "headless_phase", "ended")], ["running", out, "closing", ""])
+        self.assertEqual(audit_lines(self.state)[-1], "T close run=%s brief=handoffs/briefs/b.md run=%s result=FAILED: boom" % (self.RUN, self.RUN))
+        self.set("close", 3, "not json")
+        self.assertEqual(runs.headless_close(self.ctx, self.RUN), (False, "the headless helper gave no reason"))
+        self.assertEqual(runs.headless_close(self.ctx, "hl-00000000000000ff"),
+                         (False, "hl-00000000000000ff is not a headless run of this checkout"))
+
+
+class RunsBinTest(ProcTemp):
+    """jarvis close and _run-set through bin/jarvis (core_exec) in a throwaway repo with a fake host."""
+
+    def setUp(self):
+        Temp.setUp(self)
+        self.repo = self.path("repo")
+        subprocess.run(["git", "init", "-q", self.repo], check=True)
+        shutil.copytree(str(TPL / "handoffs"), os.path.join(self.repo, "handoffs"))
+        conf = os.path.join(self.repo, "handoffs/jarvis.conf")
+        with open(conf) as fh:
+            text = fh.read().replace("{{MAX_CLAUDE}}", "3").replace("{{AMBER}}", "50").replace("{{RED}}", "75")
+        with open(conf, "w") as fh:
+            fh.write(text + "\nJARVIS_HOST=fakeh\nJARVIS_STOP_GRACE=1\n")
+        os.makedirs(os.path.join(self.repo, "handoffs/bin/hosts"))
+        with open(os.path.join(self.repo, "handoffs/bin/hosts/fakeh.sh"), "w") as fh:
+            fh.write('fakeh_close() { echo "close $1" >> "$FAKE_LOG"; [ "$1" != fail-1 ] || { echo >&2; echo "jarvis: Error: no such terminal" >&2; return 1; }; }\n'
+                     'fakeh_list() { cat "$FAKE_LIST" 2>/dev/null; }\n')
+        self.write("handoffs/OPEN.md", "# Open\nJarvis session: jt-1 · claude/opus\n\n## Running workers\n"
+                   "- 12:00 · claude/opus high · term t-run1 · handoffs/briefs/b.md · x\n"
+                   "- 12:01 · codex/y · term t-legacy · handoffs/briefs/leg.md · y\n\n## Next\n- keep me\n")
+        self.write("handoffs/briefs/st.md", "# st\nstarted: 2026-12-06 12:00 · terminal: t-st\n")
+        os.makedirs(os.path.join(self.repo, "handoffs/.jarvis/runs"), exist_ok=True)
+        for d in ("home", "jh", "cc"):
+            os.makedirs(self.path(d))
+        self.env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.path("home"), "JARVIS_HOME": self.path("jh"),
+                    "CLAUDE_CONFIG_DIR": self.path("cc"), "JARVIS_MODELS_REFRESH_H": "0", "LANG": "C",
+                    "FAKE_LOG": self.path("fake.log"), "FAKE_LIST": self.path("fake.list")}
+        self.runs = os.path.join(self.repo, "handoffs/.jarvis/runs")
+
+    def write(self, rel, text):
+        p = os.path.join(self.repo, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as fh:
+            fh.write(text)
+
+    def jarvis(self, *args):
+        p = subprocess.run([BASH, "handoffs/bin/jarvis"] + list(args), cwd=self.repo, env=self.env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+        return p.returncode, p.stdout.decode(), p.stderr.decode()
+
+    def fake_log(self):
+        try:
+            with open(self.path("fake.log")) as fh:
+                return fh.read().splitlines()
+        except FileNotFoundError:
+            return []
+
+    def get(self, run, key):
+        return records.RecordStore(os.path.join(self.repo, "handoffs/.jarvis")).get(run, key)
+
+    def open_md(self):
+        with open(os.path.join(self.repo, "handoffs/OPEN.md")) as fh:
+            return fh.read()
+
+    def test_close_refusals(self):
+        self.assertEqual(self.jarvis("close"), (1, "", "jarvis: usage: jarvis close <terminal>\n"))
+        self.assertEqual(self.jarvis("close", "jt-1"), (1, "", "jarvis: jt-1 is Jarvis's own terminal\n"))
+        self.assertEqual(self.jarvis("close", "hl-0123456789abcdef"),
+                         (1, "", "jarvis: hl-0123456789abcdef: no headless run of this checkout (nothing closed)\n"))
+        self.assertEqual((self.fake_log(), os.listdir(self.runs)), ([], []))
+
+    def test_close_closes(self):
+        self.write("handoffs/.jarvis/runs/t-run1", "run: t-run1\nbrief: handoffs/briefs/b.md\nhost: fakeh\nstate: running\n")
+        self.write("handoffs/.jarvis/screen-t-run1", "frozen\n")
+        self.assertEqual(self.jarvis("close", "t-run"), (0, "closed t-run1 · dropped it from Running workers\n", ""))
+        self.assertEqual(self.fake_log(), ["close t-run1"])
+        self.assertEqual([self.get("t-run1", k) for k in ("state", "reason", "outcome")], ["closed", "jarvis close", "closed t-run1"])
+        self.assertRegex(self.get("t-run1", "ended"), r"^[0-9]+$")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "handoffs/.jarvis/screen-t-run1")))
+        self.assertNotIn("t-run1", self.open_md())
+        self.assertIn("term t-legacy", self.open_md())
+        self.assertEqual(audit_lines(os.path.join(self.repo, "handoffs/.jarvis")),
+                         ["T close run=t-run1 brief=handoffs/briefs/b.md terminal=t-run1 result=ok"])
+        # terminals from before the registry: the brief from the Running workers line, else a started: line
+        self.assertEqual(self.jarvis("close", "t-legacy")[0], 0)
+        self.assertEqual([self.get("t-legacy", k) for k in ("run", "brief", "host", "state")],
+                         ["t-legacy", "handoffs/briefs/leg.md", "fakeh", "closed"])
+        self.assertEqual(self.jarvis("close", "t-st")[:2], (0, "closed t-st · dropped it from Running workers\n"))
+        self.assertEqual(self.get("t-st", "brief"), "handoffs/briefs/st.md")
+        self.assertEqual(self.open_md(), "# Open\nJarvis session: jt-1 · claude/opus\n\n## Running workers\n\n## Next\n- keep me\n")
+
+    def test_close_failure_and_still_listed(self):
+        rc, out, err = self.jarvis("close", "fail-1")
+        self.assertEqual((rc, out, err), (1, "close FAILED for fail-1: Error: no such terminal\n", ""))
+        self.assertEqual([self.get("fail-1", k) for k in ("state", "outcome")], ["closed", out.rstrip("\n")])
+        self.assertEqual(audit_lines(os.path.join(self.repo, "handoffs/.jarvis"))[-1],
+                         "T close run=fail-1 brief=- terminal=fail-1 result=FAILED: Error: no such terminal")
+        self.write("handoffs/.jarvis/runs/t-run1", "run: t-run1\nbrief: handoffs/briefs/b.md\nstate: running\n")
+        with open(self.path("fake.list"), "w") as fh:
+            fh.write("other\nt-run1\n")
+        t = time.monotonic()
+        rc, out, err = self.jarvis("close", "t-run1")
+        self.assertEqual((rc, out), (0, "closed t-run1 · terminal t-run1 still listed after 1 s · dropped it from Running workers\n"))
+        self.assertGreaterEqual(time.monotonic() - t, 1.0, "it waited the grace")
+
+    def test_run_set(self):
+        self.write("handoffs/.jarvis/runs/t1", "run: t1\nverify_attempt: a1\n")
+        self.assertEqual(self.jarvis("_run-set", "nosuch", "k", "v")[0], 4)
+        self.assertEqual(self.jarvis("_run-set", "--if", "k")[0], 2)
+        self.assertEqual(self.jarvis("_run-set", "t1", "k")[0], 2)
+        self.assertEqual(self.jarvis("_run-set", "--if", "verify_attempt", "zz", "t1", "k", "v")[0], 3)
+        self.assertFalse(os.path.exists(os.path.join(self.runs, "nosuch")))
+        # the record's lock: perl's RUN_SET_PL takes the same kernel flock, so a holder of it blocks _run-set
+        with locks.FlockFile(os.path.join(self.repo, "handoffs/.jarvis/run-locks/t1.write-lock")):
+            p = subprocess.Popen([BASH, "handoffs/bin/jarvis", "_run-set", "t1", "verify_status", "running"], cwd=self.repo,
+                                 env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.procs.append(p)
+            time.sleep(1.0)
+            self.assertIsNone(p.poll(), "_run-set waits for the record's lock")
+        self.assertEqual(p.wait(timeout=20), 0)
+        self.assertEqual(self.get("t1", "verify_status"), "running")
+        rc = bash_fn('STATE=$1/handoffs/.jarvis; . "$L/runs.sh"; run_set t1 from_bash yes', self.repo).returncode
+        self.assertEqual((rc, self.get("t1", "from_bash")), (0, "yes"))
+
+    def test_bridge_ops_gone_and_runs_op(self):
+        rc, out, err = self.jarvis("_bridge", "brief-runs", "handoffs/briefs/b.md")
+        self.assertEqual((rc, err), (1, "jarvis: _bridge: no brief-runs\n"))
+        rc, out, err = self.jarvis("_bridge", "stop-run", "t-run1", "closed", "x")
+        self.assertEqual((rc, err), (1, "jarvis: _bridge: no stop-run\n"))
+        self.assertEqual(self.fake_log(), [])
+        self.write("handoffs/.jarvis/runs/t-run1", "run: t-run1\nbrief: handoffs/briefs/b.md\nstate: running\nspawned: 5\n")
+        self.assertEqual(self.jarvis("_core", "runs", "of", "handoffs/briefs/b.md"), (0, "t-run1\n", ""))
+        self.assertEqual(self.jarvis("_core", "runs", "brief-runs", "handoffs/briefs/b.md"), (0, "t-run1\n", ""))
+        self.assertEqual(self.jarvis("_core", "runs", "resolve", "t-r"), (0, "t-run1\n", ""))
+        self.assertEqual(self.jarvis("_core", "runs", "after-end", "Sun_Dec_6_17:27:00_2026", "1")[0], 0)
+        self.assertEqual(self.jarvis("_core", "runs", "after-end", "Sun_Dec_6_17:27:00_2026", "")[0], 1)
+        self.assertEqual(self.jarvis("_core", "runs", "nope")[0], 2)
 
 
 class ZZPycacheTest(unittest.TestCase):

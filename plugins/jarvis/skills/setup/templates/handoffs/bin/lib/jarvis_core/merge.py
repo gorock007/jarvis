@@ -1,13 +1,13 @@
 """jarvis merge: lib/merge.sh's cmd_merge, its output and exit codes unchanged, with the
 listed files a list end to end (a name with spaces, quotes, a leading - or any byte is one
-path). Closing the worker, its leftovers and its brief's runs go through the bridge until
-runs move here: _bridge brief-runs, stop-run and merge-leftovers."""
+path). Its brief's runs are closed by runs.py; what the worker left running is still bash's,
+over the bridge (_bridge merge-leftovers)."""
 import os
 import subprocess
 import sys
 import time
 
-from jarvis_core import Die, bridge, gitio, handoff, logs, openmd, records, textio
+from jarvis_core import Die, bridge, gitio, handoff, logs, openmd, records, runs as runreg, textio
 
 H = "handoffs"
 USAGE = ("usage: jarvis merge <handoffs/file.md> [--check] [-m msg] [--outcome clean|corrected|escalated|respawned "
@@ -211,11 +211,7 @@ def cmd_merge(ctx, args):
     paths = [p for p in paths if p not in skipped]
     skipped_s = "".join(" " + p for p in skipped)
     br = bridge.Bridge(ctx)
-    runs = []
-    if brief:
-        rc, out, err = br.run("brief-runs", brief)
-        sys.stderr.write(err)
-        runs = textio.words(out)
+    runs = runreg.brief_runs(ctx, brief) if brief else []
     if brief:
         openmd.drop(ctx.open, brief)
     openmd.drop(ctx.open, os.path.basename(ho))
@@ -284,11 +280,10 @@ def cmd_merge(ctx, args):
             # a terminal from before the registry gets a record, so the close is verified and kept
             if records.run_ok(r) and not os.path.isfile(store.path(r)):
                 store.update(r, [("run", r), ("brief", brief), ("host", ctx.host), ("state", "running")])
-            rc, out, err = br.run("stop-run", r, "merged", stop_detail, dest)
-            sys.stderr.write(err)
-            if rc != 0:
+            ok, out = runreg.stop_run(ctx, r, "merged", stop_detail, dest, br=br)
+            if not ok:
                 closed = 0
-            line += " · " + out.rstrip("\n")
+            line += " · " + out
     if outcome:
         rec = []
         for r in runs:
