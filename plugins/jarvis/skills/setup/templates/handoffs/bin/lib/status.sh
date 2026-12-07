@@ -26,6 +26,10 @@ cmd_start() {
   fi
   open_set "Jarvis session" "$me$who"
   mkdir -p "$STATE"
+  # a launch from another terminal: its hooks' stamp isn't this Jarvis's idle time
+  if ! lead_is_claude && lead_launch_stale; then
+    if lead_lock; then lead_stamp unknown; lead_unlock; else lead_stamp unknown; fi
+  fi
   provider_start_binding
   cmd_status
 }
@@ -247,6 +251,8 @@ lead_status() {
   launched=$(rec_get "$STATE/lead.launch" agent)
   [ -z "$launched" ] || [ "$launched" = "$a" ] \
     || echo "jarvis: the running Jarvis was started on $launched; $H/jarvis.conf now says $a — the user restarts it with handoffs/bin/jarvis lead"
+  ! lead_launch_stale \
+    || echo "jarvis: jarvis lead last started Jarvis in terminal $(short "$(rec_get "$STATE/lead.launch" terminal)"), not ${OPEN##*/}'s $(short "$(jarvis_terminal)"): its hooks don't reach this one, so its idle time is unknown — the user restarts it here with handoffs/bin/jarvis lead"
   case "$(lead_get reset)" in
     requested) echo "jarvis: the watcher sent it $(lead_attr CLEAR) and waits for a new session to confirm it: no clear until then" ;;
     unconfirmed) echo "jarvis: reset unconfirmed: after $(lead_attr CLEAR) its turns still came from the old session, so the watcher won't clear it again until jarvis lead restarts it" ;;

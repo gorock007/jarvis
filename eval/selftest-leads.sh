@@ -129,6 +129,33 @@ EOT
       $J watch --once >/dev/null; grep -q 'send .*--text /clear' "$FAKE_LOG" && grep -q 'send .*Fresh session.*You are Jarvis, on agy.*hl2.md' "$FAKE_LOG" \
         && grep -q ' cleared$' handoffs/.jarvis/lead.stamp && tail -n 1 handoffs/.jarvis/watch.log | grep -q "$(printf '\tcleared\thandoff\t1')"
       check "…idle 70 min after its Stop: agy's /clear, then the start prompt with the handoff; the idle clock restarts" $?
+      # the watcher's clear is no turn: idle stays unknown (never cleared again) until a real one
+      echo "$(( $(date +%s) - 70 * 60 )) cleared" > handoffs/.jarvis/lead.stamp; : > "$FAKE_LOG"
+      $J status | grep -qx 'jarvis: idle unknown; automatic clear disabled until turn signals arrive'; check "…a 70-min-old cleared stamp is unknown idle in status" $?
+      printf '# t\nstatus: done\nbrief: handoffs/briefs/l3.md\n## Files\n- x\n' > handoffs/hl3.md
+      $J watch --once >/dev/null; ! grep -q 'text /clear' "$FAKE_LOG" && grep -q 'send .*--text \[jarvis watch\] handoff handoffs/hl3.md' "$FAKE_LOG"
+      check "…and the watcher wakes it without another /clear" $?
+      lh PreInvocation </dev/null && lh Stop < "$here/hook-payloads/agy-stop.json" && grep -q ' stop$' handoffs/.jarvis/lead.stamp \
+        && echo "$(( $(date +%s) - 70 * 60 )) stop" > handoffs/.jarvis/lead.stamp; : > "$FAKE_LOG"
+      printf '# t\nstatus: done\nbrief: handoffs/briefs/l4.md\n## Files\n- x\n' > handoffs/hl4.md
+      $J watch --once >/dev/null; grep -q 'send .*--text /clear' "$FAKE_LOG" && grep -q ' cleared$' handoffs/.jarvis/lead.stamp
+      check "…after a real turn (working, then stop) 70 min ago, it clears again" $?
+      # a lead.launch from another terminal than OPEN.md's: its hooks aren't this Jarvis's
+      sed 's/^terminal: .*/terminal: other-t/' handoffs/.jarvis/lead.launch > handoffs/.jarvis/ll && mv handoffs/.jarvis/ll handoffs/.jarvis/lead.launch
+      echo "$(( $(date +%s) - 70 * 60 )) stop" > handoffs/.jarvis/lead.stamp; : > "$FAKE_LOG"
+      out=$($J status)
+      printf '%s' "$out" | grep -q "^jarvis: jarvis lead last started Jarvis in terminal other-t, not OPEN.md's jarvis-t: .*handoffs/bin/jarvis lead" \
+        && printf '%s' "$out" | grep -qx 'jarvis: idle unknown; automatic clear disabled until turn signals arrive' \
+        && ! printf '%s' "$out" | grep -q 'idle 70 min'
+      check "a lead.launch from another terminal: status names the mismatch, idle unknown" $?
+      printf '# t\nstatus: done\nbrief: handoffs/briefs/l1.md\n## Files\n- x\n' > handoffs/hl5.md
+      $J watch --once >/dev/null; ! grep -q 'text /clear' "$FAKE_LOG" && grep -q 'send .*--text \[jarvis watch\] handoff handoffs/hl5.md' "$FAKE_LOG"
+      check "…the watcher wakes it without a /clear" $?
+      $J start >/dev/null && grep -q ' unknown$' handoffs/.jarvis/lead.stamp; check "…jarvis start in this terminal resets the old launch's stop stamp to unknown" $?
+      sed 's/^terminal: .*/terminal: jarvis-t/' handoffs/.jarvis/lead.launch > handoffs/.jarvis/ll && mv handoffs/.jarvis/ll handoffs/.jarvis/lead.launch
+      echo "$(( $(date +%s) - 70 * 60 )) stop" > handoffs/.jarvis/lead.stamp
+      $J start >/dev/null && grep -q ' stop$' handoffs/.jarvis/lead.stamp; check "…a start in the launch's own terminal keeps its stamp" $?
+      echo "$(date +%s) cleared" > handoffs/.jarvis/lead.stamp
       FAKE_SCREEN='he said `RESOURCE_EXHAUSTED (code 429)` once' $J watch --once >/dev/null; [ ! -e handoffs/.jarvis/lead-limit ]; check "watch: a 429 quoted in backticks on Jarvis's screen isn't one" $?
       out=$(FAKE_SCREEN=$(printf 'Model unavailable (attempt 9/9)\n⚠ RESOURCE_EXHAUSTED (code 429)\n>') $J watch --once)
       printf '%s' "$out" | grep -q 'JARVIS IS LIMITED' && grep -qx 'source: screen' handoffs/.jarvis/lead-limit \

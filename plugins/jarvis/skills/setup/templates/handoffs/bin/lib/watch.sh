@@ -16,14 +16,15 @@ WATCH_READ_LINES=15   # the last rows watch_tick reads for every worker; detecti
 
 jarvis_idle_min() { # minutes since the Jarvis transcript last changed; empty if unknown
   local tp t k
-  # a non-Claude Jarvis: since its last stop (or the watcher's clear), from its hooks'
-  # stamp; mid-turn is 0; unknown (no stamp, an interrupt, a clear not yet confirmed, a
-  # stamp from the future) is empty, and nothing clears it
+  # a non-Claude Jarvis: since its last stop, from its hooks' stamp; mid-turn is 0;
+  # unknown (no stamp, an interrupt, the watcher's clear until a real turn follows it, a
+  # stamp from the future, a lead.launch from another terminal) is empty, and nothing clears it
   if ! lead_is_claude; then
+    ! lead_launch_stale || return
     [ -f "$STATE/lead.stamp" ] && read -r t k < "$STATE/lead.stamp" || return
     case "$t" in ""|*[!0-9]*) return ;; esac
     [ "$t" -le "$(now)" ] || return
-    case "$k" in working) echo 0 ;; stop|cleared) echo $(( ($(now) - t) / 60 )) ;; esac
+    case "$k" in working) echo 0 ;; stop) echo $(( ($(now) - t) / 60 )) ;; esac
     return
   fi
   have jq || return

@@ -155,6 +155,15 @@ lead_stamp() { # $1 = working | stop | cleared | unknown
 }
 lead_stamp_kind() { awk '{print $2; exit}' "$STATE/lead.stamp" 2>/dev/null; }
 
+# lead.launch from another terminal than OPEN.md's Jarvis session: its hooks aren't this
+# Jarvis's, so lead.stamp says nothing about it. Only when both are known and differ.
+lead_launch_stale() {
+  local t j
+  t=$(awk 'index($0, "terminal: ") == 1 {print substr($0, 11); exit}' "$STATE/lead.launch" 2>/dev/null)
+  j=$(jarvis_terminal)
+  [ -n "$t" ] && [ -n "$j" ] && [ "$t" != "$j" ]
+}
+
 lead_get() { rec_get "$STATE/lead.state" "$1"; }
 lead_put() { # key value [key value…]: written to a temp file, then moved
   local tmp k v
@@ -313,18 +322,20 @@ lead_prepare_opencode() {
 
 # ---------------------------------------------------------------- the watcher's clear
 
-# Whether the watcher may clear it now: its last event a stop (or the last clear) $1+ min
-# ago, no clear still unconfirmed or half-sent, not limited. Unknown idle never clears.
+# Whether the watcher may clear it now: its last event a stop $1+ min ago (a clear needs a
+# real turn after it before the next), its launch this terminal's, no clear still
+# unconfirmed or half-sent, not limited. Unknown idle never clears.
 lead_clearable() { # $1 = idle minutes
-  case "$(lead_stamp_kind)" in stop|cleared) ;; *) return 1 ;; esac
+  case "$(lead_stamp_kind)" in stop) ;; *) return 1 ;; esac
+  ! lead_launch_stale || return 1
   [ -n "$1" ] && [ "$1" -ge "$JARVIS_IDLE_MIN" ] || return 1
   [ -z "$(lead_get reset)" ] && [ -z "$(lead_get prompt)" ] && [ ! -f "$STATE/lead-limit" ]
 }
 
 # The watcher's clear, with the batch: 0 = sent (the batch is used), 1 = keep the batch
 # for a later tick, 2 = not clearable after all (wake it the plain way). $1 = idle min,
-# $2 = events, $3 = kinds. same-session (agy): its /clear, the stamp restarts the idle
-# clock. new-root (codex, opencode): the clear is only requested; a turn from a new root
+# $2 = events, $3 = kinds. same-session (agy): its /clear, stamped cleared: idle is unknown
+# until a real turn (working, then stop) follows it. new-root (codex, opencode): the clear is only requested; a turn from a new root
 # session confirms it (hook_lead), and until then nothing is cleared again.
 lead_reset() {
   local a clear old line

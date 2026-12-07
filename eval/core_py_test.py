@@ -4511,6 +4511,22 @@ class WatchTickTest(TickBase):
                 env = dict(os.environ, JARVIS_LEAD_AGENT="codex")
                 p = bash_fn(WATCH_PRELUDE + "jarvis_idle_min", self.root, self.ctx.root, self.ctx.rootp, env=env, check=False)
                 self.assertEqual(got, p.stdout.decode().rstrip("\n"))
+                if text and text.endswith(" cleared\n"):
+                    self.assertEqual(got, "", "the watcher's clear is no turn: unknown until a real one")
+        # lead.launch: its terminal against OPEN.md's Jarvis session (jt); a mismatch is unknown idle
+        write(stamp, "%d stop\n" % (self.now - 125))
+        launch = os.path.join(self.state, "lead.launch")
+        for body, want in (("agent: codex\nterminal: jt\ngeneration: g\n", "2"), ("agent: codex\nterminal: other-t\ngeneration: g\n", ""),
+                           ("agent: codex\nterminal: \ngeneration: g\n", "2"), (None, "2")):
+            with self.subTest(launch=body):
+                if body is None:
+                    os.unlink(launch)
+                else:
+                    write(launch, body)
+                got = watch.jarvis_idle_min(self.ctx)
+                env = dict(os.environ, JARVIS_LEAD_AGENT="codex")
+                p = bash_fn(WATCH_PRELUDE + "jarvis_idle_min", self.root, self.ctx.root, self.ctx.rootp, env=env, check=False)
+                self.assertEqual((got, p.stdout.decode().rstrip("\n")), (want, want))
         self.config(JARVIS_LEAD_AGENT="")
         self.assertEqual(watch.jarvis_idle_min(self.ctx), "", "no session.json")
         self.claude_idle(70)

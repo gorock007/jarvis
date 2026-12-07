@@ -919,12 +919,26 @@ def watch_worker(t, line, active):
                             "worker %s's screen hasn't changed in %d min and it has no handoff — read its terminal" % (who, stale))
 
 
+def lead_launch_stale(ctx):
+    """lead.sh's lead_launch_stale: lead.launch names another terminal than OPEN.md's Jarvis
+    session, so its hooks aren't this Jarvis's. Only when both are known and differ."""
+    try:
+        t = records.value_of(textio.read_lines(os.path.join(ctx.state, "lead.launch")), "terminal") or ""
+    except OSError:
+        t = ""
+    j = openmd.jarvis_terminal(ctx.open)
+    return bool(t and j and t != j)
+
+
 def jarvis_idle_min(ctx):
     """Minutes since Jarvis last worked, as text; "" when unknown. A non-Claude Jarvis: since its
-    last stop (or the watcher's clear), from its hooks' lead.stamp, mid-turn 0, and unknown for
-    no stamp, an interrupt or one from the future. Claude: since its transcript last changed."""
+    last stop, from its hooks' lead.stamp, mid-turn 0, and unknown for no stamp, an interrupt,
+    the watcher's clear until a real turn follows it, one from the future, or a lead.launch from
+    another terminal. Claude: since its transcript last changed."""
     now = _now()
     if not caps.lead_is_claude(ctx):
+        if lead_launch_stale(ctx):
+            return ""
         try:
             text = textio.read_text(os.path.join(ctx.state, "lead.stamp"))
         except OSError:
@@ -937,7 +951,7 @@ def jarvis_idle_min(ctx):
             return ""
         if kind == "working":
             return "0"
-        if kind in ("stop", "cleared"):
+        if kind == "stop":
             return str(_div(now - int(stamp), 60))
         return ""
     try:
