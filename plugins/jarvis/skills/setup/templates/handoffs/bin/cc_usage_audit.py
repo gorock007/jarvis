@@ -8,12 +8,14 @@ gaps, subagents, headless/hook sessions, what each turn was doing, and your
 peak 5-hour burn.
 
 Local only: no network calls, nothing leaves your machine. Python 3.8+, no
-dependencies.
+dependencies. Beside it, jarvis-usage.py (when present) adds the report's multi-CLI
+fields from the checkout's telemetry ledger: by_agent_model_role, ratios, coverage,
+limits, sources.
 
 Vendored into Jarvis from https://github.com/gorock007/cc-usage-audit (MIT), with
 Jarvis role, worker/brief, run-outcome and subscription-reading aggregates.
 """
-import argparse, collections, datetime as dt, glob, json, os, re, statistics, sys
+import argparse, collections, datetime as dt, glob, importlib.util, json, os, re, statistics, sys
 
 # USD per million tokens: input, output, cache read, cache write 5m, cache write 1h.
 # Check https://docs.claude.com/en/docs/about-claude/pricing and override with
@@ -119,7 +121,7 @@ def load_file(path, since, prices):
             if prev:
                 tools = prev["tools"] + tools
             reqs[rid] = {"t": ts(d["timestamp"]), "model": m.get("model"), "u": u, "tools": tools,
-                         "sidechain": bool(d.get("isSidechain"))}
+                         "sidechain": bool(d.get("isSidechain")), "rid": rid}
     out = []
     for r in sorted(reqs.values(), key=lambda r: r["t"]):
         u = r["u"]
@@ -134,7 +136,7 @@ def load_file(path, since, prices):
             cost = {"in": inp * p[0] / 1e6, "out": outp * p[1] / 1e6, "read": cr * p[2] / 1e6,
                     "write": (w5 * p[3] + w1 * p[4]) / 1e6}
         r.update(model_key=key, priced=bool(p), ctx=inp + cr + w5 + w1, write_tokens=w5 + w1,
-                 cost=cost, usd=sum(cost.values()))
+                 cost=cost, usd=sum(cost.values()), tokens=(inp, outp, cr, w5 + w1))
         out.append(r)
     if out:
         meta["first_t"], meta["last_t"] = out[0]["t"], out[-1]["t"]
@@ -402,12 +404,19 @@ def main():
     ap.add_argument("--test-regex", default=DEFAULT_TEST_RE,
                     help="regex identifying test commands whose failed results are counted")
     ap.add_argument("--json", action="store_true", help="print the aggregates as JSON instead of text")
+    ap.add_argument("--now", help="ISO date/time standing for now (reproducible reports)")
+    ap.add_argument("--lead-agent", help="the agent Jarvis runs on (its cost is unpriced unless claude)")
     a = ap.parse_args()
 
     prices = dict(PRICES)
     if a.prices:
         prices.update({k: tuple(v) for k, v in json.load(open(a.prices)).items()})
-    now = dt.datetime.now(dt.timezone.utc)
+    try:
+        now = ts(a.now) if a.now else dt.datetime.now(dt.timezone.utc)
+    except ValueError:
+        sys.exit("--now takes an ISO date/time")
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=dt.timezone.utc)
     since = ts(a.since) if a.since else now - dt.timedelta(days=a.days)
     if since.tzinfo is None:
         since = since.replace(tzinfo=dt.timezone.utc)
@@ -422,13 +431,23 @@ def main():
     except re.error as e:
         sys.exit(f"--test-regex is invalid: {e}")
 
-    if not os.path.isdir(a.root):
-        sys.exit(f"No transcripts at {a.root}")
+    # No transcript folder is an empty Claude dataset (a repo whose agents are all others);
+    # one that can't be read, or isn't a folder, is a diagnostic.
+    claude_status, projects = "present", []
+    if not os.path.lexists(a.root):
+        claude_status = "absent"
+    elif not os.path.isdir(a.root):
+        sys.exit("cc_usage_audit: the transcript root (--root) is not a directory")
+    else:
+        try:
+            projects = sorted(os.listdir(a.root))
+        except OSError as e:
+            sys.exit("cc_usage_audit: the transcript root (--root) is unreadable: %s" % (e.strerror or "error").lower())
 
     sessions, reqs = [], []
     cutoff = since.timestamp() - 3600
     proj_alias = {}
-    for proj in sorted(os.listdir(a.root)):
+    for proj in projects:
         pdir = os.path.join(a.root, proj)
         if not os.path.isdir(pdir) or (a.project and not a.all_projects and
                                       not any(p.lower() in proj.lower() for p in a.project)):
@@ -489,8 +508,8 @@ def main():
             sessions.append(s)
             reqs.extend(s["reqs"])
 
-    if not reqs:
-        sys.exit("No requests in that period.")
+    if claude_status == "present" and not reqs:
+        claude_status = "empty"
     reqs.sort(key=lambda r: r["t"])
     total = sum(r["usd"] for r in reqs)
     unpriced = collections.Counter(r["model"] for r in reqs if not r["priced"])
@@ -578,7 +597,7 @@ def main():
     for r in reqs:
         buckets[r["t"].replace(minute=r["t"].minute // 10 * 10, second=0, microsecond=0)].add(
             r["session"]["id"] + (r.get("agent_id") or ""))
-    peak_conc = max(len(v) for v in buckets.values())
+    peak_conc = max((len(v) for v in buckets.values()), default=0)
     R["peak_window_usd"] = best
     R["peak_window"] = [best_span[0].isoformat(), best_span[1].isoformat()] if best_span else None
     R["peak_concurrent_sessions_10min"] = peak_conc
@@ -681,11 +700,45 @@ def main():
                           "max_ctx": max(r["ctx"] for r in s["reqs"]), "prompt": s["prompt"]} for s in top]
     R["unpriced_models"] = dict(unpriced)
     R["period"] = [since.isoformat(), until.isoformat()]
+    R.update(unified(a, sessions, since, until, now, claude_status))
 
     if a.json:
         print(json.dumps(R, indent=2, default=str))
         return
     report(R, reqs, sessions, a)
+
+_USAGE = []
+
+def usage_module():
+    """jarvis-usage.py beside this file, loaded by file name (no bytecode written), or None."""
+    if not _USAGE:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jarvis-usage.py")
+        mod = None
+        if os.path.isfile(path):
+            sys.dont_write_bytecode = True
+            spec = importlib.util.spec_from_file_location("jarvis_usage", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        _USAGE.append(mod)
+    return _USAGE[0]
+
+def unified(a, sessions, since, until, now, claude_status):
+    """jarvis-usage.py's multi-CLI fields, given this audit's Claude requests (none if it is missing)."""
+    mod = usage_module()
+    if mod is None:
+        return {}
+    ms = lambda t: int(t.timestamp() * 1000)
+    requests = []
+    for s in sessions:
+        first = s["first_t"] or min(r["t"] for r in s["reqs"])
+        for r in s["reqs"]:
+            inp, outp, cr, cw = r["tokens"]
+            requests.append({"session": s["id"], "agent_id": r.get("agent_id") or "", "rid": r.get("rid"),
+                             "t_ms": ms(r["t"]), "first_ms": ms(first), "model": r["model_key"], "role": s["role"],
+                             "brief": s["brief"], "input_tokens": inp, "output_tokens": outp, "cache_read_tokens": cr,
+                             "cache_write_tokens": cw, "usd": r["usd"] if r["priced"] else None})
+    return mod.build(a.repo_root or "", ms(since), ms(until) + 1, ms(now), {"status": claude_status, "requests": requests},
+                     all_projects=a.all_projects, lead_agent=a.lead_agent)
 
 def report(R, reqs, sessions, a):
     total = R["total_usd"]
@@ -799,6 +852,8 @@ def report(R, reqs, sessions, a):
 
     if R["unpriced_models"]:
         print(f"\nNot priced (add them with --prices): {dict(R['unpriced_models'])}")
+    if "by_agent_model_role" in R:
+        print(usage_module().render(R))
     print()
 
 if __name__ == "__main__":

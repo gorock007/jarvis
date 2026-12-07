@@ -175,6 +175,8 @@ grep -q '^install.sh set this repo up for workers on claude, codex, agy, opencod
 for f in jarvis jarvis-lock.pl jarvis-headless.py jev.sh; do [ -x "$R/handoffs/bin/$f" ] || false; done; check "handoffs/bin/jarvis, jarvis-lock.pl, jarvis-headless.py and jev.sh are executable" $?
 (cd "$TPL/handoffs" && find . -type f ! -name .DS_Store) | while IFS= read -r f; do [ -f "$R/handoffs/$f" ] || exit 1; done; check "every template file under handoffs/ is there, lib/ and the .gitkeeps included" $?
 cmp -s "$TPL/handoffs/bin/lib/lead.sh" "$R/handoffs/bin/lib/lead.sh" && cmp -s "$TPL/handoffs/bin/jarvis" "$R/handoffs/bin/jarvis"; check "…copied unchanged" $?
+rc=0; for f in jarvis-telemetry.py lib/telemetry.sh jarvis-usage.py; do cmp -s "$TPL/handoffs/bin/$f" "$R/handoffs/bin/$f" || rc=1; done
+check "…the telemetry and usage helpers too (jarvis-telemetry.py, lib/telemetry.sh, jarvis-usage.py)" $rc
 [ ! -e "$R/handoffs/skills" ]; check "a Claude lead gets no handoffs/skills/ copy" $?
 jq -S . "$TPL/.claude/settings.json" > "$tmp/want.json" && jq -S . "$R/.claude/settings.json" | cmp -s - "$tmp/want.json"; check ".claude/settings.json is the template (no file there before)" $?
 cmp -s "$TPL/.claude/agents/scout.md" "$R/.claude/agents/scout.md" && cmp -s "$TPL/.claude/agents/diff-reviewer.md" "$R/.claude/agents/diff-reviewer.md"; check ".claude/agents/ copied" $?
@@ -360,13 +362,14 @@ only merge reviewer. A 429 from Google leaves you silent; the watcher says so
 in its terminal and `jarvis status` shows it. What you lose: the jarvis:run
 skill'"'"'s `references/hosts.md`, "Jarvis on agy".'
 # oldrepo <fakes>: a fresh install made to look like one set up with jarvis 1.0 and since
-# customised: no lead support in bin/, an older jarvis.conf with values of its own, the old
+# customised: no lead support or telemetry helpers in bin/, an older jarvis.conf with values of its own, the old
 # role paragraph and a project rule in AGENTS.md, CLAUDE.md and JARVIS.md without section
 # 11's lines, an older brief template, a lib file the plugin dropped, a host of its own
 oldrepo() {
   newrepo "Makefile=test:"; inst "$1" --yes --host tmux || return 1
   strip_marks AGENTS.md CLAUDE.md handoffs/JARVIS.md
-  rm -f "$R/handoffs/bin/lib/lead.sh" "$R/handoffs/bin/lib/jarvis_core/models.py" "$R/handoffs/bin/lead-opencode.mjs" "$R/handoffs/bin/jarvis-headless.py"
+  rm -f "$R/handoffs/bin/lib/lead.sh" "$R/handoffs/bin/lib/jarvis_core/models.py" "$R/handoffs/bin/lead-opencode.mjs" "$R/handoffs/bin/jarvis-headless.py" \
+    "$R/handoffs/bin/jarvis-telemetry.py" "$R/handoffs/bin/lib/telemetry.sh" "$R/handoffs/bin/jarvis-usage.py"
   echo '# a module 1.0 had' > "$R/handoffs/bin/lib/retired.sh"
   printf '#!/usr/bin/env bash\necho jarvis 1.0\n' > "$R/handoffs/bin/jarvis"
   mkdir -p "$R/handoffs/bin/hosts" && echo '# my host' > "$R/handoffs/bin/hosts/mine.sh"
@@ -409,6 +412,8 @@ cmp -s "$TPL/handoffs/bin/jarvis" "$R/handoffs/bin/jarvis" && [ -x "$R/handoffs/
   && [ -x "$R/handoffs/bin/jarvis-lock.pl" ] && [ -x "$R/handoffs/bin/jev.sh" ]; check "bin/jarvis and lead-opencode.mjs copied, modes kept" $?
 cmp -s "$TPL/handoffs/bin/jarvis-headless.py" "$R/handoffs/bin/jarvis-headless.py" && [ -x "$R/handoffs/bin/jarvis-headless.py" ] \
   && said 'handoffs/bin/jarvis-headless.py — created'; check "jarvis-headless.py added, executable; the host stays tmux" $?
+rc=0; for f in jarvis-telemetry.py lib/telemetry.sh jarvis-usage.py; do cmp -s "$TPL/handoffs/bin/$f" "$R/handoffs/bin/$f" && said "handoffs/bin/$f — created" || rc=1; done
+check "the telemetry and usage helpers added unchanged (jarvis-telemetry.py, lib/telemetry.sh, jarvis-usage.py)" $rc
 [ "$(cat "$R/handoffs/bin/hosts/mine.sh")" = '# my host' ]; check "handoffs/bin/hosts/ left alone" $?
 conf JARVIS_MAX_CLAUDE=5 && conf JARVIS_MAX_OPUS=1 && conf JARVIS_AMBER=40 && conf JARVIS_RED=70 && conf JARVIS_IDLE_MIN=30 && conf JARVIS_HOST=tmux \
   && conf 'JARVIS_LOCK_e2e="host 2"   # our own suite' && conf '# JARVIS_PENDING_SEC=180       # a spawn holds its slot this long'; check "jarvis.conf: every value of its own kept, as it was" $?
