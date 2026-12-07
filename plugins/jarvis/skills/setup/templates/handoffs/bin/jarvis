@@ -124,7 +124,7 @@ fi
 
 # the turn hooks of Claude Code, Codex, OpenCode and agy workers: lib/event-hook.sh, before config and host; silent, exit 0
 # shellcheck disable=SC1091
-[ "${1:-} ${2:-}" = "hook event" ] && { [ -r "$JARVIS_LIB/event-hook.sh" ] && . "$JARVIS_LIB/event-hook.sh"; exit 0; }
+[ "${1:-} ${2:-}" = "hook event" ] && { [ ! -r "$JARVIS_LIB/telemetry.sh" ] || . "$JARVIS_LIB/telemetry.sh"; [ -r "$JARVIS_LIB/event-hook.sh" ] && . "$JARVIS_LIB/event-hook.sh"; exit 0; }
 
 # spawn's leased part says it started, first thing, so spawn_leased tells its exit (its
 # own message already printed) from a lease that was never taken
@@ -229,7 +229,7 @@ HOST=$(host_pick)
 # shellcheck disable=SC1090
 [ -n "$HOST" ] && [ -f "$BIN/hosts/$HOST.sh" ] && . "$BIN/hosts/$HOST.sh"
 # shellcheck disable=SC1090
-for JARVIS_M in band status spawn leftovers runs merge doctor budget watch fable hooks usage lock; do . "$JARVIS_LIB/$JARVIS_M.sh" || exit 1; done
+for JARVIS_M in telemetry band status spawn leftovers runs merge doctor budget watch fable hooks usage lock; do . "$JARVIS_LIB/$JARVIS_M.sh" || exit 1; done
 
 # ---------------------------------------------------------------- main
 
@@ -244,7 +244,7 @@ case "$cmd" in
   lessons) exec python3 -I "$BIN/jarvis-lessons.py" "$@" ;;
   sessions) core_exec sessions ;; # lib/jarvis_core/caps.py
   _claim) core_exec claim "$@" ;; # spawn's cap check, run by jarvis-lock.pl under the spawn lease: lib/jarvis_core/caps.py
-  band) cmd_band ;;
+  band) cmd_band "$@" ;;
   spawn) cmd_spawn "$@" ;;
   _spawn) # spawn's leased part, run by jarvis-lock.pl under this checkout's spawn lease
     [ "${JARVIS_SPAWN_LEASE:-}" = "$ROOTP" ] || die "_spawn is jarvis spawn's own; use jarvis spawn"
