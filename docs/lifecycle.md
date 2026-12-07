@@ -14,7 +14,7 @@ never touched. `jarvis status` ends with a `doctor:` line when there's
 something to act on.
 
 **Workers have budgets.** Each running Claude worker gets 90 working
-minutes (time its screen changed), about $15 of estimated cost, 300k of
+minutes (time its screen changed), about $15 of estimated cost, 600k of
 context, 6 failed test runs and 2 attempts per brief. Codex, OpenCode and agy
 workers get minutes and attempts. Past one, `jarvis watch` types a single
 message into the worker's terminal asking for a partial handoff. If it keeps

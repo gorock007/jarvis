@@ -206,6 +206,7 @@ tick; [ "$(asks "$u1")" = 0 ]; check "the transcript is read at most every JARVI
 setkv "$(budfile "$u1")" measured 0; tick
 grep -q "terminal $u1 --text \[jarvis\] Budget reached (usd: \$2.2/\$2)" "$FAKE_LOG"; check "\$2.2 with the subagent's share: the usd budget trips" $?
 jq -e '[.files | keys[]] | length == 2' "$(budfile "$u1").json" >/dev/null; check "…each transcript has its own offset in budget/<run>.json" $?
+J budget "$u1" | grep -Eq ' · ctx [0-9]+k/600k · '; check "no ctx= in the brief: the default context budget is 600k" $?
 
 mk c1 claude claude-opus-5-5 "ctx=100k"
 J spawn handoffs/briefs/c1.md >/dev/null 2>&1; c1=$(tid c1); worker c1 "$c1" sc1

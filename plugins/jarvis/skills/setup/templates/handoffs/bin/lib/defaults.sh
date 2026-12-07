@@ -30,7 +30,7 @@ JARVIS_BUSY_STALL_MIN=45 # mid-turn (last hook event: working) and unchanged thi
 JARVIS_FASTPATH="trust edit nudge"  # remove a word to disable it; empty = wake Jarvis as before
 JARVIS_BUDGET_MIN=90     # a worker's working minutes (watcher ticks its screen changed in)
 JARVIS_BUDGET_USD=15     # its API-equivalent estimate, subagents included
-JARVIS_BUDGET_CTX=300000 # its last turn's context
+JARVIS_BUDGET_CTX=600000 # its last turn's context
 JARVIS_BUDGET_TESTS=6    # its failed test runs
 JARVIS_BUDGET_ATTEMPTS=2 # runs per brief before a respawn needs --after
 JARVIS_BUDGET_SEC=300    # the watcher reads a worker's transcript at most this often

@@ -300,7 +300,7 @@ see "Headless workers".
 | --- | --- | --- |
 | `min` | 90 | **Working minutes**: watcher ticks in which the worker's screen changed. A worker idle at its prompt, such as one waiting for answers, adds nothing. |
 | `usd` | 15 | An API-equivalent estimate of its transcripts, subagents included (list prices, not a bill) |
-| `ctx` | 300000 | The context of its last turn |
+| `ctx` | 600000 | The context of its last turn |
 | `tests` | 6 | Failed test runs, counted as `jarvis usage` counts them |
 | `attempts` | 2 | Runs of one brief, in any state: a per-brief limit, checked at spawn |
 
@@ -347,7 +347,7 @@ authorization is used, so a refusal costs neither.
 `jarvis status` shows each running worker's use on one line:
 
 ```
-      budget: 42m/90m working (1h50m since spawn) · $6.1/$15 · ctx 180k/300k · tests 1/6
+      budget: 42m/90m working (1h50m since spawn) · $6.1/$15 · ctx 180k/600k · tests 1/6
 ```
 
 An item over its limit says `(over)`, followed by `asked for a partial
@@ -895,7 +895,7 @@ All in `handoffs/jarvis.conf`:
 | --- | --- | --- |
 | `JARVIS_BUDGET_MIN` | `90` | Working minutes before the ask |
 | `JARVIS_BUDGET_USD` | `15` | Estimated dollars (API-equivalent) |
-| `JARVIS_BUDGET_CTX` | `300000` | Context tokens of the last turn |
+| `JARVIS_BUDGET_CTX` | `600000` | Context tokens of the last turn |
 | `JARVIS_BUDGET_TESTS` | `6` | Failed test runs |
 | `JARVIS_BUDGET_ATTEMPTS` | `2` | Runs per brief. A brief's `budget:` line overrides all five. |
 | `JARVIS_BUDGET_SEC` | `300` | How often the watcher reads a worker's transcript |

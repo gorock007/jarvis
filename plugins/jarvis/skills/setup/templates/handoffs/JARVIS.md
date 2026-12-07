@@ -104,7 +104,7 @@ on another agent".
   meets a running worker's, or can't be read (`JARVIS_OVERLAP=refuse` makes
   that a refusal). Queue the brief under **To-do** or narrow the scopes. Write
   the row as paths only, with any note in parentheses after its path.
-- **Budgets:** each worker has 90 working minutes, $15 est., 300k context,
+- **Budgets:** each worker has 90 working minutes, $15 est., 600k context,
   6 failed test runs and 2 attempts per brief (`jarvis.conf`; a brief's
   `budget:` line overrides them). Past one, the watcher asks it once for a
   partial handoff, then presses Escape; nothing is closed. You get a
@@ -114,7 +114,7 @@ on another agent".
   when the work is on track.
 - **One brief per phase.** A worker does one phase and hands off. The next
   phase gets a fresh worker spawned with `--after <that handoff>`. Don't
-  let one session carry the whole job into 300k of context.
+  let one session carry the whole job into 600k of context.
 - **Effort:** `claude-opus-5-5` at `medium` for a tightly fenced brief,
   `high` otherwise. `sonnet` for mechanical work that OpenCode can't take.
 - **Subagents** default to Sonnet (`CLAUDE_CODE_SUBAGENT_MODEL` in

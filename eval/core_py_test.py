@@ -4048,7 +4048,7 @@ class WatchTickTest(TickBase):
     def test_budget_for_real(self):
         """watch_tick → budget.budget_tick itself: working time counted, the ask typed, its event batched."""
         self.real_budget = True
-        self.config(JARVIS_BUDGET_MIN="1", JARVIS_BUDGET_USD="15", JARVIS_BUDGET_CTX="300000", JARVIS_BUDGET_TESTS="6",
+        self.config(JARVIS_BUDGET_MIN="1", JARVIS_BUDGET_USD="15", JARVIS_BUDGET_CTX="600000", JARVIS_BUDGET_TESTS="6",
                     JARVIS_BUDGET_ATTEMPTS="2", JARVIS_BUDGET_SEC="300", JARVIS_BUDGET_GRACE_MIN="10")
         self.br.screens[self.RUN] = "busy"
         bs = records.RecordStore(self.state, "budget")
@@ -4556,7 +4556,7 @@ class BudgetTest(WatchBase):
     RUN = "w1"
     HL = "hl-0123456789abcdef"
     BRIEF = "handoffs/briefs/w.md"
-    CFG = {"JARVIS_BUDGET_MIN": "90", "JARVIS_BUDGET_USD": "15", "JARVIS_BUDGET_CTX": "300000", "JARVIS_BUDGET_TESTS": "6",
+    CFG = {"JARVIS_BUDGET_MIN": "90", "JARVIS_BUDGET_USD": "15", "JARVIS_BUDGET_CTX": "600000", "JARVIS_BUDGET_TESTS": "6",
            "JARVIS_BUDGET_ATTEMPTS": "2", "JARVIS_BUDGET_SEC": "300", "JARVIS_BUDGET_GRACE_MIN": "10", "JARVIS_WATCH_SEC": "60"}
 
     def setUp(self):
@@ -4611,7 +4611,7 @@ class BudgetTest(WatchBase):
 
     def test_limits(self):
         L = budget.limits
-        self.assertEqual(L(self.ctx, self.BRIEF), {"min": "90", "usd": "15", "ctx": "300000", "tests": "6", "attempts": "2"})
+        self.assertEqual(L(self.ctx, self.BRIEF), {"min": "90", "usd": "15", "ctx": "600000", "tests": "6", "attempts": "2"})
         write(os.path.join(self.root, self.BRIEF), "# w\nbudget: min=120 usd=25 ctx=350k bogus=1 tests=x attempts=3\nbudget: min=1\n## Goal\nbudget: min=2\n")
         self.assertEqual(L(self.ctx, self.BRIEF), {"min": "120", "usd": "25", "ctx": "350000", "tests": "6", "attempts": "3"})
         self.record(self.RUN, limits="usd=30 min=200")
@@ -4660,7 +4660,7 @@ class BudgetTest(WatchBase):
     # -- use and format
 
     def test_fmt_reached_parity_with_awk(self):
-        cases = [("usd", "6.05", "15"), ("usd", "6.15", "15.50"), ("usd", "0", "15"), ("ctx", "180499", "300000"),
+        cases = [("usd", "6.05", "15"), ("usd", "6.15", "15.50"), ("usd", "0", "15"), ("ctx", "180499", "600000"),
                  ("ctx", "180500", "350000"), ("ctx", "999", "1499"), ("min", "42", "90"), ("tests", "1", "6")]
         for k, u, lim in cases:
             prog = {"usd": 'printf "$%.1f/$%s", u, l', "ctx": 'printf "%dk/%dk", u / 1000 + 0.5, l / 1000 + 0.5'}.get(k)
@@ -4670,9 +4670,9 @@ class BudgetTest(WatchBase):
             else:
                 want = ("%sm/%sm" if k == "min" else "%s/%s") % (u, lim)
             self.assertEqual(budget.fmt(k, {k: u}, {k: lim}), want, (k, u, lim))
-        lims = {"min": "90", "usd": "15", "ctx": "300000", "tests": "6"}
+        lims = {"min": "90", "usd": "15", "ctx": "600000", "tests": "6"}
         self.assertIsNone(budget.reached({"min": "89", "usd": "", "ctx": "", "tests": ""}, lims))
-        self.assertEqual(budget.reached({"min": "10", "usd": "15.0", "ctx": "400000", "tests": ""}, lims), "usd: $15.0/$15")
+        self.assertEqual(budget.reached({"min": "10", "usd": "15.0", "ctx": "700000", "tests": ""}, lims), "usd: $15.0/$15")
         self.assertEqual(budget.reached({"min": "90", "usd": "20", "ctx": "", "tests": ""}, lims), "min: 90m/90m", "min first")
         self.assertEqual(budget.reached({"min": "0", "usd": "", "ctx": "", "tests": "6"}, lims), "tests: 6/6")
         self.assertEqual(budget.fmt("usd", {"usd": ""}, lims), "$0.0/$15", "unread shows 0")
@@ -4684,7 +4684,7 @@ class BudgetTest(WatchBase):
         self.record(self.RUN, budget_asked="0", paused="60")
         line = budget.format_line(self.ctx, self.RUN)
         hm = lambda e: time.strftime("%H:%M", time.localtime(e))  # noqa: E731
-        self.assertEqual(line, "2m/90m working (1h00m since spawn) · $6.1/$15 · ctx 180k/300k · tests 7/6 (over) · "
+        self.assertEqual(line, "2m/90m working (1h00m since spawn) · $6.1/$15 · ctx 180k/600k · tests 7/6 (over) · "
                                "asked for a partial handoff %s · paused %s" % (hm(0), hm(60)))
         self.record("c1", run="c1", brief=self.BRIEF, agent="codex", state="running", spawned=str(self.now))
         self.assertEqual(budget.usage(self.ctx, "c1")[0], {"min": "0", "usd": "", "ctx": "", "tests": ""})

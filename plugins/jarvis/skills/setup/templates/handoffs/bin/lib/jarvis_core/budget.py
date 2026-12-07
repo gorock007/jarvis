@@ -314,7 +314,7 @@ def _hm(epoch):
 
 
 def format_line(ctx, run):
-    """budget_line: "42m/90m working (1h50m since spawn) · $6.1/$15 · ctx 180k/300k · tests 1/6" """
+    """budget_line: "42m/90m working (1h50m since spawn) · $6.1/$15 · ctx 180k/600k · tests 1/6" """
     rs = runs.store(ctx)
     hl = runs.hl_is(ctx, run)
     if hl:
