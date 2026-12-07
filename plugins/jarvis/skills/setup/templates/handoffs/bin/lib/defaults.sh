@@ -15,6 +15,10 @@ JARVIS_ACTIVE_MIN=10     # a session busy, or updated this many minutes ago, is 
 JARVIS_PENDING_SEC=180   # a spawn counts this long, or until its session record appears
 JARVIS_AMBER=50          # 5-hour % that turns the band amber
 JARVIS_RED=75            # 5-hour % that turns it red
+# Advisory-only minutes, validated by the provider reader after config is loaded.
+JARVIS_PROVIDER_COOLDOWN_MIN=15
+JARVIS_PROVIDER_QUOTA_COOLDOWN_MIN=60
+JARVIS_PROVIDER_DECAY_MIN=30
 JARVIS_STALE_MIN=30      # a reading older than this, its window not reset, is treated as amber
 JARVIS_BURN_MIN=20       # the burn rate is the 5-hour % used over this many minutes
 JARVIS_BURN_AMBER=15     # points per JARVIS_BURN_MIN that turn the band amber whatever the projection

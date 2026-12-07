@@ -2862,7 +2862,7 @@ class CapsBinTest(CapsBase):
                               "  (OPEN.md here: Jarvis + 1 running Claude worker(s))\n"
                               "idle, open more than 8 h (they burn nothing; close the ones you're done with yourself — jarvis never stops them):\n"
                               "  pid %d · ~/o2 · open 10h00m · last active 9h00m ago\n" % (busy, ("s%d" % busy)[:8], old))
-        self.assertEqual(self.jarvis("band", env=env)[1], "amber unknown band, treated as amber: jq not installed\n")
+        self.assertEqual(self.jarvis("band", "--claude", env=env)[1], "amber unknown band, treated as amber: jq not installed\n")
         for p in (busy,):
             os.unlink(self.path("cc/sessions/%d.json" % p))
         self.put(self.root, "handoffs/OPEN.md", "# Open\nJarvis session: jt-1\n\n## Running workers\n")
@@ -3537,6 +3537,100 @@ class WatchBase(ProcTemp):
         except Die as e:
             rc, err = e.code, "jarvis: %s\n" % e.msg
         return rc, out.getvalue(), err
+
+
+class ProviderWatchTest(WatchBase):
+    def setUp(self):
+        super().setUp()
+        from types import SimpleNamespace
+        self.ctx = SimpleNamespace(rootp=self.root, state=self.state, jhome=os.path.join(self.tmp,"home"), lib=str(LIB))
+        spec = importlib.util.spec_from_file_location("watch_test_telemetry", LIB.parent / "jarvis-telemetry.py")
+        self.tm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.tm)
+        self.patch = unittest.mock.patch.dict(runs._TELEMETRY, {"mod":self.tm})
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+        self.at = int(time.time()*1000)-10000
+        self.emit({"event":"run.start","source":"registry","role":"worker","native_run":"worker-a","agent":"codex",
+                   "model":"model-a","binding":{"spawned_epoch":self.at//1000}})
+        self.emit({"event":"invocation.start","native_run":"worker-a","generation":"gen-a","invocation":1})
+
+    def emit(self, payload):
+        return self.tm.Ledger(self.root,self.ctx.jhome,now_ms=self.at).emit(payload)
+
+    def limits(self):
+        return [e for e in self.tm.read_events(self.root)["events"] if e["event"]=="provider.limit"]
+
+    def observe(self, text="rate_limit_exceeded (429)", ok=True, **kw):
+        watch.provider_observe(self.ctx,text,ok,"codex","model-a",native_run="worker-a",**kw)
+
+    def test_frozen_screen_empty_failed_and_rearm(self):
+        self.observe()
+        first = self.limits()
+        self.assertEqual(len(first),1)
+        self.observe(); self.observe("",False); self.observe("all fine",False); self.observe("   "); self.observe()
+        self.assertEqual(self.limits(),first)
+        self.observe("working on the task")
+        self.observe()
+        self.assertEqual(len(self.limits()),2)
+        # The state holds hashes/identity and first timestamps, never the captured text.
+        state = list(Path(self.state).glob("provider-episode-*.json"))
+        self.assertEqual(len(state),1)
+        self.assertNotIn("rate_limit",state[0].read_text())
+        mirror = self.tm.read_events(self.root,scope="machine",jarvis_home=self.ctx.jhome)
+        self.assertTrue(mirror["ok"])
+        self.assertEqual(len(mirror["events"]),2)
+
+    def test_new_turn_invocation_and_stderr(self):
+        self.observe()
+        self.emit({"transition":"working","native_run":"worker-a","generation":"gen-a","turn_id":"turn-new"})
+        self.observe()
+        self.assertEqual(len(self.limits()),2)
+        self.at += 1000
+        self.emit({"event":"invocation.start","native_run":"worker-a","generation":"gen-b","invocation":2})
+        self.observe(invocation="1")
+        self.assertEqual(len(self.limits()),2)
+        self.observe(invocation="2",evidence="stderr")
+        self.assertEqual(len(self.limits()),3)
+        self.assertEqual(self.limits()[-1]["limit"]["evidence"],"stderr")
+        self.assertEqual(self.limits()[-1]["invocation"],2)
+
+    def test_quotes_tools_and_agent_specific_matching(self):
+        for text in ('`rate_limit_exceeded (429)`', '> rate_limit_exceeded (429)', '"rate_limit_exceeded (429)"',
+                     '```text\nrate_limit_exceeded (429)\n```', '~~~\nrate_limit_exceeded (429)\n~~~',
+                     'curl: unexpected status 429', 'tool output:\nrate_limit_exceeded (429)',
+                     '• Ran curl test.invalid\nunexpected status 429', '⏺ Bash(curl test.invalid)\nunexpected status 429',
+                     'HTTPError: unexpected status 429', 'example: rate_limit_exceeded (429)', '429', 'HTTP 429',
+                     'The error says "rate_limit_exceeded (429)"', "The error says 'rate_limit_exceeded (429)'"):
+            self.assertEqual(watch.provider_errors("codex",text),{},text)
+        for agent,text in (("codex","You've hit your usage limit. Try again tomorrow"),
+                           ("agy","RESOURCE_EXHAUSTED (code 429)"),("opencode","too many requests"),
+                           ("claude","You've hit your limit · resets 5pm")):
+            self.assertTrue(watch.provider_errors(agent,text),agent)
+        self.assertFalse(watch.provider_errors("unknown","rate_limit_exceeded (429)"))
+        a = watch.provider_errors("codex","rate_limit_exceeded retry in 50 seconds")
+        b = watch.provider_errors("codex","rate_limit_exceeded retry in 49 seconds")
+        self.assertEqual(a,b)
+
+    def test_pure_episode_does_not_rearm_on_failed_new_turn(self):
+        err = watch.provider_errors("codex","rate_limit_exceeded (429)")
+        state, rows = watch.provider_episode(None,["r",1,"g","t"],err,True,True,1000)
+        self.assertEqual(len(rows),1)
+        unchanged, rows = watch.provider_episode(state,["r",2,"g2","t2"],err,False,True,2000)
+        self.assertEqual((unchanged,rows),(state,[]))
+        _, rows = watch.provider_episode(state,["r",2,"g2","t2"],err,True,True,3000)
+        self.assertEqual(len(rows),1)
+
+    def test_lead_screen_uses_separate_episode_state(self):
+        self.emit({"event":"run.start","role":"lead","agent":"codex","source":"registry",
+                   "binding":{"verified":True,"lead_generation":"lead-generation"}})
+        Path(self.state,"lead-limit").write_text("source: hook\nt: 123\n")
+        for _ in range(2):
+            watch.provider_observe(self.ctx,"rate_limit_exceeded (429)",True,"codex",lead_generation="lead-generation")
+        self.assertEqual(len(self.limits()),1)
+        watch.provider_observe(self.ctx,"working",True,"codex",lead_generation="lead-generation")
+        self.assertEqual(Path(self.state,"lead-limit").read_text(),"source: hook\nt: 123\n")
+        self.assertFalse(Path(self.state,"watch.pending").exists())
 
 
 class WatchHandoffTest(WatchBase):

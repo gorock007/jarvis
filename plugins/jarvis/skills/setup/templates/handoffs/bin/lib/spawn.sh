@@ -63,7 +63,7 @@ cmd_spawn() {
   # Fable: never without the user's authorization for this brief, --force or not; never
   # in the red band even with it; amber allows an authorized one
   if [ "$canon" = fable ]; then
-    [ "$b" = red ] && fable_refuse "$brief" - "spawn: red band" "band is red: fable is off even when authorized. New top-tier work goes to Codex: worker: codex, model: gpt-6-astra"
+    [ "$b" = red ] && fable_refuse "$brief" - "spawn: red band" "band is red: fable is off even when authorized. $(provider_availability "$worker" "$model"). $(provider_availability codex gpt-6-astra)"
     [ "$worker" = claude ] && [ "$HOST" = superset ] && [ -z "$JARVIS_FABLE_SUPERSET_AGENT" ] && fable_refuse "$brief" - "spawn: superset has no fable agent config" "$FABLE_SUPERSET_MSG"
     fable_find "$brief" || fable_refuse "$brief" - "spawn: $FABLE_WHY" "$(fable_needs "$brief") [$FABLE_WHY]"
   fi
@@ -73,7 +73,7 @@ cmd_spawn() {
   fi
 
   if [ "$worker" = claude ] && [ $force = 0 ]; then
-    [ "$b" = red ] && [ "$tier" != other ] && die "band is red: new $tier-tier work goes to Codex (gpt-6-astra / gpt-5.6-sol). Edit the header, or --force"
+    [ "$b" = red ] && [ "$tier" != other ] && die "band is red: new $tier-tier work requires another route. Edit the header, or --force. $(provider_availability "$worker" "$model"). $(provider_availability codex gpt-6-astra)"
   fi
 
   # a brief that blew its budget or used its attempts waits until Jarvis has read why
@@ -230,6 +230,7 @@ spawn_go() { # $1 brief, $2 worker, $3 model, $4 effort, $5 canon, $6 force, $7 
     prompt="$prompt You work in your own git worktree, \`$SPAWN_CWD\` (your cwd), started from commit \`$(short "$WT_BASE")\`: edit files only there. The brief and your handoff live in the main checkout: read \`$ROOT/$brief\` and write your handoff into \`$ROOT/handoffs/\`, listing paths relative to the repo root. Never run git commands that change state, in either checkout."
   fi
   # taken before the host starts the agent, so the agent's own start time is never earlier
+  provider_advice "$worker" "$model"
   spawned=$(now)
   # shellcheck disable=SC2034 # read by lib/host-tmux.sh
   SPAWN_BRIEF=$brief   # for a host that writes the launch line (tmux): not exported

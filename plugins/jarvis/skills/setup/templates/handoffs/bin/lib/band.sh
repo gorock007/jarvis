@@ -80,4 +80,51 @@ usage_burn() {
     }'
 }
 
-cmd_band() { band | tr '\t' ' '; }
+# Presentation only: no caller of band()/caps consumes this reducer.
+provider_report() { # $1 format, $2 legacy band line, remaining query flags
+  local format=$1 legacy=$2
+  shift 2
+  have python3 && [ -f "${JARVIS_LIB%/lib}/jarvis-provider.py" ] || return 1
+  python3 -I -B "${JARVIS_LIB%/lib}/jarvis-provider.py" \
+    --root "$ROOTP" --home "$JHOME" --state "$STATE" --format "$format" \
+    --band "${legacy%%$TAB*}" --reason "${legacy#*$TAB}" --stale "$JARVIS_STALE_MIN" \
+    --cooldown="${JARVIS_PROVIDER_COOLDOWN_MIN-15}" \
+    --quota-cooldown="${JARVIS_PROVIDER_QUOTA_COOLDOWN_MIN-60}" \
+    --decay="${JARVIS_PROVIDER_DECAY_MIN-30}" "$@"
+}
+
+provider_advice() { # warnings never refuse or alter a launch
+  provider_report advice "$(band)" --agent="$1" --model="${2:-}" >&2 \
+    || echo 'jarvis spawn: provider warning: unknown · telemetry unavailable · expires unknown · source unknown' >&2
+  return 0
+}
+
+provider_availability() {
+  provider_report availability "$(band)" --agent="$1" --model="${2:-}" \
+    || echo 'route availability: unknown (telemetry unavailable); quota is not guaranteed'
+  return 0
+}
+
+provider_status() {
+  provider_report status "$1" || printf 'claude caps: %s · stale/unknown-activity (provider telemetry unavailable) · %s\n' "${1%%$TAB*}" "${1#*$TAB}"
+}
+
+cmd_band() {
+  local legacy
+  case "$#:${1:-}" in 0:|1:--claude|1:--json) ;; *) echo 'usage: jarvis band [--claude | --json]' >&2; return 2 ;; esac
+  legacy=$(band)
+  case "${1:-}" in
+    --claude) printf '%s\n' "$legacy" | tr '\t' ' ' ;;
+    --json)
+      provider_report json "$legacy" || {
+        if have jq; then
+          jq -n --arg b "${legacy%%$TAB*}" --arg r "${legacy#*$TAB}" \
+            '{schema:1,claude_enforcement:{band:$b,reason:$r},claude_tap:{state:"stale/unknown-activity",reason:"provider telemetry unavailable"},providers:[],coverage:{warnings:["provider_unavailable"]}}'
+        else
+          printf '%s\n' '{"schema":1,"claude_enforcement":{"band":"amber","reason":"unknown band, treated as amber: jq not installed"},"claude_tap":{"state":"stale/unknown-activity","reason":"provider telemetry unavailable"},"providers":[],"coverage":{"warnings":["provider_unavailable"]}}'
+        fi
+      } ;;
+    *) printf '%s\n' "$legacy" | tr '\t' ' '
+       provider_report lines "$legacy" || echo 'providers: unknown · telemetry unavailable' ;;
+  esac
+}

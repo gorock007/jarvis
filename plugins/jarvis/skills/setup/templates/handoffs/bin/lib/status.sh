@@ -26,6 +26,7 @@ cmd_start() {
   fi
   open_set "Jarvis session" "$me$who"
   mkdir -p "$STATE"
+  provider_start_binding
   cmd_status
 }
 
@@ -48,7 +49,36 @@ start_external() { # $1 = " · agent/model" of a non-Claude lead (or ""), then c
     rm -f "$STATE/lead.external.json"
   fi
   echo "Jarvis session: external (headless host): workers run without terminals. Nothing wakes or clears this Jarvis automatically and no terminal ownership is checked: the watcher's alerts wait in jarvis status until jarvis watch --ack <token>"
+  provider_start_binding
   cmd_status
+}
+
+# The explicit start command establishes identity; it does not invent a turn.
+provider_start_binding() {
+  local a g sid assoc m
+  [ "${JARVIS_ROLE:-}" != worker ] && have jq || return 0
+  a=$(lead_agent); m=$(lead_model); assoc=$(jarvis_terminal)
+  if [ "$a" = claude ]; then
+    sid=${CLAUDE_CODE_SESSION_ID:-}
+    [ -n "$sid" ] && [ -n "$assoc" ] || return 0
+    tm_json s:event run.start s:source registry s:role lead s:agent claude \
+      j:binding "$(jq -cn --arg s "$sid" --arg a "$assoc" '{verified:true,native_session:$s,association:$a}')" | telemetry_emit
+  else
+    g=$(rec_get "$STATE/lead.launch" generation)
+    if [ -n "$g" ]; then
+      [ "$(rec_get "$STATE/lead.launch" agent)" = "$a" ] || return 0
+    else
+      # Repeated explicit starts on the same external association are idempotent.
+      g=$(rec_get "$STATE/provider-lead-start" generation)
+      if [ -z "$g" ] || [ "$(rec_get "$STATE/provider-lead-start" agent)" != "$a" ] \
+         || [ "$(rec_get "$STATE/provider-lead-start" association)" != "$assoc" ]; then
+        g="start-$(now)-$$"
+        printf 'agent: %s\nassociation: %s\ngeneration: %s\n' "$a" "$assoc" "$g" > "$STATE/provider-lead-start"
+      fi
+    fi
+    tm_json s:event run.start s:source registry s:role lead s:agent "$a" s:model "$m" s:model_source launch \
+      j:binding "$(jq -cn --arg g "$g" '{verified:true,lead_generation:$g}')" | telemetry_emit
+  fi
 }
 
 cmd_status() {
@@ -58,9 +88,10 @@ cmd_status() {
   [ -z "$TEAM_CONF" ] || team_line
 
   b=$(band)
-  printf 'band: %s\n' "$(printf '%s' "$b" | tr '\t' ' ' | sed 's/ /: /')"
+  telemetry_sync_runs
+  provider_status "$b"
   case "$(printf '%s' "$b" | cut -f1)" in
-    green|amber|red) open_set "Usage band" "$(printf '%s' "$b" | cut -f1) ($(printf '%s' "$b" | cut -f2 | cut -d, -f1), $(date +%H:%M))" ;;
+    green|amber|red) open_set "Usage band" "$(printf '%s' "$b" | cut -f1) (Claude: $(printf '%s' "$b" | cut -f2 | cut -d, -f1), $(date +%H:%M))" ;;
   esac
 
   # every active Claude session on the machine, from Claude Code's session records
@@ -343,7 +374,7 @@ item. Finished notes go to `jarvis log`, not here. Team mode: this is one
 person's notes file, and each teammate's Jarvis keeps its own.
 
 Jarvis session: <terminal id — `handoffs/bin/jarvis start` writes it>
-Usage band: <green | amber | red> — `handoffs/bin/jarvis status` writes it from the statusline reading
+Usage band: <green | amber | red> — Claude; `handoffs/bin/jarvis status` writes it from the statusline reading
 
 ## Questions for the user
 

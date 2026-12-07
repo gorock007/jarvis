@@ -560,6 +560,139 @@ def _stderr_tail(d):
                      for i in _result_items(d, "stderr_tail"))
 
 
+# Provider telemetry is independent of watch.seen, lead-limit, and wake decisions.
+# Raw screens stay in this call; only normalized kind/code and a digest are emitted.
+_PROVIDER_CODES = ("RESOURCE_EXHAUSTED", "insufficient_quota", "quota_exceeded", "credits_exhausted",
+                   "rate_limit_exceeded", "RATE_LIMITED", "TOO_MANY_REQUESTS")
+_PROVIDER_PATTERNS = {
+    "agy": r"RESOURCE_EXHAUSTED\s*\(code 429\)|quota (?:exceeded|exhausted)|out of credits",
+    "codex": r"you['’]ve hit your usage limit|usage_limit_exceeded|rate_limit_exceeded|rate limit (?:reached|exceeded)|quota exceeded|insufficient_quota|unexpected status 429",
+    "opencode": r"too many requests|rate_limit_exceeded|rate limit (?:reached|exceeded)|quota (?:exceeded|exhausted)|insufficient_quota|usage limit (?:reached|exceeded)|you['’]ve hit your usage limit",
+    "claude": r"you['’]ve hit your (?:usage )?limit|usage limit (?:reached|exceeded)|rate_limit_exceeded|rate limit (?:reached|exceeded)|credit balance is too low|out of credits",
+}
+
+
+def provider_errors(agent, screen):
+    """Conservative CLI-specific matches; examples and subprocess failures are not quota proof."""
+    import hashlib
+    rx = _PROVIDER_PATTERNS.get(agent)
+    if rx is None:
+        return {}
+    found, fence, tool = {}, None, False
+    for raw in screen.splitlines():
+        line = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw).strip()
+        if line.startswith(("```", "~~~")):
+            marker = line[:3]
+            fence = None if fence == marker else marker if fence is None else fence
+            continue
+        if not line:
+            tool = False
+            continue
+        if re.search(r"^(?:[•●⏺]\s*)?(?:[$>]\s*(?:curl|wget|python|node|npm|pip)|(?:tool|bash|shell|exec)(?: output| result| call|:|\()|ran\s+(?:curl|wget|python|node|npm|pip))", line, re.I):
+            tool = True
+        if fence or tool or "`" in line or line.startswith((">", '\"', "'")):
+            continue
+        if re.search(r"\"[^\"\n]*\"|(?<!\w)'[^'\n]*'(?!\w)", line):
+            continue
+        if re.search(r"\b(?:curl|wget|fetch|HTTPError|subprocess|tool output|tool result|example)\b", line, re.I):
+            continue
+        if not re.search(rx, line, re.I):
+            continue
+        code = next((c for c in _PROVIDER_CODES if c.lower() in line.lower()), None)
+        kind = "credits" if re.search(r"credits|credit balance", line, re.I) else "quota" if re.search(r"quota|RESOURCE_EXHAUSTED|usage.limit|hit your", line, re.I) else "rate"
+        code = code or ("credits_exhausted" if kind == "credits" else "quota_exceeded" if kind == "quota" else "RATE_LIMITED")
+        normalized = re.sub(r"\d+", "#", " ".join(line.lower().split()))
+        fingerprint = hashlib.sha256(normalized.encode()).hexdigest()
+        found[fingerprint] = {"kind": kind, "code": code, "status_code": 429 if re.search(r"\b429\b", line) else None}
+    return found
+
+
+def provider_episode(previous, identity, errors, read_ok, nonempty, now):
+    """Pure freeze/rearm transition; unreadable/empty captures never change state."""
+    if not read_ok or not nonempty:
+        return previous, []
+    old = previous if isinstance(previous, dict) and previous.get("identity") == identity else {}
+    active = old.get("active", {})
+    current, emitted = {}, []
+    for fingerprint, limit in errors.items():
+        at = active.get(fingerprint, now)
+        current[fingerprint] = at
+        if fingerprint not in active:
+            emitted.append((fingerprint, at, limit))
+    return {"identity": identity, "active": current, "sequence": old.get("sequence", 0) + bool(emitted)}, emitted
+
+
+def provider_observe(ctx, screen, read_ok, agent, model=None, native_run=None, lead_generation=None,
+                     invocation=None, evidence="screen"):
+    """Best-effort writer using the captured screen and Phase A's validated local identity.
+    Persist episodes separately so restarting the watcher does not renew a frozen error.
+    """
+    import hashlib
+    try:
+        tm = runs.telemetry_module(ctx)
+        if tm is None or not read_ok or not screen.strip():
+            return
+        rows = tm.read_events(ctx.rootp)["events"]
+        candidates = [e for e in rows if e["event"] == "run.start" and
+                      ((native_run and e.get("native_run") == native_run) or
+                       (lead_generation and e.get("role") == "lead" and e.get("generation") == lead_generation))]
+        if not candidates:
+            return
+        reg = max(candidates, key=lambda e: e["observed_at_ms"])
+        own = sorted((e for e in rows if e.get("run_id") == reg["run_id"]), key=lambda e: e["observed_at_ms"])
+        if any(e["event"] == "run.end" for e in own):
+            return
+        gen, inv, turn = reg.get("generation"), reg.get("invocation"), None
+        for e in own:
+            if e["event"] == "invocation.start":
+                gen, inv, turn = e.get("generation"), e.get("invocation"), None
+            if e["event"] == "turn.start":
+                turn = e.get("turn_id")
+            if e["event"] == "model.observed":
+                model = e.get("model")
+        if invocation is not None and str(invocation) != str(inv):
+            return  # stale headless result must not be attached to the next invocation
+        identity = [reg["run_id"], inv, gen, turn, evidence]
+        name = hashlib.sha256(json.dumps([reg["run_id"], evidence]).encode()).hexdigest()
+        path = os.path.join(ctx.state, "provider-episode-" + name + ".json")
+        import fcntl
+        fd = os.open(path + ".lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    previous = json.load(f)
+            except (OSError, ValueError):
+                previous = None
+            now = int(time.time() * 1000)
+            state, emitted = provider_episode(previous, identity, provider_errors(agent, screen), True, True, now)
+            for fingerprint, at, limit in emitted:
+                payload = {"event": "provider.limit", "source": "watch", "quality": "inferred",
+                           "run_id": reg["run_id"], "agent": agent, "model": model, "generation": gen,
+                           "invocation": inv, "turn_id": turn, "observed_at_ms": at,
+                           "source_key": tm.digest("provider-screen", identity, fingerprint, at, state["sequence"]),
+                           "limit": dict(limit, evidence=evidence)}
+                if native_run:
+                    payload["native_run"] = native_run
+                else:
+                    payload["binding"] = {"lead_generation": lead_generation}
+                result = tm.Ledger(ctx.rootp, ctx.jhome or None, hook=True).emit(payload)
+                if not result.get("ok"):
+                    return
+            if state != previous:
+                fsutil.atomic_replace(path, json.dumps(state) + "\n")
+    except Exception:  # telemetry must not change watcher actions or wakes
+        return
+
+
+def provider_lead_cli():
+    """Called by watch.sh after its one screen capture; no extra host read."""
+    from types import SimpleNamespace
+    root, state, home, lib, agent, model, generation, ok = sys.argv[1:]
+    ctx = SimpleNamespace(rootp=root, state=state, jhome=home, lib=lib)
+    provider_observe(ctx, sys.stdin.read(), ok == "0", agent, model, lead_generation=generation)
+
+
 def watch_headless(t, run):
     """A headless worker, each tick, from its supervisor's record rather than a screen:
     - its exit with no handoff since this invocation began: one alert per invocation, then,
@@ -590,6 +723,11 @@ def watch_headless(t, run):
         st = rs.get(run, "spawned")
     if not _DIGITS.fullmatch(st):
         st = "0"
+    provider_text = "\n".join(item.get("text", "") for item in _result_items(d, "diagnostics")
+                              if isinstance(item, dict) and item.get("kind") == "quota" and isinstance(item.get("text"), str))
+    provider_text += "\n" + _stderr_tail(d)
+    provider_observe(ctx, provider_text, True, rs.get(run, "agent"), rs.get(run, "model"),
+                     native_run=run, invocation=inv, evidence="stderr")
     if _diag_count(d, "quota") > 0 or grep(t.pat.limit, _stderr_tail(d)):
         watch_once(t, "limit %s %s" % (run, inv), "limit", "usage limit in worker %s (its CLI reported it) — read its log" % who)
     if _diag_count(d, "permission") > 0:
@@ -696,7 +834,9 @@ def watch_worker(t, line, active):
             t.kinds += " budget"
         watch_headless(t, run)
         return
-    tail = prompt_guard.screen_text(br.host("read", run, pat.read_lines)[1])
+    screen_rc, screen_raw, _ = br.host("read", run, pat.read_lines)
+    tail = prompt_guard.screen_text(screen_raw)
+    provider_observe(ctx, tail, screen_rc == 0, rs.get(run, "agent"), rs.get(run, "model"), native_run=run)
     b = budget.budget_tick(ctx, br, run, tail)
     if b:
         t.events += b

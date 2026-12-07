@@ -389,6 +389,413 @@ out=$(J C sessions 2>&1); [ $? != 0 ] && printf '%s' "$out" | grep -q 'give a wh
 sed -i.bak '$d' "$tmp/C/handoffs/jarvis.conf" && rm -f "$tmp/C/handoffs/jarvis.conf.bak"
 reset
 
+echo "provider reducer and tap diagnosis"
+PROVIDER_TEST_BASH="$BASH" "${JARVIS_TEST_PYTHON:-python3}" -I -B - "$tpl/handoffs/bin" "$tmp/provider" <<'PYTEST'
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import unittest
+
+BIN = Path(sys.argv[1]).resolve()
+BASE = Path(sys.argv[2])
+spec = importlib.util.spec_from_file_location("provider", BIN / "jarvis-provider.py")
+p = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(p)
+tm = p.telemetry()
+N = 2000000000000
+
+
+class Provider(unittest.TestCase):
+    def setUp(self):
+        self.root = BASE / self._testMethodName
+        self.home = self.root / "home"
+        self.state = self.root / "handoffs/.jarvis"
+        self.home.mkdir(parents=True)
+        self.state.mkdir(parents=True)
+
+    def e(self, event="provider.limit", at=N, agent="codex", **kw):
+        row = dict(event=event, observed_at_ms=at, agent=agent, run_id="run-a", checkout_id="checkout-a",
+                   invocation=1, generation="g1", model="model-a", source="headless", quality="observed")
+        if event == "provider.limit":
+            row["limit"] = dict(kind="rate", code="RATE_LIMITED", status_code=429, evidence="structured")
+        row.update(kw)
+        return tm.normalize(row, at)
+
+    def reduced(self, rows, at=N, **kw):
+        return p.reduce_providers(rows, at, **kw)
+
+    def one(self, rows, at=N, **kw):
+        return self.reduced(rows, at, **kw)[0]
+
+    def mirror(self, rows, local=()):
+        for directory, data in ((self.home / "telemetry", [tm.mirror_event(e) for e in rows]),
+                                (self.state / "telemetry", local)):
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "write.lock").touch()
+            (directory / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in data))
+
+    def report(self, now=N, **kw):
+        return p.report(self.root, self.home, self.state, now, "red", "weekly/burn reason", **kw)
+
+    def reading(self, age=0):
+        return {"ts": (N-age)//1000, "five_hour": {"used_percentage": 90, "resets_at": N//1000+3600}}
+
+    def tap(self, rows=(), reading=None, error="missing", at=N, **kw):
+        return p.tap_state(rows, reading, error, at, **kw)
+
+    def activity(self, at=N, kind="request", **kw):
+        return self.e("claude.activity", at, "claude", activity={"kind": kind, "evidence_at_ms": at}, **kw)
+
+    def callback(self, at=N, status="saved", **kw):
+        return self.e("tap.observed", at, "claude", tap={"received_at_ms": at, "valid_window": status=="saved",
+                      "save_status": status, "error_code": "write" if status=="failed" else None}, **kw)
+
+    def test_cooldown_and_decay_boundaries(self):
+        e = self.e()
+        for delta, band in ((0,"red"), (899999,"red"), (900000,"amber"), (2699999,"amber"), (2700000,"green")):
+            self.assertEqual(self.one([e], N+delta)["band"], band)
+        for kind in ("quota", "credits"):
+            e["limit"]["kind"] = kind
+            self.assertEqual(self.one([e], N+3599999)["band"], "red")
+            self.assertEqual(self.one([e], N+3600000)["band"], "amber")
+            r = self.one([e], N+5400000)
+            self.assertEqual(r["band"], "green")
+            self.assertEqual(r["last_failure"]["kind"], kind)
+            self.assertEqual(r["recovery"], "unverified")
+
+    def test_quota_code_and_partial_cross_source_status(self):
+        for code in ("RESOURCE_EXHAUSTED", "insufficient_quota", "quota_exceeded", "credits_exhausted"):
+            e = self.e(); e["limit"].update(kind=None,code=code)
+            self.assertEqual(self.one([e])["red_until_ms"], N+3600000)
+        a = self.e(); a["limit"]["status_code"] = None
+        b = self.e(at=N+1000,source="watch"); b["limit"]["evidence"]="screen"
+        r = self.one([a,b],N+2000)
+        self.assertEqual((r["episodes_429"],r["episodes_other"]),(1,0))
+        self.assertEqual(r["source_confidence"],"structured")
+
+    def test_retry_formats_and_bad_metadata(self):
+        from datetime import datetime, timezone
+        from email.utils import format_datetime
+        date = format_datetime(datetime.fromtimestamp((N+120000)/1000, timezone.utc), usegmt=True)
+        for value, kind in ((120, "retry_after"), ("120", "retry_after"), (date, "retry_after"),
+                            ((N+120000)//1000, "reset_at"), (N+120000, "resets_at")):
+            retry = tm.parse_retry_after(value, N, kind)
+            self.assertEqual(retry, N+120000)
+            e = self.e(); e["limit"]["retry_at_ms"] = retry
+            self.assertEqual(self.one([e], N+119999)["band"], "red")
+            self.assertEqual(self.one([e], N+120000)["band"], "amber")
+        for retry in (N, N-1, N+p.DAY7+1, "tomorrow", True):
+            e = self.e(); e["limit"]["retry_at_ms"] = retry
+            r = self.one([e])
+            self.assertEqual(r["red_until_ms"], N+900000)
+            self.assertTrue(r["coverage_incomplete"])
+        e = self.e(); e["limit"]["retry_at_ms"] = N+p.DAY7
+        self.assertEqual(self.one([e])["red_until_ms"], N+p.DAY7)
+        e = self.e(quality="incomplete")
+        self.assertTrue(self.one([e])["coverage_incomplete"])
+
+    def test_dedup_sources_native_ids_invocations_and_models(self):
+        a = self.e(); b = self.e(at=N+30000, source="watch")
+        b["limit"]["evidence"] = "screen"
+        r = self.one([b, a, a], N+30000)
+        self.assertEqual(r["episodes_429"], 1)
+        self.assertEqual(r["red_until_ms"], N+900000)
+        self.assertEqual(r["last_failure"]["source_confidence"], "structured")
+        self.assertEqual(len(r["last_failure"]["evidence_ids"]), 2)
+        for field, value in (("invocation",2), ("generation","g2"), ("model","model-b"), ("run_id","run-b"), ("turn_id","t2")):
+            a = self.e(turn_id="t1"); b = self.e(at=N+30000, source="watch", turn_id="t1")
+            b[field] = value
+            self.assertEqual(self.one([a,b], N+30000)["episodes_429"], 2, field)
+        a = self.e(); b = self.e(at=N+60001, source="watch")
+        self.assertEqual(self.one([a,b], N+60001)["episodes_429"], 2)
+        a["limit"]["episode_id"] = "request-a"; b["limit"]["episode_id"] = "request-a"
+        self.assertEqual(self.one([a,b], N+60001)["episodes_429"], 1)
+        b["limit"]["episode_id"] = "request-b"
+        self.assertEqual(self.one([a,b], N+60001)["episodes_429"], 2)
+        b["limit"]["status_code"] = None
+        r = self.one([a,b], N+60001)
+        self.assertEqual((r["episodes_429"], r["episodes_other"]), (1,1))
+
+    def test_anonymous_cannot_bridge_distinct_native_errors(self):
+        a = self.e(); a["limit"]["episode_id"] = "r1"
+        b = self.e(at=N+1000, source="watch")
+        c = self.e(at=N+2000); c["limit"]["episode_id"] = "r2"
+        self.assertEqual(self.one([c,b,a], N+3000)["episodes_429"], 2)
+        a["invocation"] = b["invocation"] = None
+        a["generation"] = b["generation"] = None
+        self.assertEqual(self.one([a,b], N+3000)["episodes_429"], 2)
+
+    def test_verified_recovery_order_and_scope(self):
+        e = self.e()
+        success = self.e("provider.recovered", at=N+1000)
+        r = self.one([e, success], N+1000)
+        self.assertEqual((r["band"],r["recovery"],r["expires_at_ms"]), ("amber","verified",N+1801000))
+        self.assertEqual(self.one([e,success], N+1801000)["band"], "green")
+        for at in (N-1, N):
+            self.assertEqual(self.one([e,self.e("provider.recovered", at=at)])["band"], "red")
+        later = self.e(at=N+2000)
+        self.assertEqual(self.one([success,e,later],N+3000)["band"], "red")
+        e["limit"]["scope_model"] = "model-a"
+        wrong = self.e("provider.recovered", at=N+1000, model="model-b")
+        self.assertEqual(next(r for r in self.reduced([e,wrong],N+2000) if ":model:" in r["bucket"])["band"], "red")
+        self.assertEqual(next(r for r in self.reduced([e,success],N+2000) if ":model:" in r["bucket"])["band"], "amber")
+        e["limit"]["evidence"] = "screen"
+        self.assertNotIn(":model:", self.one([e])["bucket"])
+
+    def test_unverified_events_do_not_recover(self):
+        for event in ("turn.end", "invocation.end", "turn.start", "model.observed"):
+            e = self.e(event, at=N+1000, outcome="completed")
+            self.assertEqual(self.one([self.e(),e],N+2000)["band"], "red")
+        for source, quality in (("watch","observed"),("hook","incomplete"),("registry","observed")):
+            e = self.e("provider.recovered", at=N+1000, source=source, quality=quality)
+            self.assertEqual(self.one([self.e(),e],N+2000)["band"], "red")
+        for agent in ("claude","codex","agy","opencode"):
+            a = self.e(agent=agent, model="vendor/model" if agent=="opencode" else "model-a")
+            b = self.e("provider.recovered",at=N+1000,agent=agent,model=a["model"])
+            self.assertEqual(self.one([a,b],N+2000)["band"], "amber")
+
+    def test_provider_isolation_unknown_routes_and_green(self):
+        a = self.e(agent="opencode", model="openai/a")
+        b = self.e("provider.recovered", at=N+1000, agent="codex")
+        c = self.e("provider.recovered", at=N+1000, agent="opencode", model="google/b")
+        r = {e["bucket"]:e["band"] for e in self.reduced([a,b,c], N+2000)}
+        self.assertEqual(r, {"opencode:openai:default":"red","codex:openai:default":"green","opencode:google:default":"green"})
+        a = self.e(agent="opencode", model=None)
+        b = self.e(agent="opencode", model=None, run_id="another")
+        self.assertEqual(len(self.reduced([a,b])),2)
+        self.assertIn("unknown:run-",self.one([a])["bucket"])
+        self.assertEqual(self.one([],routes=[{"agent":"codex"}])["band"],"unknown")
+        self.assertEqual(self.one([c],N+2000,damaged=True)["band"],"unknown")
+        self.assertEqual(self.one([a],damaged=True)["band"],"red")
+
+    def test_never_seen_missing_invalid_grace(self):
+        self.assertEqual(self.tap()["state"],"never-seen")
+        self.assertEqual(self.tap([self.callback(N-10000)])["state"],"reading-missing")
+        self.assertEqual(self.tap(error="invalid")["state"],"reading-invalid")
+        act = self.activity()
+        self.assertEqual(self.tap([act],at=N+119999)["state"],"awaiting-first-reading")
+        self.assertEqual(self.tap([act],at=N+120000)["state"],"tap-suspect")
+        self.assertEqual(self.tap([self.activity(kind="prompt")],at=N+120000)["reason"],"no callback after prompt")
+
+    def test_fresh_failure_no_window_and_tap_error(self):
+        failure = self.callback(status="failed")
+        r = self.tap([failure],self.reading(1000))
+        self.assertEqual(r["state"],"fresh")
+        self.assertEqual(r["save_failure"]["error_code"],"write")
+        self.assertEqual(self.tap([failure])["state"],"tap-error")
+        rows = [self.activity(N-200000),self.callback(status="no-window")]
+        self.assertEqual(self.tap(rows)["state"],"tap-receiving/no-window")
+        self.assertEqual(self.tap(rows,self.reading(1900000))["state"],"tap-receiving/no-window")
+        self.assertEqual(self.tap(rows,self.reading())["state"],"fresh")
+        self.assertEqual(self.tap([failure], self.reading(1900000))["state"],"tap-error")
+
+    def test_idle_requires_activity_and_cross_checkout_blocks_it(self):
+        reading = self.reading(6000000)
+        lead = {"agent":"agy","activity_at_ms":N-10000}
+        self.assertEqual(self.tap([self.callback(N-6000000)],reading,lead=lead)["state"],"idle/unrefreshed")
+        self.assertEqual(self.tap([],reading)["state"],"stale/unknown-activity")
+        self.assertEqual(self.tap([],reading,lead=lead)["state"],"stale/unknown-activity")
+        for kw in ({"damaged":True}, {"starts":[N-119999]}, {"lead":{"agent":"agy","activity_at_ms":N-1800001}}):
+            args = dict(lead=lead); args.update(kw)
+            self.assertEqual(self.tap([self.callback(N-6000000)],reading,**args)["state"],"stale/unknown-activity")
+        other = self.activity(N-120000, checkout_id="checkout-other")
+        self.assertEqual(self.tap([other],reading,lead=lead)["state"],"tap-suspect")
+        self.assertEqual(self.tap([self.activity()],reading,lead=lead)["state"],"stale/unknown-activity")
+        self.assertEqual(self.tap([self.activity(N+1000)],reading,lead=lead)["state"],"stale/unknown-activity")
+        self.assertEqual(self.tap([],self.reading(-1000),lead=lead)["state"],"stale/unknown-activity")
+
+    def test_local_lead_activity_not_configuration_or_start_alone(self):
+        ledger = tm.Ledger(self.root, self.home, now_ms=N-100000)
+        ledger.emit({"event":"run.start","role":"lead","agent":"agy","source":"registry",
+                     "binding":{"verified":True,"lead_generation":"lead-g"}})
+        rows = tm.read_events(self.root)["events"]
+        routes, lead, starts = p.local_context(rows,N,tm)
+        self.assertEqual(routes[0]["role"],"lead")
+        self.assertIsNone(lead)
+        tm.Ledger(self.root,self.home,now_ms=N-10000).emit({"transition":"working","agent":"agy",
+                     "binding":{"lead_generation":"lead-g"}})
+        rows = tm.read_events(self.root)["events"]
+        self.assertEqual(p.local_context(rows,N,tm)[1]["agent"],"agy")
+        tm.Ledger(self.root,self.home,now_ms=N).emit({"event":"run.start","role":"lead","agent":"codex","source":"registry",
+                     "binding":{"verified":True,"lead_generation":"lead-new"}})
+        self.assertIsNone(p.local_context(tm.read_events(self.root)["events"],N,tm)[1])
+
+    def test_selection_malformed_mirror_readonly_and_cli(self):
+        local = self.reading(5000)
+        (self.state / "usage.json").write_text(json.dumps(local))
+        self.assertEqual(p.selected_reading(self.home,self.state)[0],local)
+        (self.home / "usage.json").write_text("{")
+        self.assertEqual(p.selected_reading(self.home,self.state)[1],"invalid")
+        (self.home / "usage.json").write_text("")
+        self.assertEqual(p.selected_reading(self.home,self.state)[0],local)
+        self.mirror([self.e()])
+        argv = [sys.executable,"-I","-B",str(BIN / "jarvis-provider.py"),"--root",str(self.root),"--home",str(self.home),
+                "--state",str(self.state),"--now",str(N//1000),"--agent","codex","--band","red","--reason","weekly/burn reason"]
+        before = {str(x):x.read_bytes() for x in self.root.rglob("*") if x.is_file()}
+        d = json.loads(subprocess.check_output(argv))
+        self.assertEqual(d["claude_enforcement"],{"band":"red","reason":"weekly/burn reason"})
+        self.assertEqual(d["providers"][0]["band"],"red")
+        self.assertEqual(before,{str(x):x.read_bytes() for x in self.root.rglob("*") if x.is_file()})
+        ledger = self.home / "telemetry/events.jsonl"
+        ledger.write_text("bad json\n")
+        self.assertEqual(self.report(query={"agent":"codex"})["providers"][0]["band"],"unknown")
+        ledger.unlink(); ledger.mkdir()
+        self.assertEqual(self.report(query={"agent":"codex"})["providers"][0]["band"],"unknown")
+
+    def test_pending_mirror_cannot_report_green(self):
+        self.mirror([self.e("provider.recovered")])
+        self.assertEqual(self.report()["providers"][0]["band"], "green")
+        pending = self.state / "telemetry/mirror-pending"
+        pending.mkdir()
+        (pending / "fixture.json").write_text("{}")
+        self.assertEqual(self.report()["providers"][0]["band"], "unknown")
+
+    def test_shell_settings_fallback_and_single_scoped_warning(self):
+        self.mirror([self.e()])
+        script = '\n'.join([
+            '. "$L/band.sh"', 'have() { command -v "$1" >/dev/null 2>&1; }',
+            'TAB=$(printf "\\t")', 'JARVIS_LIB="$L"', 'JARVIS_STALE_MIN=30',
+            'JARVIS_PROVIDER_COOLDOWN_MIN=""', 'JARVIS_PROVIDER_QUOTA_COOLDOWN_MIN=10081',
+            'JARVIS_PROVIDER_DECAY_MIN=--bad',
+            'provider_report json "$(printf "red\\tlegacy reason")" --now=2000000000 --agent=codex'])
+        env = dict(os.environ,L=str(BIN / "lib"),ROOTP=str(self.root),JHOME=str(self.home),STATE=str(self.state))
+        r = subprocess.run([os.environ.get("PROVIDER_TEST_BASH") or "bash","-c",script],env=env,text=True,capture_output=True)
+        self.assertEqual(r.returncode,0,r.stderr)
+        self.assertEqual(r.stderr.count("using "),3)
+        d = json.loads(r.stdout)
+        self.assertEqual(d["providers"][0]["red_until_ms"],N+900000)
+        e = self.e(); e["limit"]["scope_model"]="model-a"
+        self.mirror([e])
+        argv = [sys.executable,"-I","-B",str(BIN / "jarvis-provider.py"),"--root",str(self.root),"--home",str(self.home),
+                "--state",str(self.state),"--now",str(N//1000),"--agent","codex","--model","model-a","--format","advice"]
+        out = subprocess.check_output(argv,text=True)
+        self.assertEqual(out.count("provider warning:"),1)
+        self.assertIn(":model:model-a: red",out)
+
+    def shell(self, script, **extra):
+        env = dict(os.environ,L=str(BIN / "lib"),JARVIS_LIB=str(BIN / "lib"),ROOTP=str(self.root),ROOT=str(self.root),
+                   JHOME=str(self.home),STATE=str(self.state),JARVIS_ROLE="lead",CLAUDECODE="",CLAUDE_CODE_SESSION_ID="fixture-session")
+        env.update(extra)
+        r = subprocess.run([os.environ.get("PROVIDER_TEST_BASH") or "bash","-c",script],env=env,text=True,capture_output=True)
+        self.assertEqual(r.returncode,0,r.stderr)
+        return r
+
+    def test_explicit_start_binds_once_without_inventing_activity(self):
+        script = r'''
+. "$L/telemetry.sh"
+. "$L/runs.sh"
+. "$L/status.sh"
+have() { command -v "$1" >/dev/null 2>&1; }
+now() { echo 2000000000; }
+rec_get() { awk -v k="$2" 'index($0,k ": ")==1 {print substr($0,length(k)+3); exit}' "$1" 2>/dev/null; }
+lead_agent() { echo agy; }
+lead_model() { echo model-a; }
+jarvis_terminal() { echo external; }
+provider_start_binding
+provider_start_binding
+'''
+        self.shell(script)
+        rows = tm.read_events(self.root)["events"]
+        self.assertEqual(len([e for e in rows if e["event"]=="run.start"]),1)
+        self.assertFalse([e for e in rows if e["event"].startswith("turn.")])
+        self.assertIsNone(p.local_context(rows,N+1000,tm)[1])
+        script = script.replace('lead_agent() { echo agy; }','lead_agent() { echo claude; }')
+        self.shell(script)
+        rows = tm.read_events(self.root)["events"]
+        self.assertEqual(len([e for e in rows if e["event"]=="run.start"]),2)
+        self.assertEqual(len([e for e in rows if e["event"]=="run.end" and e["outcome"]=="superseded"]),1)
+
+    def test_shell_lead_watch_freezes_and_failed_read_cannot_rearm(self):
+        tm.Ledger(self.root,self.home,now_ms=int(time.time()*1000)-10000).emit({"event":"run.start","role":"lead","agent":"codex","source":"registry",
+                     "binding":{"verified":True,"lead_generation":"lead-g"}})
+        (self.state / "lead.launch").write_text("agent: codex\ngeneration: lead-g\n")
+        script = r'''
+. "$L/watch.sh"
+have() { command -v "$1" >/dev/null 2>&1; }
+host() { printf '%s' "$SCREEN"; return "$READ_RC"; }
+rec_get() { awk -v k="$2" 'index($0,k ": ")==1 {print substr($0,length(k)+3); exit}' "$1" 2>/dev/null; }
+lead_agent() { echo codex; }
+lead_model() { echo model-a; }
+lead_attr() { echo rate_limit_exceeded; }
+lead_limit_set() { printf 'source: screen\n' > "$STATE/lead-limit"; }
+lead_limit_clear() { rm -f "$STATE/lead-limit"; }
+mtime() { echo 0; }
+now() { echo 1; }
+watch_log() { :; }
+watch_lead fixture-terminal
+'''
+        for text,rc in (("rate_limit_exceeded (429)","0"),("", "0"),("working", "1"),("rate_limit_exceeded (429)","0")):
+            self.shell(script,SCREEN=text,READ_RC=rc)
+        rows = [e for e in tm.read_events(self.root)["events"] if e["event"]=="provider.limit"]
+        self.assertEqual(len(rows),1)
+        self.shell(script,SCREEN="working",READ_RC="0")
+        self.shell(script,SCREEN="rate_limit_exceeded (429)",READ_RC="0")
+        rows = [e for e in tm.read_events(self.root)["events"] if e["event"]=="provider.limit"]
+        self.assertEqual(len(rows),2)
+
+    def test_settings_validation(self):
+        for value in ("", "0", "-1", "10081", "1.5", "lots", "999999999999999999999"):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(p.minutes(value,15,"SETTING"),15)
+            self.assertIn("using 15",err.getvalue())
+        for value in ("1","10080","0015"):
+            self.assertEqual(p.minutes(value,15,"SETTING"),int(value))
+
+
+suite = unittest.defaultTestLoader.loadTestsFromTestCase(Provider)
+result = unittest.TextTestRunner(verbosity=2).run(suite)
+sys.exit(not result.wasSuccessful())
+PYTEST
+check "provider reducer offline acceptance cases" $?
+
+# Presentation and launch integration uses the same fake-host roots as the cap checks.
+green; reset
+legacy=$(J A band --claude)
+[ "$(J A band | head -n 1)" = "$legacy" ]; check "band first line remains exactly --claude" $?
+J A band --json | jq -e '.schema == 1 and .claude_enforcement.band == "green" and .claude_tap.state == "fresh"' >/dev/null
+check "band --json separates enforcement from tap/provider state" $?
+J A band --bogus >/dev/null 2>&1; [ $? != 0 ]; check "band rejects unknown options" $?
+J A band --claude extra >/dev/null 2>&1; [ $? != 0 ]; check "band rejects extra arguments" $?
+echo 'JARVIS_LEAD_AGENT=agy' >> "$tmp/A/handoffs/jarvis.conf"
+reading 80 7200 0
+J A band --claude | grep -q '^red '; check "non-Claude lead never changes Claude red enforcement" $?
+J A status | grep -q '^claude caps: red · '; check "status headline explicitly labels Claude caps" $?
+grep -q '^Usage band: red (Claude: ' "$tmp/A/handoffs/OPEN.md"; check "OPEN records the Claude enforcement band" $?
+sed -i.bak '$d' "$tmp/A/handoffs/jarvis.conf"; rm -f "$tmp/A/handoffs/jarvis.conf.bak"
+# Exact conservative legacy outputs with telemetry present and a non-Claude lead.
+printf '{' > "$JARVIS_HOME/usage.json"
+J A band --claude | grep -q '^amber unknown band, treated as amber: unreadable '; check "malformed reading stays legacy amber" $?
+reading 10 7200 0
+jq '.seven_day.used_percentage=96' "$JARVIS_HOME/usage.json" > "$tmp/reading"; mv "$tmp/reading" "$JARVIS_HOME/usage.json"
+J A band --claude | grep -q '^red .*7d 96%'; check "weekly exhaustion remains red" $?
+reading 10 -600 3600
+jq '.seven_day.used_percentage=96' "$JARVIS_HOME/usage.json" > "$tmp/reading"; mv "$tmp/reading" "$JARVIS_HOME/usage.json"
+J A band --claude | grep -q '^red the 5-hour window has reset.*7d 96%'; check "reset exception retains weekly red" $?
+out=$(L="$tpl/handoffs/bin/lib" bash -c '. "$L/band.sh"; have() { return 1; }; band')
+[ "$out" = "$(printf 'amber\tunknown band, treated as amber: jq not installed')" ]; check "missing jq retains exact amber enforcement" $?
+reading 80 7200 0
+# Emit a machine limit without invoking a provider, then show advisory-only spawning.
+printf '%s\n' '{"event":"provider.limit","agent":"codex","source":"headless","limit":{"kind":"quota","code":"insufficient_quota","status_code":429,"evidence":"structured"}}' \
+  | python3 -I -B "$tmp/A/handoffs/bin/jarvis-telemetry.py" emit --root "$tmp/A" --home "$JARVIS_HOME" >/dev/null
+out=$(spawn A cx 2>&1); rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s\n' "$out" | grep -c 'provider warning:')" = 1 ] && printf '%s' "$out" | grep -q 'codex:openai:default: red'
+check "red Codex route warns exactly once and still spawns requested worker" $?
+grep -q '^worker: codex$' "$tmp/A/handoffs/briefs/cx.md" && grep -q '^model: gpt-5.6-sol$' "$tmp/A/handoffs/briefs/cx.md"
+check "provider advice leaves the requested agent/model unchanged" $?
+out=$(spawn A opus 2>&1); rc=$?
+[ "$rc" != 0 ] && printf '%s' "$out" | grep -q 'band is red' && printf '%s' "$out" | grep -q 'codex:openai:default: red'
+check "Claude refusal holds and reports Codex red without recommending it" $?
+out=$(spawn A fab --force 2>&1); rc=$?
+[ "$rc" != 0 ] && printf '%s' "$out" | grep -qi fable; check "Fable still refuses with force despite advisory routes" $?
+green
+
 echo "nothing signalled"
 alive=0; total=0
 for p in $(cat "$procs"); do total=$((total + 1)); kill -0 "$p" 2>/dev/null && [ "$(ps -o stat= -p "$p" | cut -c1)" != Z ] && alive=$((alive + 1)); done

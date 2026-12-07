@@ -62,9 +62,15 @@ send_jarvis() { # $1 = text
 # hook-raised one when its hooks report a clean turn. After a lift, the same error again
 # is a new limit, and rings again.
 watch_lead() { # $1 = Jarvis's terminal
-  local scr line t esc
+  local scr line t esc read_rc=0
   esc=$(printf '\033')
-  scr=$(host read "$1" "$WATCH_READ_LINES" 2>/dev/null | sed -e "s#$esc\\[[0-9;?]*[ -/]*[@-~]##g" -e 's/[[:space:]]*$//')
+  scr=$(host read "$1" "$WATCH_READ_LINES" 2>/dev/null) || read_rc=$?
+  scr=$(printf '%s\n' "$scr" | sed -e "s#$esc\\[[0-9;?]*[ -/]*[@-~]##g" -e 's/[[:space:]]*$//')
+  if have python3; then
+    printf '%s' "$scr" | python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[4]); from jarvis_core.watch import provider_lead_cli; provider_lead_cli()' \
+      "$ROOTP" "$STATE" "$JHOME" "$JARVIS_LIB" "$(lead_agent)" "$(lead_model)" \
+      "$(rec_get "$STATE/lead.launch" generation)" "$read_rc" >/dev/null 2>&1 || :
+  fi
   line=$(printf '%s\n' "$scr" | grep -Ei "$(lead_attr SCREEN_RE)" | grep -v '`' | tail -n 1)
   if [ -n "$line" ]; then
     lead_limit_set screen "$line"
