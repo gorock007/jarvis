@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.1 — 2026-12-08
+
+- **Native `jarvis:setup` and `"upgrade Jarvis"` in agy:** split `plugins/jarvis/skills/setup/SKILL.md` (39.4 KB → 19.9 KB, well under agy's 24,000-byte skill limit) into `SKILL.md` plus `references/inventory.md` and `references/upgrading.md`, added `"upgrade Jarvis"` triggers and a direct `install.sh --upgrade --yes` flow so both agy and Claude Code sessions can install or upgrade Jarvis on demand, removed the obsolete agy 24 KB caveat from `run/references/hosts.md`, and added a `< 24000`-byte regression guard for both skills in `eval/selftest.sh`.
+
 ## 1.4.0 — 2026-12-08
 
 - **Python 3.9+ core (`handoffs/bin/lib/jarvis_core/`):** migrated `models`, `merge` (filename-safe `## Files`, `git mv` renames), `runs` / `close` / process helpers, `caps` / `sessions`, `prompt_guard` / `watch` (with in-place re-exec on upgrade), and `budget` onto a stdlib-only Python 3.9+ core with lazy CLI startup, clean no-`python3` refusal, zero `__pycache__` writes, and bash-parity unit tests (`eval/core_py_test.py`, 201 tests). Removed superseded `lib/models.sh` and `lib/caps.sh`.
