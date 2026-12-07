@@ -1354,12 +1354,6 @@ class Supervisor(object):
                 os.close(outfd)
                 os.close(errfd)
             if proc is None:
-                cur.update(phase="exited", started=int(started), ended=now(), exit_code=127, signal=None)
-                run.save(cur)
-                atomic_json(self.p("result.json"), {
-                    "schema": SCHEMA, "run": run.id, "invocation": self.n, "generation": self.gen,
-                    "status": "launch_failed", "note": err, "exit_code": 127, "signal": None,
-                    "result_recognized": False, "started": int(started), "ended": now(), "active_sec": 0})
                 run.log("=== invocation %d · %s · could not start: %s ===" % (self.n, stamp(), err))
                 append_event(run.state, cur["slug"], "ended", run.id, "exit 127", self.n, self.gen)
                 t0 = int(started * 1000)
@@ -1367,6 +1361,12 @@ class Supervisor(object):
                          "model_source": "launch" if model else None}, t0)
                 self.tm({"event": "invocation.end", "timing_basis": "cli_lifetime", "active_sec": 0,
                          "started_at_ms": t0, "ended_at_ms": t0, "outcome": "failed"}, t0)
+                cur.update(phase="exited", started=int(started), ended=now(), exit_code=127, signal=None)
+                run.save(cur)
+                atomic_json(self.p("result.json"), {
+                    "schema": SCHEMA, "run": run.id, "invocation": self.n, "generation": self.gen,
+                    "status": "launch_failed", "note": err, "exit_code": 127, "signal": None,
+                    "result_recognized": False, "started": int(started), "ended": now(), "active_sec": 0})
                 return 1
             self.cli = {"pid": proc.pid, "start": lstart_of(proc.pid), "uid": os.getuid()}
             o.update(cli_pid=proc.pid, cli_start=self.cli["start"], cli_pgid=proc.pid, cache=self.cache)

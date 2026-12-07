@@ -1163,6 +1163,426 @@ class Producers(unittest.TestCase):
         self.assertEqual(rows[3]['model'], 'gemini-4-neon-low')
         self.clean(a, secrets=('SECRET-agy-lead-quota',))
 
+    def test_05_statusline_tap(self):
+        secret = 'SECRET-statusline-stdin'
+        shown = 'USER STATUSLINE\n'
+        cmd = "printf 'USER STATUSLINE\\n'"
+
+        def tap(name, stdin, want, path=None):
+            r = self.repo(name)
+            p = self.j(r, 'statusline', stdin=stdin,
+                       env={'JARVIS_STATUSLINE_CMD': cmd, 'PATH': path or self.env['PATH']})
+            self.assertEqual((p.stdout, p.stderr), (shown, ''))
+            row, = [e for e in self.events(r) if e['event'] == 'tap.observed']
+            self.assertEqual((row['source'], row['agent']), ('statusline', 'claude'))
+            self.assertGreater(row['tap']['received_at_ms'], 0)
+            self.assertEqual({k: row['tap'][k] for k in ('valid_window', 'save_status', 'error_code')}, want)
+            return r
+
+        good = json.dumps({'model': {'display_name': secret}, 'rate_limits': {
+            'five_hour': {'used_percentage': 12, 'resets_at': 9999999999},
+            'seven_day': {'used_percentage': 34}}})
+
+        # Run failed/write before self.jh/telemetry exists so both usage_save and the machine mirror
+        # fail with EACCES, queuing a private mirror-pending envelope that the next call replays.
+        write = self.repo('tap-write')
+        self.jh.chmod(0o500)
+        try:
+            p = self.j(write, 'statusline', stdin=good,
+                       env={'JARVIS_STATUSLINE_CMD': cmd})
+        finally:
+            self.jh.chmod(0o700)
+        self.assertEqual(p.stdout, shown)
+        row, = [e for e in self.events(write) if e['event'] == 'tap.observed']
+        self.assertEqual((row['tap']['valid_window'], row['tap']['save_status'], row['tap']['error_code']),
+                         (True, 'failed', 'write'))
+        self.assertEqual(t.read_events(write, 'local', self.jh)['coverage']['mirror_pending'], 1)
+        self.j(write, 'statusline', stdin=json.dumps({'model': {'display_name': secret}}),
+               env={'JARVIS_STATUSLINE_CMD': cmd})
+        self.assertEqual(t.read_events(write, 'local', self.jh)['coverage']['mirror_pending'], 0)
+
+        saved = tap('tap-saved', good, {'valid_window': True, 'save_status': 'saved', 'error_code': None})
+        self.assertEqual(json.loads((self.jh / 'usage.json').read_text())['five_hour']['used_percentage'], 12)
+        no_window = tap('tap-empty', json.dumps({'model': {'display_name': secret}}),
+                        {'valid_window': False, 'save_status': 'no-window', 'error_code': None})
+        parse = tap('tap-parse', secret + '{',
+                    {'valid_window': False, 'save_status': 'failed', 'error_code': 'parse'})
+
+        # macOS provides /usr/bin/jq, so make a complete PATH view without that one name.
+        nojq = self.root / 'nojq'
+        nojq.mkdir()
+        for directory in self.env['PATH'].split(os.pathsep):
+            try:
+                names = os.listdir(directory)
+            except OSError:
+                continue
+            for name in names:
+                src, dst = Path(directory) / name, nojq / name
+                if name == 'jq' or dst.exists() or dst.is_symlink():
+                    continue
+                try:
+                    if os.access(str(src), os.X_OK) and not src.is_dir():
+                        dst.symlink_to(src)
+                except OSError:
+                    pass
+        dependency = tap('tap-dependency', good,
+                         {'valid_window': False, 'save_status': 'failed', 'error_code': 'dependency'}, str(nojq))
+        for r in (saved, no_window, parse, write, dependency):
+            self.clean(r, secrets=(secret,))
+
+    def _last_call(self, agent):
+        rows = [json.loads(x) for x in (self.fake / 'calls.jsonl').read_text().splitlines()]
+        return [x for x in rows if x['as'] == agent][-1]
+
+    def _run_launch(self, r, script, env):
+        tailbin = r / 'tailbin'
+        tailbin.mkdir(exist_ok=True)
+        (tailbin / 'tail').write_text('#!/bin/sh\nexit 0\n')
+        (tailbin / 'tail').chmod(0o755)
+        return self.run_(r, ['sh', str(script)], env=dict(env, PATH=str(tailbin) + os.pathsep + self.env['PATH']))
+
+    def _check_launch_script(self, script, agent):
+        lines = script.read_text().splitlines()
+        unset_i = next((i for i, l in enumerate(lines) if l.startswith('unset ') and 'JARVIS_GENERATION' in l), None)
+        home_i = next((i for i, l in enumerate(lines) if l.startswith('export JARVIS_HOME=') and 'JARVIS_GENERATION=' in l), None)
+        launch_i = next((i for i, l in enumerate(lines) if 'hook event launch' in l), None)
+        cli_i = next((i for i, l in enumerate(lines) if l.startswith(agent + ' ')), None)
+        self.assertNotIn(None, (unset_i, home_i, launch_i, cli_i), lines)
+        self.assertLess(unset_i, home_i)
+        self.assertLess(home_i, launch_i)
+        self.assertLess(launch_i, cli_i)
+
+    def test_06_host_launch_scripts(self):
+        sp = int(time.time())
+        for agent, model, effort in (('claude', 'claude-sonnet-5-5', 'high'), ('codex', 'gpt-5.6-sol', 'high'),
+                                     ('opencode', 'vendor/model', ''), ('agy', 'gemini-4-neon-low', '')):
+            r = self.repo('tmux-' + agent)
+            p = self.drv(r, 'tmux_spawn', agent, model, effort, 'offline prompt', 'worker-' + agent,
+                         env={'SPAWN_BRIEF': 'handoffs/briefs/task.md', 'TMUX_PANE': '%lead'})
+            self.assertEqual(p.stdout.strip(), '%42')
+            rows_fake = [json.loads(x) for x in (self.fake / 'calls.jsonl').read_text().splitlines()]
+            tmux_call = [x for x in rows_fake if x['as'] == 'tmux' and x['argv'][:1] == ['new-window']][-1]
+            # tmux_spawn passes JARVIS_{AGENT,MODEL,EFFORT,PROMPT} via `tmux new-window -e`, not inside the script
+            tmux_env = {}
+            for i, a in enumerate(tmux_call['argv']):
+                if a == '-e' and i + 1 < len(tmux_call['argv']) and '=' in tmux_call['argv'][i + 1]:
+                    k, v = tmux_call['argv'][i + 1].split('=', 1)
+                    tmux_env[k] = v
+            self.assertEqual(tmux_env.get('JARVIS_MODEL'), model)
+            launch = r / 'handoffs/.jarvis/launch' / ('worker-' + agent + '.sh')
+            self._check_launch_script(launch, agent)
+            self.record(r, '%42', agent, sp)
+            self._run_launch(r, launch, dict(tmux_env, TMUX_PANE='%42', JARVIS_GENERATION='stale'))
+            call = self._last_call(agent)
+            rows = self.of(r, native='%42')
+            inv, = [e for e in rows if e['event'] == 'invocation.start']
+            self.assertNotEqual(call['env']['JARVIS_GENERATION'], 'stale')
+            self.assertEqual(call['env']['JARVIS_GENERATION'], inv['generation'])
+            self.assertEqual(call['env']['JARVIS_HOME'], str(self.jh))
+            self.clean(r)
+
+        r = self.repo('rex')
+        p = self.drv(r, 'rex_spawn', 'codex', 'gpt-5.6-sol', 'high', 'offline prompt', 'rex-worker',
+                     env={'SPAWN_BRIEF': 'handoffs/briefs/task.md', 'REX_BLOCK': 'block:lead'})
+        self.assertEqual(p.stdout.strip(), 'rexblk1')
+        launch = r / 'handoffs/.jarvis/launch/rex-worker.sh'
+        self._check_launch_script(launch, 'codex')
+        self.record(r, 'rexblk1', 'codex', sp, host='rex')
+        self.run_(r, ['sh', str(launch)], env={'REX_BLOCK': 'block:rexblk1', 'JARVIS_GENERATION': 'stale'})
+        call = self._last_call('codex')
+        inv, = [e for e in self.of(r, native='rexblk1') if e['event'] == 'invocation.start']
+        self.assertNotEqual(call['env']['JARVIS_GENERATION'], 'stale')
+        self.assertEqual(call['env']['JARVIS_GENERATION'], inv['generation'])
+        self.assertEqual(call['env']['JARVIS_HOME'], str(self.jh))
+        self.clean(r)
+
+        r = self.repo('superset')
+        p = self.drv(r, 'superset_spawn', 'agy', 'gemini-4-neon-low', '', 'offline prompt', 'ss-worker',
+                     env={'SPAWN_BRIEF': 'handoffs/briefs/task.md', 'WS': 'workspace-1'})
+        self.assertEqual(p.stdout.strip(), 'term-s1')
+        launch = r / 'handoffs/.jarvis/launch/ss-worker.sh'
+        self._check_launch_script(launch, 'agy')
+        self.record(r, 'term-s1', 'agy', sp, host='superset')
+        self._run_launch(r, launch, {'SUPERSET_TERMINAL_ID': 'term-s1', 'JARVIS_GENERATION': 'stale'})
+        call = self._last_call('agy')
+        inv, = [e for e in self.of(r, native='term-s1') if e['event'] == 'invocation.start']
+        self.assertNotEqual(call['env']['JARVIS_GENERATION'], 'stale')
+        self.assertEqual(call['env']['JARVIS_GENERATION'], inv['generation'])
+        self.assertEqual(call['env']['JARVIS_HOME'], str(self.jh))
+        self.clean(r)
+
+    def _node(self, r, plugin, name, steps, env=None):
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('node is not installed')
+        driver = self.root / 'node-driver.mjs'
+        driver.write_text(NODE)
+        data = self.root / ('steps-%d.json' % time.time_ns())
+        data.write_text(json.dumps(steps))
+        return self.run_(r, [node, str(driver), str(plugin), name, str(data)], env=env, timeout=120)
+
+    def test_07_opencode_plugins(self):
+        if shutil.which('node') is None:
+            self.skipTest('node is not installed')
+        r = self.repo('worker-plugin')
+        plugin = r / 'handoffs/.jarvis/launch/opencode-events.js'
+        plugin.parent.mkdir(parents=True, exist_ok=True)
+        plugin.write_text(self.drv(r, 'tmux_opencode_plugin').stdout)
+        sp = int(time.time())
+        self.record(r, '%oc', 'opencode', sp)
+        me = {'JARVIS_ROLE': 'worker', 'JARVIS_RUN': '%oc', 'JARVIS_BRIEF': 'handoffs/briefs/task.md',
+              'JARVIS_GENERATION': 'g-oc'}
+        self.hook(r, 'launch', env=me)
+        sid = 'ses_root_worker'
+        secret = 'SECRET-opencode-quota-text'
+        steps = [
+            {'type': 'session.status', 'properties': {'sessionID': sid, 'status': {'type': 'busy'}}},
+            {'type': 'message.updated', 'properties': {'info': {'role': 'assistant', 'sessionID': sid,
+                'providerID': 'vendor', 'modelID': 'model-x', 'time': {'completed': 1}}}},
+            {'type': 'session.status', 'properties': {'sessionID': sid, 'status': {'type': 'idle'}}},
+            {'type': 'session.error', 'properties': {'sessionID': sid, 'error': {'data': {
+                'statusCode': 429, 'message': 'insufficient_quota ' + secret}}}},
+            {'type': 'session.error', 'properties': {'sessionID': sid, 'error': {'data': {
+                'statusCode': 503, 'message': 'ordinary upstream failure'}}}},
+            {'type': 'session.status', 'properties': {'sessionID': sid, 'status': {'type': 'busy'}}},
+            {'type': 'session.status', 'properties': {'sessionID': sid, 'status': {'type': 'idle'}}},
+        ]
+        self._node(r, plugin, 'JarvisEvents', steps, me)
+        self.assertEqual(self.evfile(r), [(x, '%oc') for x in ('working', 'stop', 'working', 'stop')])
+        rows = self.of(r, native='%oc')
+        self.assertEqual([e['event'] for e in rows], [
+            'run.start', 'invocation.start',
+            'turn.start', 'turn.end', 'model.observed', 'provider.recovered',
+            'provider.limit',
+            'turn.start', 'turn.end', 'model.observed'])
+        limit, = [e for e in rows if e['event'] == 'provider.limit']
+        self.assertEqual((limit['limit']['kind'], limit['limit']['code'], limit['limit']['status_code']),
+                         ('quota', 'insufficient_quota', 429))
+        self.assertEqual([e['model'] for e in rows if e['event'] == 'model.observed'], ['vendor/model-x', 'vendor/model-x'])
+        self.assertEqual(len([e for e in rows if e['event'] == 'provider.recovered']), 1)
+        self.clean(r, secrets=(secret,))
+
+        r = self.repo('lead-plugin', conf=['JARVIS_LEAD_AGENT=opencode'])
+        gen, prefix, sid = 'g-lead-oc', 'You are Jarvis, on opencode', 'ses_lead_root'
+        self.launched(r, 'opencode', gen)
+        self.lead(r, 'launch', 'opencode', gen, env={'JARVIS_MODEL': 'vendor/lead'})
+        plugdir = r / 'lead-plugin'
+        plugdir.mkdir()
+        shutil.copyfile(str(BIN / 'lead-opencode.mjs'), str(plugdir / 'lead-opencode.mjs'))
+        (plugdir / 'lead-opencode.json').write_text(json.dumps({
+            'jarvis': str(r / 'handoffs/bin/jarvis'), 'agent': 'opencode', 'generation': gen, 'prefix': prefix}))
+        plugin = plugdir / 'lead-opencode.mjs'
+        bind = {'hook': 'chat.message', 'input': {'sessionID': sid, 'agent': 'build'},
+                'output': {'parts': [{'type': 'text', 'text': prefix + ' SECRET-lead-prompt'}]}}
+        retry = {'type': 'session.status', 'properties': {'sessionID': sid,
+                 'status': {'type': 'retry', 'message': '429 rate limit exceeded SECRET-lead-retry'}}}
+        idle = {'type': 'session.status', 'properties': {'sessionID': sid, 'status': {'type': 'idle'}}}
+        self._node(r, plugin, 'JarvisLeadEvents', [bind, retry, idle])
+        self.assertTrue((r / 'handoffs/.jarvis/lead-limit').exists())
+        self.assertEqual(len([e for e in self.events(r) if e['event'] == 'provider.limit']), 1)
+        before = len([e for e in self.events(r) if e['event'] == 'provider.recovered'])
+        self.assertEqual(before, 0)
+        busy = {'type': 'session.status', 'properties': {'sessionID': sid, 'status': {'type': 'busy'}}}
+        self._node(r, plugin, 'JarvisLeadEvents', [busy, idle])
+        self.assertFalse((r / 'handoffs/.jarvis/lead-limit').exists())
+        self.assertEqual(len([e for e in self.events(r) if e['event'] == 'provider.recovered']), before)
+        answer = {'type': 'message.updated', 'properties': {'info': {'role': 'assistant', 'sessionID': sid,
+                  'id': 'msg-one', 'providerID': 'vendor', 'modelID': 'answer', 'time': {'completed': 1}}}}
+        self._node(r, plugin, 'JarvisLeadEvents', [busy, answer, idle])
+        rows = self.events(r)
+        self.assertEqual(len(self.runs(r, role='lead')), 1)
+        self.assertEqual(len([e for e in rows if e['event'] == 'turn.end']), 3)
+        self.assertEqual(len([e for e in rows if e['event'] == 'provider.recovered']), before + 1)
+        self.assertEqual([e['model'] for e in rows if e['event'] == 'model.observed'][-1], 'vendor/answer')
+        self.clean(r, secrets=('SECRET-lead-prompt', 'SECRET-lead-retry'))
+
+    def _handoff(self, r, name, files, outcome_brief='handoffs/briefs/task.md'):
+        p = r / 'handoffs' / name
+        p.write_text('# Producer merge\nstatus: done\nagent: codex gpt-5.6-sol\nbrief: %s\n'
+                     '## What changed\nFixture.\n## Files\n%s' %
+                     (outcome_brief, ''.join('- %s — modified\n' % f for f in files)))
+        return 'handoffs/' + name
+
+    def test_08_merge_attribution(self):
+        r = self.repo('merge-attributed', conf=['JARVIS_HOST=fake'])
+        sp = int(time.time()) - 2
+        self.record(r, 'merge-run', 'codex', sp, host='fake')
+        run_id = self.runs(r, native_run='merge-run')[0]
+        (r / 'work').mkdir()
+        (r / 'work/a.txt').write_text('changed\n')
+        ho = self._handoff(r, 'merge-a.md', ['work/a.txt'])
+        self.j(r, 'merge', ho, '--no-push')
+        row, = [e for e in self.events(r) if e['event'] == 'handoff.merged']
+        dest, sha = 'handoffs/merged/merge-a.md', self.git(r, 'rev-parse', '--short', 'HEAD')
+        self.assertEqual(row['handoff']['merge_id'], hashlib.sha256((dest + '\0' + sha).encode()).hexdigest()[:32])
+        self.assertEqual(row['handoff']['attributed_run_ids'], [run_id])
+        self.assertIsNone(row['handoff']['review_outcome'])
+        self.clean(r)
+
+        r = self.repo('merge-close-fail', conf=['JARVIS_HOST=fake'])
+        sp = int(time.time()) - 2
+        self.record(r, 'close-run', 'codex', sp, host='fake')
+        close_run_id = self.runs(r, native_run='close-run')[0]
+        (r / 'work').mkdir()
+        (r / 'work/b.txt').write_text('changed\n')
+        ho = self._handoff(r, 'merge-b.md', ['work/b.txt'])
+        self.j(r, 'merge', ho, '--no-push', '--outcome', 'clean', env={'FAKE_CLOSE_FAIL': '1'})
+        row, = [e for e in self.events(r) if e['event'] == 'handoff.merged']
+        dest, sha = 'handoffs/merged/merge-b.md', self.git(r, 'rev-parse', '--short', 'HEAD')
+        self.assertEqual(row['handoff']['merge_id'], hashlib.sha256((dest + '\0' + sha).encode()).hexdigest()[:32])
+        self.assertEqual(row['handoff']['attributed_run_ids'], [close_run_id])
+        self.assertEqual(row['handoff']['review_outcome'], 'clean')
+        self.clean(r)
+
+        r = self.repo('merge-no-commit', conf=['JARVIS_HOST=fake'], ignore='handoffs/\nwork/\n')
+        head = self.git(r, 'rev-parse', 'HEAD')
+        (r / 'work').mkdir()
+        (r / 'work/c.txt').write_text('ignored\n')
+        ho = self._handoff(r, 'merge-c.md', ['work/c.txt'])
+        self.j(r, 'merge', ho, '--no-push')
+        self.assertEqual(self.git(r, 'rev-parse', 'HEAD'), head)
+        row, = [e for e in self.events(r) if e['event'] == 'handoff.merged']
+        dest = 'handoffs/merged/merge-c.md'
+        self.assertEqual(row['handoff']['merge_id'], hashlib.sha256((dest + '\0').encode()).hexdigest()[:32])
+        self.assertEqual(row['handoff']['attributed_run_ids'], [])
+        self.assertIsNone(row['handoff']['review_outcome'])
+        self.clean(r)
+
+    def _brief(self, r, slug, agent, model):
+        (r / 'handoffs/briefs' / (slug + '.md')).write_text(
+            '# %s\nworker: %s\nmodel: %s\n\n## Goal\nOffline fixture.\n\n## Scope\n- May touch: `work/%s.txt`\n' %
+            (slug, agent, model, slug))
+
+    def _spawn(self, r, slug):
+        p = self.j(r, 'spawn', 'handoffs/briefs/' + slug + '.md', timeout=120)
+        m = __import__('re').search(r'headless run (hl-[0-9a-f]+)', p.stdout + p.stderr)
+        self.assertIsNotNone(m, p.stdout + p.stderr)
+        return m.group(1)
+
+    def _wait_headless(self, r, run, invocation=1, timeout=30):
+        end = time.time() + timeout
+        cur = r / 'handoffs/.jarvis/headless' / run / 'current.json'
+        while time.time() < end:
+            try:
+                data = json.loads(cur.read_text())
+                if data.get('invocation') == invocation and data.get('phase') in ('exited', 'interrupted', 'closed'):
+                    p = subprocess.run([sys.executable, '-I', '-B', str(r / 'handoffs/bin/jarvis-headless.py'),
+                                        'describe', '--root', str(r), '--run', run],
+                                       env=self.env, capture_output=True, text=True, timeout=30)
+                    if p.returncode == 0:
+                        desc = json.loads(p.stdout)
+                        if not desc.get('supervisor', {}).get('alive'):
+                            return data
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.05)
+        self.fail('headless run did not exit: %s invocation %s' % (run, invocation))
+
+    def test_09_headless_supervisor(self):
+        r = self.repo('headless', conf=['JARVIS_HOST=headless'])
+        (self.jh / 'usage.json').write_text(json.dumps({'five_hour': {'used_percentage': 10,
+            'resets_at': int(time.time()) + 14400}, 'ts': int(time.time())}))
+        self.j(r, 'start', env={'JARVIS_HOST': 'headless'})
+        ids = {'codex': '11111111-2222-4333-8444-555555555555',
+               'agy': '22222222-3333-4444-8555-666666666666', 'opencode': 'ses_abcdefghijklmnopqrst'}
+        streams = {
+            'claude': [
+                {'type': 'system', 'subtype': 'init', 'session_id': '{SID}', 'model': 'claude-sonnet-5-5'},
+                {'type': 'assistant', 'session_id': '{SID}', 'parent_tool_use_id': None,
+                 'message': {'model': 'claude-sonnet-5-5', 'content': [{'type': 'text', 'text': 'first'}]}},
+                {'type': 'assistant', 'session_id': '{SID}', 'parent_tool_use_id': None,
+                 'message': {'model': 'claude-sonnet-5-5', 'content': [{'type': 'text', 'text': 'second'}]}},
+                {'type': 'result', 'subtype': 'success', 'is_error': False, 'session_id': '{SID}', 'result': 'done',
+                 'total_cost_usd': 0.25, 'usage': {'input_tokens': 11, 'output_tokens': 2}}],
+            'codex': [
+                {'type': 'thread.started', 'thread_id': ids['codex']}, {'type': 'turn.started'},
+                {'type': 'error', 'message': 'RESOURCE_EXHAUSTED SECRET-headless-error'},
+                {'type': 'error', 'message': 'RESOURCE_EXHAUSTED SECRET-headless-error'},
+                {'type': 'turn.completed', 'usage': {'input_tokens': 5, 'output_tokens': 3}}],
+            'opencode': [
+                {'type': 'step_start', 'sessionID': ids['opencode'], 'part': {}},
+                {'type': 'step_finish', 'sessionID': ids['opencode'],
+                 'part': {'id': 'step-one', 'tokens': {'input': 7, 'output': 4}, 'cost': 0.5}}],
+            'agy': [
+                {'event': 'init', 'conversation_id': ids['agy']},
+                {'event': 'result', 'conversation_id': ids['agy'],
+                 'result': {'status': 'success', 'response': 'done', 'usage': {'input_tokens': 9}}}],
+        }
+        models = {'claude': 'claude-sonnet-5-5', 'codex': 'gpt-5.6-sol',
+                  'opencode': 'vendor/model', 'agy': 'gemini-4-neon-low'}
+        runs = {}
+        for agent in ('claude', 'codex', 'opencode', 'agy'):
+            slug = 'hl-' + agent
+            self._brief(r, slug, agent, models[agent])
+            (self.fake / (agent + '.1.jsonl')).write_text(''.join(json.dumps(x) + '\n' for x in streams[agent]))
+            runs[agent] = self._spawn(r, slug)
+            self._wait_headless(r, runs[agent])
+
+        rows = self.events(r)
+        for agent, run in runs.items():
+            rr = self.of(r, native=run)
+            self.assertEqual(len([e for e in rr if e['event'] == 'invocation.start']), 1)
+            end, = [e for e in rr if e['event'] == 'invocation.end']
+            self.assertEqual((end['timing_basis'], end['outcome']), ('cli_lifetime', 'completed'))
+            self.assertIsNotNone(end['active_sec'])
+            turns = [e['event'] for e in rr if e['event'] in ('turn.start', 'turn.end')]
+            self.assertEqual(turns, [] if agent == 'opencode' else ['turn.start', 'turn.end'], agent)
+        self.assertEqual([e['activity']['kind'] for e in self.of(r, native=runs['claude']) if e['event'] == 'claude.activity'],
+                         ['request', 'completion'])
+        self.assertEqual(len([e for e in self.of(r, native=runs['codex']) if e['event'] == 'provider.limit']), 1)
+        for agent in ('claude', 'codex', 'agy'):
+            self.assertEqual(len([e for e in self.of(r, native=runs[agent]) if e['event'] == 'provider.recovered']), 1, agent)
+        usage = [e['usage'] for e in rows if e['event'] == 'usage.observed']
+        self.assertTrue(any(u['scope'] == 'invocation' and u['mode'] == 'cumulative' and u['usd_basis'] == 'cli_reported'
+                            and u['usd'] == 0.25 and u['input_tokens'] == 11 for u in usage))
+        self.assertTrue(any(u['scope'] == 'turn' and u['mode'] == 'delta' and u['unit_id'] == 'turn-1'
+                            and u['input_tokens'] == 5 for u in usage))
+        self.assertTrue(any(u['scope'] == 'step' and u['mode'] == 'delta' and u['unit_id'] == 'step-one'
+                            and u['usd_basis'] == 'cli_reported' and u['usd'] == 0.5 for u in usage))
+        self.assertTrue(any(u['scope'] == 'invocation' and u['mode'] == 'cumulative'
+                            and u['input_tokens'] == 9 for u in usage))
+        self.assertTrue(any(e['event'] == 'model.observed' and e['model'] == 'claude-sonnet-5-5' for e in rows))
+
+        # Resume one run: same telemetry run, a fresh generation and invocation-local totals.
+        (self.fake / 'codex.2.jsonl').write_text(''.join(json.dumps(x) + '\n' for x in [
+            {'type': 'thread.started', 'thread_id': ids['codex']}, {'type': 'turn.started'},
+            {'type': 'turn.completed', 'usage': {'input_tokens': 2, 'output_tokens': 1}}]))
+        self.j(r, 'send', runs['codex'], 'continue')
+        self._wait_headless(r, runs['codex'], 2)
+        rr = self.of(r, native=runs['codex'])
+        starts = [e for e in rr if e['event'] == 'invocation.start']
+        ends = [e for e in rr if e['event'] == 'invocation.end']
+        self.assertEqual([e['invocation'] for e in starts], [1, 2])
+        self.assertEqual([e['invocation'] for e in ends], [1, 2])
+        self.assertTrue(all(e['timing_basis'] == 'cli_lifetime' and e['active_sec'] is not None for e in ends))
+        self.assertEqual(len({e['run_id'] for e in starts}), 1)
+        self.assertEqual(len({e['generation'] for e in starts}), 2)
+        self.assertEqual([e['usage']['input_tokens'] for e in rr if e['event'] == 'usage.observed' and e['usage']['scope'] == 'turn'], [5, 2])
+        rec = (r / 'handoffs/.jarvis/runs' / runs['codex']).read_text()
+        self.assertIn('state: running', rec)
+        reduced = t.reduce_runs(self.events(r), self.now_ms())
+        self.assertTrue(all(reduced[self.runs(r, native_run=run)[0]]['open'] for run in runs.values()))
+
+        for run in runs.values():
+            self.j(r, 'close', run)
+        self.assertTrue(all((r / 'handoffs/.jarvis/runs' / run).read_text().find('state: closed') >= 0 for run in runs.values()))
+        reduced = t.reduce_runs(self.events(r), self.now_ms())
+        self.assertTrue(all(not reduced[self.runs(r, native_run=run)[0]]['open'] for run in runs.values()))
+
+        # Resolution succeeds at prepare time, but exec fails in the supervisor.
+        (self.bin / 'codex').write_text('#!/nonexistent/python\n')
+        (self.bin / 'codex').chmod(0o755)
+        self._brief(r, 'hl-launch-fail', 'codex', 'gpt-5.6-sol')
+        p = self.j(r, 'spawn', 'handoffs/briefs/hl-launch-fail.md', code=1, timeout=120)
+        m = __import__('re').search(r'hl-[0-9a-f]+', p.stdout + p.stderr)
+        self.assertIsNotNone(m, p.stdout + p.stderr)
+        failed = m.group(0)
+        self._wait_headless(r, failed)
+        fr = self.of(r, native=failed)
+        self.assertEqual([e['event'] for e in fr], ['run.start', 'invocation.start', 'invocation.end', 'run.end'])
+        self.assertEqual((fr[2]['outcome'], fr[3]['outcome']), ('failed', 'failed'))
+        self.clean(r, secrets=('SECRET-headless-error',))
+
 
 if __name__ == '__main__':
     names = sys.argv[4:]
