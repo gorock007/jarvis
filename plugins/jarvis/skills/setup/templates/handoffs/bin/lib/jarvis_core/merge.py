@@ -9,6 +9,7 @@ are, or through a 3-way merge when HEAD changed them since the tree's base), and
 writes them into this checkout only when nothing stands in the way: no conflict, no commit in
 the tree, no listed path with uncommitted changes here (--force never passes those). Then the
 usual commit, close and leftovers, and the tree is archived and removed."""
+import hashlib
 import os
 import subprocess
 import sys
@@ -292,6 +293,36 @@ def cmd_merge(ctx, args):
     return _commit(ctx, o, ho, status, brief, agent, files, bad, gone, push)
 
 
+def _telemetry(ctx, dest, sha, status, brief, outcome, reason, runs):
+    """One handoff.merged once the handoff is archived, closed or not, committed or not. Its merge_id is
+    the archived path and the commit, so a repeat is the same event. It is attributed to the telemetry runs
+    of this brief's registry runs that the merge found (their recorded spawns), else to none: never one per
+    closed terminal, never a guess. review_outcome is --outcome's, None when none was given."""
+    try:
+        merge_id = hashlib.sha256(("%s\0%s" % (dest, sha)).encode("utf-8")).hexdigest()[:32]
+        spawns = set()
+        st = records.RecordStore(ctx.state)
+        for r in runs:
+            sp = st.get(r, "spawned")
+            if sp.isdigit():
+                spawns.add((r, int(sp) * 1000))
+        ids = []
+        if spawns:
+            mod = runreg.telemetry_module(ctx)
+            if mod is not None:
+                for e in mod.read_events(ctx.rootp, jarvis_home=ctx.jhome or None)["events"]:
+                    if (e["event"] == "run.start" and e["role"] == "worker" and e["run_id"] not in ids
+                            and (e["native_run"], e["started_at_ms"]) in spawns):
+                        ids.append(e["run_id"])
+        runreg.telemetry_emit(ctx, {
+            "event": "handoff.merged", "source": "merge", "brief": runreg._rel(brief), "source_key": "merge:" + merge_id,
+            "handoff": {"path": runreg._rel(dest), "merge_id": merge_id,
+                        "status": status if status in ("done", "partial", "blocked") else None,
+                        "review_outcome": outcome or None, "reason_code": reason or None, "attributed_run_ids": ids}})
+    except Exception:  # noqa: BLE001 (telemetry never fails a merge)
+        pass
+
+
 def _merge_tree(ctx, o, ho, status, brief, agent, files, run, push):
     """merge, a worktree run: the summary against its tree and its stage; --check --verify verifies the staged
     bytes; a merge stages again after catching up, writes the stage into this checkout (apply), commits as usual,
@@ -491,6 +522,8 @@ def _commit(ctx, o, ho, status, brief, agent, files, bad, gone, push, tree=None)
             sys.stdout.flush()
             subprocess.run([jev, "outcome", brief, outcome] + ([reason] if reason else []), cwd=root,
                            env=bridge.bridge_env(os.environ), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if os.path.isfile(at(dest)):
+        _telemetry(ctx, dest, sha, status, brief, outcome, reason, runs)
     name = os.path.basename(openp)
     _say("%s · %s updated %s" % (line, name, "in the same commit" if paths else "without a commit"))
     if note:

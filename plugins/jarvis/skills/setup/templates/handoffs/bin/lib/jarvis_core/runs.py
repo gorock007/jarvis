@@ -39,6 +39,76 @@ def _set(ctx, run, *kv):
     """run_set: quietly nothing for a name that can't be a record (bash's run_ok)."""
     if records.run_ok(run):
         store(ctx).update(run, list(zip(kv[0::2], kv[1::2])))
+        if {"state", "spawned"} & set(kv[0::2]):
+            run_telemetry(ctx, run)
+
+
+# ---------------------------------------------------------------- telemetry (lib/runs.sh's run_telemetry)
+
+_TOKEN = re.compile(r"[A-Za-z0-9_.:@%+/-]{1,256}")
+_TELEMETRY = {}
+
+
+def _tok(v):
+    return v if isinstance(v, str) and _TOKEN.fullmatch(v) else None
+
+
+def _rel(v):
+    """A checkout-relative path the helper takes (a brief), else None."""
+    v = _tok(v)
+    return v if v and not any(p in ("", ".", "..") for p in v.split("/")) else None
+
+
+def telemetry_module(ctx):
+    """jarvis-telemetry.py, loaded once from beside bin/jarvis (no bytecode written); None when it can't be."""
+    if "mod" not in _TELEMETRY:
+        _TELEMETRY["mod"] = None
+        try:
+            import importlib.util
+            sys.dont_write_bytecode = True
+            spec = importlib.util.spec_from_file_location(
+                "jarvis_telemetry", os.path.join(ctx.lib, os.pardir, "jarvis-telemetry.py"))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _TELEMETRY["mod"] = mod
+        except Exception:  # noqa: BLE001 (telemetry never fails a command)
+            pass
+    return _TELEMETRY["mod"]
+
+
+def telemetry_emit(ctx, payload):
+    """The helper's emit in this process: best effort, never the caller's error. Empty values are
+    left out; the helper checks the rest."""
+    try:
+        mod = telemetry_module(ctx)
+        if mod is not None:
+            mod.Ledger(ctx.rootp, ctx.jhome or None, hook=True).emit({k: v for k, v in payload.items() if v not in (None, "")})
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def run_telemetry(ctx, run):
+    """The record's lifecycle as telemetry, after its lock is let go: run.start once it says spawned,
+    run.end once it says merged, closed or lost (a spawn that failed: failed). The same deterministic
+    ids as bash's run_telemetry, so either side's repeat is one event."""
+    lines = store(ctx).lines(run)
+    rec = lambda k: records.value_of(lines, k) or ""  # noqa: E731
+    sp = rec("spawned")
+    if not _DIGITS.fullmatch(sp):
+        return
+    model = _tok(rec("model")) if rec("model") not in ("", "default") else None
+    common = {"source": "registry", "role": "worker", "native_run": _tok(run), "agent": _tok(rec("agent")),
+              "brief": _rel(rec("brief")), "binding": {"spawned_epoch": int(sp)}}
+    telemetry_emit(ctx, dict(common, event="run.start", model=model, model_source="launch" if model else None,
+                             invocation=1, observed_at_ms=int(sp) * 1000, source_key="registry-start:%s:%s" % (run, sp)))
+    st = rec("state")
+    if st not in ("merged", "closed", "lost"):
+        return
+    out = "failed" if st == "closed" and rec("reason").startswith("spawn failed:") else st
+    en = rec("ended")
+    en = int(en) if _DIGITS.fullmatch(en) else int(time.time())
+    telemetry_emit(ctx, dict(common, event="run.end", outcome=out, observed_at_ms=en * 1000, ended_at_ms=en * 1000,
+                             source_key="registry-end:%s:%s:%s" % (run, sp, st)))
 
 
 def _files(d):
@@ -608,7 +678,10 @@ def cmd_run_set(ctx, args):
     if len(kv) % 2:
         sys.stderr.write("jarvis _run-set: %s has no value (nothing written)\n" % kv[-1])
         return 2
-    return store(ctx).update(run, list(zip(kv[0::2], kv[1::2])), need=True, if_key=ck, if_value=cv)
+    rc = store(ctx).update(run, list(zip(kv[0::2], kv[1::2])), need=True, if_key=ck, if_value=cv)
+    if rc == records.OK and {"state", "spawned"} & set(kv[0::2]):
+        run_telemetry(ctx, run)
+    return rc
 
 
 def _lines(rows):

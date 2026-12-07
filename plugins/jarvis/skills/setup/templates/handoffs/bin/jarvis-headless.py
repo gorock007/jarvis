@@ -528,7 +528,8 @@ def append_event(state, slug, kind, run, detail, inv, gen):
 
 # ---------------------------------------------------------------- stream normalization
 # Each normalizer takes one parsed stdout record and the invocation's stream state and returns
-# a list of ("log", text) and ("stop", detail) actions. st keys: agent, session (bound or
+# a list of ("log", text), ("stop", detail) and ("tm", payload) actions (a telemetry event, see
+# below). st keys: agent, session (bound or
 # allocated), session_bad, session_error, result (recognized), status, error, diagnostics,
 # usage, cost, warnings, last_text, agy_buf.
 
@@ -556,6 +557,123 @@ def diag(st, kind, source, text):
 def usage(st, u):
     if u is not None and len(st["usage"]) < 50:
         st["usage"].append(u)
+
+
+# ---------------------------------------------------------------- telemetry
+# A ("tm", payload) action is one event for jarvis-telemetry.py, which the Supervisor signs with
+# this run, invocation and generation and emits in process (Supervisor.tm). Only ids, counts and
+# allowlisted codes go in: never a prompt, a message or an error's text.
+
+TM_TOKEN = re.compile(r"[A-Za-z0-9_.:@%+/-]{1,256}")
+TM_CODES = ("RESOURCE_EXHAUSTED", "insufficient_quota", "quota_exceeded", "credits_exhausted", "rate_limit_exceeded",
+            "RATE_LIMITED", "TOO_MANY_REQUESTS")
+TM_QUOTA = ("RESOURCE_EXHAUSTED", "insufficient_quota", "quota_exceeded")
+TM_TOKENS = (("input_tokens", ("input_tokens", "inputTokens", "input", "promptTokenCount")),
+             ("output_tokens", ("output_tokens", "outputTokens", "output", "candidatesTokenCount")),
+             ("cache_read_tokens", ("cache_read_input_tokens", "cached_input_tokens", "cacheReadTokens",
+                                    "cachedContentTokenCount")),
+             ("cache_write_tokens", ("cache_creation_input_tokens", "cacheWriteTokens")),
+             ("reasoning_tokens", ("reasoning_output_tokens", "reasoning", "reasoningTokens", "thoughtsTokenCount")))
+TM_ACTIVITY_SEC = 30    # claude.activity (request) at most this often
+
+
+def tm_tok(v):
+    return v if isinstance(v, str) and TM_TOKEN.fullmatch(v) else None
+
+
+def tm_count(v):
+    return v if type(v) is int and v >= 0 else None
+
+
+def tm_turn(transition):
+    return ("tm", {"transition": transition})
+
+
+def tm_activity(kind):
+    return ("tm", {"event": "claude.activity", "activity": {"kind": kind, "evidence_at_ms": int(time.time() * 1000)}})
+
+
+def tm_limit(st, text="", status=None, code=None):
+    """provider.limit for an allowlisted code the error names (else an HTTP 429), once until the next
+    recovery; [] when it is no limit. The text is only searched, never sent."""
+    low = str(text or "").lower()
+    code = code or next((c for c in TM_CODES if c.lower() in low), None) \
+        or ("TOO_MANY_REQUESTS" if "too many requests" in low or status == 429 else
+            "RATE_LIMITED" if re.search(r"rate.?limit", low) else None)
+    if code is None or st.get("tm_limited") == code:
+        return []
+    st["tm_limited"] = code
+    kind = "quota" if code in TM_QUOTA else "credits" if code == "credits_exhausted" else "rate"
+    return [("tm", {"event": "provider.limit", "limit": {
+        "kind": kind, "code": code, "status_code": tm_count(status) or None, "evidence": "structured"}})]
+
+
+def tm_recovered(st):
+    st["tm_limited"] = None
+    return ("tm", {"event": "provider.recovered"})
+
+
+def tm_usage(u, scope, mode, unit=None, usd=None):
+    """usage.observed from a CLI's token counts (snake or camel case; opencode's cache.read/write)."""
+    if not isinstance(u, dict):
+        return []
+    out = {}
+    for key, names in TM_TOKENS:
+        v = next((tm_count(u[n]) for n in names if tm_count(u.get(n)) is not None), None)
+        if v is not None:
+            out[key] = v
+    cache = u.get("cache") if isinstance(u.get("cache"), dict) else {}
+    for key, n in (("cache_read_tokens", "read"), ("cache_write_tokens", "write")):
+        if key not in out and tm_count(cache.get(n)) is not None:
+            out[key] = cache[n]
+    if type(usd) in (int, float) and usd >= 0 and usd == usd and usd != float("inf"):
+        out.update(usd=float(usd), usd_basis="cli_reported")
+    if not out:
+        return []
+    out.update(scope=scope, mode=mode, unit_id=tm_tok(unit))
+    return [("tm", {"event": "usage.observed", "usage": out})]
+
+
+_TM = {}
+
+
+def tm_module():
+    """jarvis-telemetry.py, from beside this file, loaded once (no bytecode written); None when it can't be."""
+    if "mod" not in _TM:
+        _TM["mod"] = None
+        try:
+            import importlib.util
+            sys.dont_write_bytecode = True
+            spec = importlib.util.spec_from_file_location(
+                "jarvis_telemetry", os.path.join(os.path.dirname(os.path.abspath(__file__)), "jarvis-telemetry.py"))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _TM["mod"] = mod
+        except Exception:  # noqa: BLE001 (telemetry never fails the supervisor)
+            pass
+    return _TM["mod"]
+
+
+def tm_spawned(run):
+    """The run record's original spawned: epoch (handoffs/.jarvis/runs/<run>), else None."""
+    try:
+        with open(os.path.join(run.state, "runs", run.id), encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("spawned: "):
+                    v = line[len("spawned: "):].strip()
+                    return int(v) if v.isdigit() else None
+    except (OSError, UnicodeError, ValueError):
+        pass
+    return None
+
+
+def tm_model(st, model):
+    """model.observed when the stream names a model it hadn't."""
+    model = tm_tok(model)
+    if not model or model == st.get("tm_model"):
+        return []
+    st["tm_model"] = model
+    return [("tm", {"event": "model.observed", "model": model, "model_source": "observed"})]
 
 
 def bind_session(st, sid, source, keep_allocated=False):
@@ -592,6 +710,8 @@ def normalize_claude(rec, st):
     if typ == "system":
         if rec.get("subtype") == "init" and rec.get("session_id") is not None:
             acts += bind_session(st, rec.get("session_id"), "system init", keep_allocated=True)
+        if rec.get("subtype") == "init":
+            acts += [tm_turn("working")] + tm_model(st, rec.get("model"))
         return acts
     if rec.get("parent_tool_use_id"):
         return acts                      # a subagent's message: raw only
@@ -609,6 +729,14 @@ def normalize_claude(rec, st):
                                       or inp.get("description") or inp.get("pattern") or ""))
         if rec.get("error"):
             acts.append(diag(st, "error", "assistant", rec.get("error")))
+            code = {"rate_limit": "RATE_LIMITED", "billing_error": "credits_exhausted"}.get(
+                rec["error"] if isinstance(rec["error"], str) else None)
+            acts += tm_limit(st, code=code) if code else []
+        acts += tm_model(st, msg.get("model"))
+        t = time.monotonic()
+        if t - st.get("tm_activity", -TM_ACTIVITY_SEC) >= TM_ACTIVITY_SEC:
+            st["tm_activity"] = t
+            acts.append(tm_activity("request"))
         return acts
     if typ == "user":
         msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
@@ -634,6 +762,10 @@ def normalize_claude(rec, st):
         usage(st, u or None)
         if "total_cost_usd" in rec:
             st["cost"] = rec["total_cost_usd"]
+        acts += [tm_turn("stop"), tm_activity("completion")]
+        acts += tm_usage(rec.get("usage"), "invocation", "cumulative", usd=rec.get("total_cost_usd"))
+        if not (rec.get("is_error") or str(rec.get("subtype", "")).startswith("error")):
+            acts.append(tm_recovered(st))
         text = rec.get("result") if isinstance(rec.get("result"), str) else ""
         acts.append(("log", "[result] %s" % (st["status"] or "?")))
         acts.append(("stop", text or st["last_text"]))
@@ -670,6 +802,9 @@ def normalize_codex(rec, st):
     if typ == "turn.completed":
         st["result"], st["status"] = True, "completed"
         usage(st, rec.get("usage"))
+        st["tm_turns"] = st.get("tm_turns", 0) + 1
+        acts += [tm_turn("stop")] + tm_usage(rec.get("usage"), "turn", "delta", "turn-%d" % st["tm_turns"])
+        acts.append(tm_recovered(st))
         acts.append(("log", "[result] turn completed"))
         acts.append(("stop", st["last_text"]))
         return acts
@@ -678,13 +813,15 @@ def normalize_codex(rec, st):
         st["result"], st["status"] = True, "failed"
         st["error"] = one_line(err.get("message") or "turn failed", 500)
         acts.append(diag(st, "error", "turn.failed", st["error"]))
-        return acts
+        st["tm_turns"] = st.get("tm_turns", 0) + 1
+        return acts + [tm_turn("stop")] + tm_limit(st, st["error"])
     if typ == "error":
         st["error"] = one_line(rec.get("message") or "error", 500)
         acts.append(diag(st, "error", "error", st["error"]))
-        return acts
-    if typ != "turn.started":
-        st["unknown"] += 1
+        return acts + tm_limit(st, st["error"])
+    if typ == "turn.started":
+        return [tm_turn("working")]
+    st["unknown"] += 1
     return acts
 
 
@@ -707,12 +844,18 @@ def normalize_opencode(rec, st):
     elif typ == "step_finish":
         # a step, not the turn: another may follow; only the process's exit ends the invocation
         usage(st, {k: part[k] for k in ("tokens", "cost") if k in part} or None)
+        st["tm_steps"] = st.get("tm_steps", 0) + 1
+        acts += tm_usage(part.get("tokens"), "step", "delta", tm_tok(part.get("id")) or "step-%d" % st["tm_steps"],
+                         usd=part.get("cost"))
         acts.append(("log", "[step finished]"))
     elif typ == "error":
         e = rec.get("error") if isinstance(rec.get("error"), dict) else {"name": rec.get("error")}
         data = e.get("data") if isinstance(e.get("data"), dict) else {}
         st["error"] = one_line("%s: %s" % (e.get("name", "error"), data.get("message", "")), 500)
         acts.append(diag(st, "error", "error", st["error"]))
+        code = data.get("statusCode")
+        if code == 429:
+            acts += tm_limit(st, data.get("message"), 429)
     else:
         st["unknown"] += 1
     return acts
@@ -729,7 +872,7 @@ def normalize_agy(rec, st):
     sub = any(rec.get(k) for k in ("parent_conversation_id", "parent_id", "subagent", "subagent_id"))
     if typ == "init":
         if not sub:
-            acts += bind_session(st, rec.get("conversation_id"), "init")
+            acts += bind_session(st, rec.get("conversation_id"), "init") + [tm_turn("working")]
         return acts
     if typ == "step_update":
         if sub:
@@ -767,6 +910,9 @@ def normalize_agy(rec, st):
         u = r.get("usage", rec.get("usage"))
         if u is not None:
             st["usage"] = [u]           # cumulative: the last one stands, never a sum
+        acts += [tm_turn("stop")] + tm_usage(u, "invocation", "cumulative")
+        failed = bool(err) or str(st["status"]).lower() in ("error", "failed", "failure")
+        acts += tm_limit(st, st["error"]) if failed else [tm_recovered(st)]
         resp = r.get("response") if isinstance(r.get("response"), str) else ""
         acts.append(("log", "[result] %s" % st["status"]))
         acts.append(("stop", resp or st["last_text"]))
@@ -774,7 +920,7 @@ def normalize_agy(rec, st):
     if typ == "error":
         st["error"] = one_line(rec.get("message") or rec.get("error") or "error", 500)
         acts.append(diag(st, "error", "error", st["error"]))
-        return acts
+        return acts + tm_limit(st, st["error"])
     st["unknown"] += 1
     return acts
 
@@ -1136,6 +1282,7 @@ class Supervisor(object):
         self.n, self.gen = a.invocation, a.generation
         self.d = self.run.inv_dir(self.n)
         self.term = None
+        self.agent, self.spawned = None, None
         signal.signal(signal.SIGTERM, self.on_term)
         # caught, not ignored: an ignored SIGINT would pass to the CLI across exec, and a CLI that
         # doesn't set its own handler (a shell script, say) could then never be interrupted
@@ -1191,6 +1338,8 @@ class Supervisor(object):
             req = read_json(self.p("request.json"))
             o = read_json(self.p("owner.json"))
             env, self.cache = child_env(os.environ, run.id, cur, self.n, self.gen, o["scratch"])
+            self.agent = cur["agent"]
+            model = tm_tok(cur.get("model")) if cur.get("model") not in (None, "", "default") else None
             outfd = os.open(self.p("stdout.jsonl"), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
             errfd = os.open(self.p("stderr.log"), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
             started = time.time()
@@ -1213,6 +1362,11 @@ class Supervisor(object):
                     "result_recognized": False, "started": int(started), "ended": now(), "active_sec": 0})
                 run.log("=== invocation %d · %s · could not start: %s ===" % (self.n, stamp(), err))
                 append_event(run.state, cur["slug"], "ended", run.id, "exit 127", self.n, self.gen)
+                t0 = int(started * 1000)
+                self.tm({"event": "invocation.start", "started_at_ms": t0, "model": model,
+                         "model_source": "launch" if model else None}, t0)
+                self.tm({"event": "invocation.end", "timing_basis": "cli_lifetime", "active_sec": 0,
+                         "started_at_ms": t0, "ended_at_ms": t0, "outcome": "failed"}, t0)
                 return 1
             self.cli = {"pid": proc.pid, "start": lstart_of(proc.pid), "uid": os.getuid()}
             o.update(cli_pid=proc.pid, cli_start=self.cli["start"], cli_pgid=proc.pid, cache=self.cache)
@@ -1224,6 +1378,8 @@ class Supervisor(object):
             self.n, cur["agent"], cur["model"] or "default", " " + cur["effort"] if cur["effort"] else "",
             stamp(started)))
         append_event(run.state, cur["slug"], "working", run.id, "invocation %d" % self.n, self.n, self.gen)
+        self.tm({"event": "invocation.start", "started_at_ms": int(started * 1000), "model": model,
+                 "model_source": "launch" if model else None}, int(started * 1000))
         return self.watch()
 
     def watch(self):
@@ -1282,6 +1438,27 @@ class Supervisor(object):
                 self.run.log(text)
             elif kind == "stop":
                 append_event(self.run.state, self.cur["slug"], "stop", self.run.id, text, self.n, self.gen)
+            elif kind == "tm":
+                self.tm(text)
+
+    def tm(self, payload, at_ms=None):
+        """One telemetry event as this run's invocation and generation (tm_module), its original
+        spawn as the binding: best effort, never the supervisor's error."""
+        try:
+            mod = tm_module()
+            if mod is None:
+                return
+            if self.spawned is None:
+                self.spawned = tm_spawned(self.run)
+            e = {"source": "headless", "role": "worker", "native_run": self.run.id, "agent": tm_tok(self.agent),
+                 "generation": tm_tok(self.gen), "invocation": self.n,
+                 "observed_at_ms": at_ms or int(time.time() * 1000),
+                 "binding": {"spawned_epoch": self.spawned} if self.spawned is not None else {}}
+            e.update(payload)
+            mod.Ledger(self.run.root, os.environ.get("JARVIS_HOME") or None, hook=True).emit(
+                {k: v for k, v in e.items() if v not in (None, "")})
+        except Exception:  # noqa: BLE001
+            pass
 
     def snapshot(self):
         snapshot_owned(self.cli, self.known, ps_table())
@@ -1349,6 +1526,12 @@ class Supervisor(object):
                 lk.__exit__(None, None, None)
         how = ("exited %s" % code) if code is not None else ("killed by signal %s" % sig if sig else status)
         run.log("=== invocation %d · %s · %s · %ds active ===" % (self.n, how, stamp(), int(self.active)))
+        # this invocation's own CLI lifetime and active time, never the run's
+        t1 = int(time.time() * 1000)
+        outcome = "interrupted" if rc is None or status == "interrupted" else "completed" if code == 0 else "failed"
+        self.tm({"event": "invocation.end", "timing_basis": "cli_lifetime", "active_sec": round(self.active, 3),
+                 "started_at_ms": int(cur["started"]) * 1000, "ended_at_ms": t1,
+                 "wall_sec": max(0.0, t1 / 1000.0 - int(cur["started"])), "outcome": outcome}, t1)
         append_event(run.state, cur["slug"], "ended", run.id,
                      "exit %s" % code if code is not None else "signal %s" % sig if sig else status, self.n, self.gen)
         return 0

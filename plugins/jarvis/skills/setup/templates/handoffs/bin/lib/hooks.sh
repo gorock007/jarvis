@@ -11,7 +11,7 @@
 # session is the one bound in lead.external.json (jarvis start binds the session it runs
 # in), and only that one's prompts count as Jarvis's.
 hook_prompt() {
-  local in sid tp prompt me last gap ctx model price usd marker
+  local in sid tp prompt me ms ts
   have jq || exit 0
   in=$(cat)
   me=""
@@ -27,6 +27,7 @@ hook_prompt() {
          mkdir -p "$STATE/sessions" && echo "$sid" >> "$STATE/sessions/$me"
        fi ;;
   esac
+  hook_prompt_worker "$me" "$sid"
   if [ "${JARVIS_ROLE:-}" != worker ] && [ -z "$me" ] && jarvis_external && [ -n "$sid" ] \
      && [ "$(jq -r '.session_id // empty' "$STATE/lead.external.json" 2>/dev/null)" = "$sid" ]; then
     me=external
@@ -42,17 +43,47 @@ hook_prompt() {
     '{terminal: $t, session_id: $s, transcript_path: $p, ts: $ts}' > "$STATE/session.json"
   case "$prompt" in /*) exit 0 ;; esac
 
+  # telemetry: Jarvis, verified just above, registered (or found) by its terminal and session,
+  # its prompt, and the turn it starts unless the guard below stops the prompt
+  ms=$(tm_ms); ts=$(tm_tok "$sid")
+  set -- s:source hook s:role lead s:agent claude n:observed_at_ms "$ms" j:binding "{\"native_session\":\"$ts\"}"
+  if [ -n "$ts" ]; then
+    tm_json s:event run.start s:source hook s:role lead s:agent claude \
+      j:binding "{\"verified\":true,\"native_session\":\"$ts\",\"association\":\"$(tm_tok "$me")\"}" | telemetry_emit
+    tm_json "$@" s:event claude.activity j:activity "{\"kind\":\"prompt\",\"evidence_at_ms\":$ms}" | telemetry_emit
+  fi
+  hook_guard "$tp" "$sid" && return 0
+  [ -z "$ts" ] || tm_json "$@" s:transition working s:turn_id "$(printf '%s' "$in" | jq -r '.prompt_id // empty | strings' 2>/dev/null)" | telemetry_emit
+}
+
+# A Claude worker's prompt, as claude.activity (prompt) under its run: never Jarvis's, which
+# hook_prompt checks apart; a headless worker's supervisor reports its own.
+hook_prompt_worker() { # $1 = this terminal, $2 = the session
+  local w=${JARVIS_RUN:-$1} sp bind ms
+  [ "${JARVIS_HEADLESS_EVENTS:-}" != 1 ] && run_ok "$w" && [ "$w" != "$(jarvis_terminal)" ] || return 0
+  [ "${JARVIS_ROLE:-}" = worker ] || [ "$(run_get "$w" state)" = running ] || return 0
+  sp=$(run_get "$w" spawned); ms=$(tm_ms)
+  case "$sp" in *[!0-9]*) sp="" ;; esac
+  # no native_session: a worker's /clear starts a new one, and its run is still this one
+  bind=${sp:+\"spawned_epoch\":$sp}
+  tm_json s:event claude.activity s:source hook s:role worker s:agent claude s:native_run "$w" s:generation "${JARVIS_GENERATION:-}" \
+    n:observed_at_ms "$ms" j:binding "{$bind}" j:activity "{\"kind\":\"prompt\",\"evidence_at_ms\":$ms}" | telemetry_emit
+}
+
+# The prompt guard: 0 = it stopped the prompt (its decision printed), 1 = the prompt goes on
+hook_guard() { # $1 = the transcript, $2 = the session
+  local tp=$1 sid=$2 last gap ctx model price usd marker
   last=$(tail -n 400 "$tp" | jq -c 'select(.type == "assistant" and .message.usage) |
       {t: .timestamp, m: .message.model, u: .message.usage}' 2>/dev/null | tail -n 1)
-  [ -n "$last" ] || exit 0
+  [ -n "$last" ] || return 1
   gap=$(printf '%s' "$last" | jq -r --argjson now "$(now)" \
-    '(.t | sub("\\.[0-9]+"; "") | fromdateiso8601) as $t | (($now - $t) / 60 | floor)' 2>/dev/null) || exit 0
+    '(.t | sub("\\.[0-9]+"; "") | fromdateiso8601) as $t | (($now - $t) / 60 | floor)' 2>/dev/null) || return 1
   ctx=$(printf '%s' "$last" | jq -r '.u | (.input_tokens // 0) + (.cache_read_input_tokens // 0) + (.cache_creation_input_tokens // 0)')
   model=$(printf '%s' "$last" | jq -r '.m // ""')
-  [ "$gap" -ge "$JARVIS_IDLE_MIN" ] && [ "$ctx" -ge "$JARVIS_GUARD_TOKENS" ] || exit 0
+  [ "$gap" -ge "$JARVIS_IDLE_MIN" ] && [ "$ctx" -ge "$JARVIS_GUARD_TOKENS" ] || return 1
 
   marker="$STATE/guard-$sid"
-  if [ -f "$marker" ] && [ $(( $(now) - $(mtime "$marker") )) -lt 900 ]; then rm -f "$marker"; exit 0; fi
+  if [ -f "$marker" ] && [ $(( $(now) - $(mtime "$marker") )) -lt 900 ]; then rm -f "$marker"; return 1; fi
   touch "$marker"
   case "$model" in
     *fable*) price=20 ;; *opus-5-5*) price=8 ;; *opus*) price=10 ;; *sonnet*) price=4 ;; *haiku*) price=2 ;; *) price=10 ;;
@@ -60,10 +91,11 @@ hook_prompt() {
   usd=$(awk -v t="$ctx" -v p="$price" 'BEGIN{printf "%.2f", t * p / 1000000}')
   jq -n --arg r "Jarvis has been idle ${gap} min, so its prompt cache has expired: this message would write all $((ctx / 1000))k tokens of context again (about \$${usd} at API prices). Cheaper: /clear, then \"resume\" — Jarvis reloads from $OPEN. To go ahead anyway, send your message again." \
     '{decision: "block", reason: $r}'
+  return 0
 }
 
 # A non-Claude Jarvis's own hooks (jarvis lead writes them; lib/lead.sh):
-#   jarvis hook lead <working|stop|unknown|limit|ok> <agent> <generation>, the payload on stdin.
+#   jarvis hook lead <working|stop|unknown|limit|ok|launch> <agent> <generation>, the payload on stdin.
 # A callback whose agent or generation isn't the running launch's (lead.launch) is
 # dropped, as is a worker's. They stamp its last turn event, which the watcher reads for
 # its idle time as it reads a Claude Jarvis's transcript, and record a quota error.
@@ -76,9 +108,14 @@ hook_prompt() {
 #   reset is unconfirmed, and the watcher stops clearing). stop after stop keeps the first
 #   one's time. limit carries an error (opencode: its plugin's session.error or retry);
 #   ok is an error-free turn, which lifts a limit its hooks set. Silent, exit 0.
+# - launch: the launch script, before its CLI starts; it only registers the run.
+# Telemetry (lib/telemetry.sh) after each, bound by the launch's generation, so never for
+# the old agy form: the verified lead's run.start (at launch, and again on agy's stop or a
+# root bind for a Jarvis launched before this), its turns, models seen, a quota error as
+# provider.limit with an allowlisted code, and provider.recovered after a verified turn.
 hook_lead() {
   local kind=${1:-} agent=${2:-} gen=${3:-} cur in=""
-  case "$kind" in working|stop|unknown|limit|ok) ;; *) exit 0 ;; esac
+  case "$kind" in working|stop|unknown|limit|ok|launch) ;; *) exit 0 ;; esac
   cur=$(lead_agent)
   [ "$cur" != claude ] && [ "${JARVIS_ROLE:-}" != worker ] || exit 0
   if [ -z "$agent" ]; then
@@ -92,27 +129,88 @@ hook_lead() {
   trap lead_unlock EXIT
   # under the lock: a relaunch since this hook's launch makes it stale
   [ -z "$agent" ] || { [ "$(rec_get "$STATE/lead.launch" agent)" = "$agent" ] && [ "$(rec_get "$STATE/lead.launch" generation)" = "$gen" ]; } || exit 0
-  if [ "$cur" = agy ]; then hook_lead_agy "$kind" "$in"; else hook_lead_root "$kind" "$in"; fi
+  if [ "$kind" = launch ]; then hook_lead_reg "$gen" registry
+  elif [ "$cur" = agy ]; then hook_lead_agy "$kind" "$in" "$gen"
+  else hook_lead_root "$kind" "$in" "$gen"; fi
   exit 0
 } >/dev/null 2>&1
 
-hook_lead_agy() { # $1 = kind, $2 = payload
-  local err
+# The lead's run.start, verified by hook_lead's launch check. $1 = generation (none: no
+# telemetry), $2 = registry | hook, $3 = its native session, $4 = 1: it is the current
+# lead's new conversation (a clear: its run goes on, under that session)
+hook_lead_reg() {
+  local g m b
+  g=$(tm_tok "$1"); [ -n "$g" ] || return 0
+  m=${JARVIS_MODEL:-}; [ "$m" != default ] || m=""; m=$(tm_tok "$m")
+  b="\"verified\":true,\"lead_generation\":\"$g\""
+  [ -z "${3:-}" ] || b="$b,\"native_session\":\"$3\""
+  [ -z "${4:-}" ] || b="$b,\"clear\":true"
+  tm_json s:event run.start s:source "$2" s:role lead s:agent "$(lead_agent)" s:model "$m" s:model_source "${m:+launch}" \
+    n:observed_at_ms "$(tm_ms)" j:binding "{$b}" | telemetry_emit
+}
+
+hook_lead_tm() { # $1 = generation (none: nothing), then tm_json pairs: one event of the lead's
+  local g
+  g=$(tm_tok "$1"); shift; [ -n "$g" ] || return 0
+  tm_json s:source hook s:role lead s:agent "$(lead_agent)" n:observed_at_ms "$(tm_ms)" "$@" \
+    j:binding "{\"lead_generation\":\"$g\"}" | telemetry_emit
+}
+
+# A quota or rate error as provider.limit's "<kind> <code>": the code an allowlisted one
+# the error names, else its HTTP status's. Only these leave here, never the error's text.
+tm_limit_class() { # $1 = the error, $2 = HTTP status
+  local l c="" x
+  l=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  for x in RESOURCE_EXHAUSTED insufficient_quota quota_exceeded credits_exhausted rate_limit_exceeded RATE_LIMITED TOO_MANY_REQUESTS; do
+    case "$l" in *"$(printf '%s' "$x" | tr '[:upper:]' '[:lower:]')"*) c=$x; break ;; esac
+  done
+  [ -n "$c" ] || case "$l" in *"too many requests"*) c=TOO_MANY_REQUESTS ;; *"rate limit"*) c=RATE_LIMITED ;; esac
+  [ -n "$c" ] || [ "$2" != 429 ] || c=TOO_MANY_REQUESTS
+  case "$c" in
+    RESOURCE_EXHAUSTED|insufficient_quota|quota_exceeded) echo "quota $c" ;;
+    credits_exhausted) echo "credits $c" ;;
+    "") echo "unknown UNKNOWN" ;;
+    *) echo "rate $c" ;;
+  esac
+}
+
+hook_lead_agy() { # $1 = kind, $2 = payload, $3 = generation (none: the old form, no telemetry)
+  local err="" was lim="" m=""
   if [ "$1" = stop ] && have jq; then
     err=$(printf '%s' "$2" | jq -r '.error // empty | strings' 2>/dev/null)
     err=$(printf '%s' "$err" | tr '\n\r\t' '   ')
     if [ -z "$err" ]; then [ "$(rec_get "$STATE/lead-limit" source)" != hook ] || lead_limit_clear
-    elif printf '%s' "$err" | grep -Eiq "$(lead_attr ERROR_RE)"; then lead_limit_set hook "$err"
+    elif printf '%s' "$err" | grep -Eiq "$(lead_attr ERROR_RE)"; then lead_limit_set hook "$err"; lim=1
     fi
+    m=$(printf '%s' "$2" | jq -r '.modelName // empty | strings' 2>/dev/null)
   fi
+  was=$(lead_stamp_kind)
   case "$1" in
     working) lead_stamp working ;;
-    stop) case "$(lead_stamp_kind)" in stop|cleared) ;; *) lead_stamp stop ;; esac ;;
+    stop) case "$was" in stop|cleared) ;; *) lead_stamp stop ;; esac ;;
+  esac
+  [ -n "$3" ] || return 0
+  case "$1" in
+    # PreInvocation comes before every model call: only a turn's first starts it
+    working) [ "$was" = working ] || hook_lead_tm "$3" s:transition working ;;
+    stop)
+      hook_lead_reg "$3" hook
+      case "$was" in stop|cleared) ;; *) hook_lead_tm "$3" s:transition stop ;; esac
+      [ -z "$m" ] || hook_lead_tm "$3" s:event model.observed s:model "$(tm_tok "$m")" s:model_source observed
+      if [ -n "$lim" ]; then
+        case "$err" in
+          *[Rr][Ee][Ss][Oo][Uu][Rr][Cc][Ee]_[Ee][Xx][Hh][Aa][Uu][Ss][Tt][Ee][Dd]*) lim='"kind":"quota","code":"RESOURCE_EXHAUSTED"' ;;
+          *) lim='"kind":"rate","code":"TOO_MANY_REQUESTS"' ;;
+        esac
+        hook_lead_tm "$3" s:event provider.limit j:limit "{$lim,\"status_code\":429,\"evidence\":\"structured\"}"
+      elif printf '%s' "$2" | jq -e 'has("error") and .error == "" and ((.terminationReason // "") | strings | length > 0)' >/dev/null 2>&1; then
+        hook_lead_tm "$3" s:event provider.recovered
+      fi ;;
   esac
 }
 
-hook_lead_root() { # $1 = kind, $2 = payload
-  local sid root e code
+hook_lead_root() { # $1 = kind, $2 = payload, $3 = generation
+  local sid root e code was bound="" turn m lc
   have jq || return 0
   sid=$(printf '%s' "$2" | jq -r '(.session_id // .sessionID // empty) | strings' 2>/dev/null)
   case "$sid" in ""|*[!A-Za-z0-9_.:-]*) return 0 ;; esac
@@ -123,12 +221,13 @@ hook_lead_root() { # $1 = kind, $2 = payload
       elif [ "$sid" != "$(lead_get oldroot)" ]; then lead_put root "$sid" reset "" oldroot ""; watch_log reset-confirmed "$(lead_agent)"
       else lead_put root "$sid" reset unconfirmed oldroot ""; watch_log reset-unconfirmed "$(lead_agent)"
       fi
-      root=$sid
+      root=$sid; bound=1
     elif [ "$sid" != "$root" ] && [ "$(lead_stamp_kind)" != working ]; then
-      lead_put root "$sid"; root=$sid   # a new root while the old one is idle: the user's own new session
+      lead_put root "$sid"; root=$sid; bound=1   # a new root while the old one is idle: the user's own new session
     fi
   fi
   [ "$sid" = "$root" ] || return 0
+  was=$(lead_stamp_kind); lc=""
   case "$1" in
     working) lead_stamp working ;;
     stop) case "$(lead_stamp_kind)" in stop|cleared) ;; *) lead_stamp stop ;; esac ;;
@@ -138,11 +237,37 @@ hook_lead_root() { # $1 = kind, $2 = payload
       e=$(printf '%s' "$e" | tr '\n\r\t' '   ')
       code=$(printf '%s' "$2" | jq -r '.status_code // empty | numbers' 2>/dev/null)
       if [ "$code" = 429 ] || { [ -n "$e" ] && [ -n "$(lead_attr ERROR_RE)" ] && printf '%s' "$e" | grep -Eiq "$(lead_attr ERROR_RE)"; }; then
-        lead_limit_set hook "${e:-HTTP 429}"
+        lead_limit_set hook "${e:-HTTP 429}"; lc=$(tm_limit_class "$e" "$code")
       fi
       # a retry is still its turn; an error ends it, unless an idle follows
       if [ "$(printf '%s' "$2" | jq -r '.state // empty' 2>/dev/null)" = retry ]; then lead_stamp working; else lead_stamp unknown; fi ;;
     ok) [ "$(rec_get "$STATE/lead-limit" source)" != hook ] || lead_limit_clear ;;
+  esac
+  [ -n "$3" ] || return 0
+  # a bound root is the lead's conversation: registered (if its launch wasn't), then its
+  # session made the run's own, a clear keeping the run
+  if [ -n "$bound" ]; then
+    hook_lead_reg "$3" hook "$(tm_tok "$sid")"
+    hook_lead_reg "$3" hook "$(tm_tok "$sid")" 1
+  fi
+  turn=$(printf '%s' "$2" | jq -r '.turn_id // empty | strings' 2>/dev/null)
+  m=$(printf '%s' "$2" | jq -r '(.model // .modelName // empty) | strings' 2>/dev/null)
+  case "$1" in
+    working)
+      [ "$was" != working ] || [ -n "$turn" ] || return 0
+      hook_lead_tm "$3" s:transition working s:turn_id "$(tm_tok "$turn")"
+      [ -z "$m" ] || hook_lead_tm "$3" s:event model.observed s:model "$(tm_tok "$m")" s:model_source observed ;;
+    stop) case "$was" in stop|cleared) ;; *) hook_lead_tm "$3" s:transition stop s:turn_id "$(tm_tok "$turn")" ;; esac ;;
+    unknown) case "$was" in stop|cleared|unknown) ;; *) hook_lead_tm "$3" s:transition stop s:quality incomplete ;; esac ;;
+    limit)
+      [ -n "$lc" ] || return 0
+      case "$code" in ""|*[!0-9]*) code=null ;; esac
+      hook_lead_tm "$3" s:event provider.limit j:limit "{\"kind\":\"${lc%% *}\",\"code\":\"${lc#* }\",\"status_code\":$code,\"evidence\":\"structured\"}" ;;
+    ok)
+      # only a turn the plugin saw complete without an error; a plain idle lifts the limit only
+      printf '%s' "$2" | jq -e '.verified == true' >/dev/null 2>&1 || return 0
+      hook_lead_tm "$3" s:event provider.recovered
+      [ -z "$m" ] || hook_lead_tm "$3" s:event model.observed s:model "$(tm_tok "$m")" s:model_source observed ;;
   esac
 }
 
@@ -278,25 +403,34 @@ EOF
 }
 
 # Statusline tap: Claude Code hands the statusline its rate-limit numbers. Save
-# them for `jarvis band`, then run the user's own statusline unchanged.
+# them for `jarvis band`, then run the user's own statusline unchanged. Then, its output
+# done, telemetry's tap.observed: when it came, whether it had a window, and whether it was
+# saved (no-window; failed: parse, write, dependency). Never what it was handed.
 cmd_statusline() {
-  local in cmd line
-  in=$(cat)
+  local in cmd line rx rc=0 vw=false st=no-window ec=""
+  in=$(cat); rx=$(tm_ms)
   if have jq; then
-    line=$(printf '%s' "$in" | jq -c --argjson ts "$(now)" 'select(.rate_limits.five_hour) | .rate_limits + {ts: $ts}' 2>/dev/null)
-    if [ -n "$line" ]; then
+    line=$(printf '%s' "$in" | jq -c --argjson ts "$(now)" 'select(.rate_limits.five_hour) | .rate_limits + {ts: $ts}' 2>/dev/null) || rc=$?
+    if [ "$rc" != 0 ]; then st=failed; ec=parse
+    elif [ -n "$line" ]; then
+      vw=true
       # the machine-wide reading `band` uses, its history, and this repo's own copy (`jarvis usage`)
-      (umask 077; mkdir -p "$JHOME") 2>/dev/null && usage_save "$JHOME" "$line" && usage_hist "$line"
+      if (umask 077; mkdir -p "$JHOME") 2>/dev/null && usage_save "$JHOME" "$line"; then usage_hist "$line"; st=saved
+      else st=failed; ec="write"
+      fi
       mkdir -p "$STATE" 2>/dev/null && usage_save "$STATE" "$line"
     fi
     cmd="${JARVIS_STATUSLINE_CMD:-$(jq -r '.statusLine.command // empty' "$HOME/.claude/settings.json" 2>/dev/null)}"
   else
-    cmd="${JARVIS_STATUSLINE_CMD:-}"
+    cmd="${JARVIS_STATUSLINE_CMD:-}"; st=failed; ec=dependency
   fi
   case "$cmd" in *"jarvis statusline"*) cmd="" ;; esac
   if [ -n "$cmd" ]; then printf '%s' "$in" | sh -c "$cmd"
   elif have jq; then printf '%s' "$in" | jq -r '"\(.model.display_name // "") · 5h \(.rate_limits.five_hour.used_percentage // "?" | tostring | .[0:4])%"'
   fi
+  exec >/dev/null   # the statusline is done: Claude Code needn't wait on the ledger
+  tm_json s:event tap.observed s:source statusline s:agent claude n:observed_at_ms "$rx" \
+    j:tap "{\"received_at_ms\":$rx,\"valid_window\":$vw,\"save_status\":\"$st\"${ec:+,\"error_code\":\"$ec\"}}" | telemetry_emit
 }
 
 usage_save() { # $1 = dir, $2 = the reading: written to a temp file beside usage.json, then moved

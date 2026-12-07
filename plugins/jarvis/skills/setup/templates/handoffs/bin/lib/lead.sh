@@ -245,6 +245,12 @@ lead_cb() { # $1 = kind, $2 = jarvis (quoted for sh), $3 = generation: its hook 
   printf '%s hook lead %s %s %s' "$2" "$1" "$(lead_agent)" "$3"
 }
 json_str() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }   # inside "…" in JSON or TOML
+# The launch script's telemetry registration (hook_lead's launch), before its CLI starts:
+# this launch's home and generation, so the run is known before its first callback
+lead_launch_lines() { # $1 = jarvis (quoted for sh), $2 = generation
+  echo "export JARVIS_HOME=$(tmux_sq "$JHOME")"
+  printf '%s </dev/null\n' "$(lead_cb launch "$1" "$2")"
+}
 
 # Each PREPARE gets $1 = its support folder (made, an absolute path), $2 = the
 # generation, $3 = jarvis quoted for sh, and prints the launch script's lines for its CLI.
@@ -260,6 +266,7 @@ lead_prepare_agy() {
       > "$d/.agents/.hooks.$$" && mv "$d/.agents/.hooks.$$" "$d/.agents/hooks.json"; } || { rm -f "$d/.agents/.hooks.$$"; return 1; }
   c=$(json_str "$ROOT"); v=$(json_str "$ROOTP")
   [ "$v" = "$c" ] || c="$c\",\"$v"
+  lead_launch_lines "$3" "$2"
   lead_wrap agy "--add-dir $(tmux_sq "$d") --settings $(tmux_sq "{\"trustedWorkspaces\":[\"$c\"]}")"
 }
 
@@ -277,6 +284,7 @@ lead_prepare_codex() {
     v='[{hooks=[{type="command",command="'"$c"'",timeout='"${e##*:}"'}]}]'
     flags="$flags -c $(tmux_sq "hooks.${e%%:*}=$v")"
   done
+  lead_launch_lines "$3" "$2"
   lead_wrap codex "$flags"
 }
 
@@ -299,6 +307,7 @@ lead_prepare_opencode() {
   jq -n --arg j "$ROOT/$BIN/jarvis" --arg a opencode --arg g "$2" --arg p "$(lead_prefix)" \
     '{jarvis: $j, agent: $a, generation: $g, prefix: $p}' > "$d/.lead-opencode.$$" && mv "$d/.lead-opencode.$$" "$d/lead-opencode.json" || return 1
   echo "export OPENCODE_CONFIG_CONTENT=$(tmux_sq "$oc")"
+  lead_launch_lines "$3" "$2"
   lead_wrap opencode "--agent build"
 }
 

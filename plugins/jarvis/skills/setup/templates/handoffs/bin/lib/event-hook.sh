@@ -22,13 +22,52 @@
 #   permission, waiting   as written
 # A headless worker (JARVIS_HEADLESS_EVENTS=1) writes none: its supervisor writes its
 # working, stop and ended from the CLI's own output; other hooks still run.
+#   launch        (telemetry only) the launch script started its CLI: the worker's first
+#                 invocation, with its JARVIS_GENERATION
+#   limit         (telemetry only) a structured quota/rate error its plugin classified
+#                 (status_code, code, kind; never the error's text)
+# Telemetry (lib/telemetry.sh), after the event line: a worker's typed turn events, its
+# native session, turn and model ids, Claude activity, and a quota error from a structured
+# field, as provider.limit with an allowlisted code. Claude Jarvis's own Stop, Notification
+# and SessionEnd count only when the hook's session is the one hook_prompt bound
+# (session.json) for the terminal OPEN.md names (or the external lead's session); any
+# other session that isn't a worker's is ignored. No prompt, message or error text goes in.
 if [ "${1:-} ${2:-}" = "hook event" ]; then
   [ "${JARVIS_HEADLESS_EVENTS:-}" = 1 ] && exit 0
+  # the ids a hook's payload carries, one per line: session, turn, model, a quota error
+  # (RESOURCE_EXHAUSTED | 429 | other), 1 for agy's error-free completion, then a plugin's
+  # status_code, code, kind and verified. jq only; without it, none.
+  ev_fields() {
+    command -v jq >/dev/null 2>&1 && [ -n "$1" ] || return 0
+    printf '%s' "$1" | jq -r '
+      def s: if type == "string" then . elif type == "number" then tostring else "" end;
+      ((.error // "") | if type == "object" then (.message // .code // "" | s) else s end) as $e
+      | [(.session_id // .sessionID // .conversationId | s), (.turn_id // .prompt_id // .message_id | s),
+         (.model // .modelName | s),
+         (if ($e | test("RESOURCE_EXHAUSTED"; "i")) then "RESOURCE_EXHAUSTED" elif ($e | test("(^|[^0-9])429([^0-9]|$)")) then "429"
+          elif $e != "" then "other" else "" end),
+         (if has("error") and .error == "" and ((.terminationReason // "") | s) != "" then "1" else "" end),
+         (.status_code | s), (.code | s), (.kind | s), (if .verified == true then "1" else "" end)]
+      | map(gsub("[[:cntrl:]]"; " ")) | .[]' 2>/dev/null
+  }
+  ev_tok() { case "$1" in ""|*[!A-Za-z0-9_.:@%+/-]*) return 1 ;; esac; [ ${#1} -le 256 ]; }
+  # one payload (lib/runs.sh's tm_json: that module isn't loaded here): <type>:<key> <value>
+  ev_json() {
+    local out="" t k v
+    while [ $# -ge 2 ]; do
+      t=${1%%:*}; k=${1#*:}; v=$2; shift 2
+      [ -n "$v" ] || continue
+      case "$t" in s) ev_tok "$v" || continue; v="\"$v\"" ;; n) case "$v" in *[!0-9]*) continue ;; esac ;; esac
+      out="$out${out:+,}\"$k\":$v"
+    done
+    printf '{%s}' "$out"
+  }
+  ev_emit() { type telemetry_emit >/dev/null 2>&1 && ev_json "$@" | telemetry_emit --root "$r"; }
   (
     # stdin closed: a pipe would take fd 0, and cat would wait on its own output
     true 3<&0 || exec </dev/null
-    k=${3:-}; in=""; d=""; b=""; f=""; t=""; w=""
-    case "$k" in working|stop|notification|ended|permission|waiting) ;; *) exit 0 ;; esac
+    k=${3:-}; in=""; d=""; b=""; f=""; t=""; w=""; nt=""
+    case "$k" in working|stop|notification|ended|permission|waiting|launch|limit) ;; *) exit 0 ;; esac
     r=${CLAUDE_PROJECT_DIR:-}
     [ -n "$r" ] && [ -d "$r/handoffs" ] || r=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
     # a worker's own worktree: its events go to the main checkout (lib/worktree.sh: git and sed only)
@@ -45,12 +84,13 @@ if [ "${1:-} ${2:-}" = "hook event" ]; then
     fi
     case "$w" in .|..|*[!A-Za-z0-9_%.-]*) w="" ;; esac
     f=${b##*/}; f=${f%.md}
-    case "$f" in ""|.*|*[!A-Za-z0-9_.-]*) exit 0 ;; esac
+    # no brief: maybe Claude Jarvis itself (below); a brief that can't name a file: nothing
+    [ -z "$b" ] || case "$f" in ""|.*|*[!A-Za-z0-9_.-]*) exit 0 ;; esac
+    [ -t 0 ] || in=$(cat)
     # one string field of the hook's JSON: jq when it parses, else the last "key":"value"
     # (its escapes roughly undone), on one line
     case "$k" in notification) t=notification_type ;; ended) t=reason ;; stop) t=last_assistant_message ;; *) t="" ;; esac
     if [ -n "$t" ]; then
-      [ -t 0 ] || in=$(cat)
       d=$(printf '%s' "$in" | jq -r --arg t "$t" '.[$t] // empty | strings' 2>/dev/null) \
         || d=$(printf '%s' "$in" | sed -nE "s/.*\"$t\"[[:space:]]*:[[:space:]]*\"(([^\"\\\\]|\\\\.)*)\".*/\\1/p" | tail -n 1 \
           | sed -e 's/\\[nrt]/ /g' -e 's/\\"/"/g' -e 's/\\\\/\\/g')
@@ -59,6 +99,7 @@ if [ "${1:-} ${2:-}" = "hook event" ]; then
     fi
     case "$k" in
       notification)
+        nt=$d
         case "$d" in
           permission_prompt) k=permission ;;
           idle_prompt|agent_needs_input|elicitation_dialog|elicitation_url_dialog) k=waiting ;;
@@ -66,10 +107,72 @@ if [ "${1:-} ${2:-}" = "hook event" ]; then
         esac ;;
       ended) case "$d" in clear|resume) exit 0 ;; esac ;;
     esac
-    d=$(printf '%s' "$d" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')   # a JSON string
-    mkdir -p "$r/handoffs/.jarvis/events" || exit 0
-    # one short line in one write to an O_APPEND file: concurrent hooks never interleave
-    printf '{"t":%s,"kind":"%s","run":"%s","detail":"%s"}\n' "$(date +%s)" "$k" "$w" "$d" >> "$r/handoffs/.jarvis/events/$f.jsonl"
+    # the turn transition: a permission or question pauses a turn; idle_prompt comes after its stop
+    case "$k" in working) tn=working ;; stop|ended) tn=stop ;; permission) tn=pause ;; waiting) [ "$nt" = idle_prompt ] && tn="" || tn=pause ;; *) tn="" ;; esac
+    { IFS= read -r sid; IFS= read -r turn; IFS= read -r model; IFS= read -r lim; IFS= read -r clean
+      IFS= read -r code_n; IFS= read -r code; IFS= read -r lkind; IFS= read -r verified; } <<EOF
+$(ev_fields "$in")
+EOF
+    ev_tok "$sid" || sid=""
+    if [ -z "$b" ]; then
+      # Claude Jarvis: its session as session.json binds it, for the terminal OPEN.md names
+      [ "${JARVIS_ROLE:-}" != worker ] && [ -n "$sid" ] && [ -n "$tn" ] && [ "$k" != working ] && command -v jq >/dev/null 2>&1 || exit 0
+      s="$r/handoffs/.jarvis"
+      [ "$(jq -r '.session_id // empty' "$s/session.json" 2>/dev/null)" = "$sid" ] || exit 0
+      t=$(jq -r '.terminal // empty' "$s/session.json" 2>/dev/null)
+      o=${JARVIS_OPEN:-handoffs/OPEN${JARVIS_OWNER:+.$JARVIS_OWNER}.md}; case "$o" in /*) ;; *) o="$r/$o" ;; esac
+      [ -n "$t" ] && [ "$(sed -n 's/^Jarvis session:[[:space:]]*//p' "$o" 2>/dev/null | head -n 1 | awk '{print $1}')" = "$t" ] || exit 0
+      [ "$t" != external ] || [ "$(jq -r '.session_id // empty' "$s/lead.external.json" 2>/dev/null)" = "$sid" ] || exit 0
+      ms=$(perl -MTime::HiRes=time -e 'printf "%d", time() * 1000' 2>/dev/null || printf '%s000' "$(date +%s)")
+      lead=(s:source hook s:role lead s:agent claude n:observed_at_ms "$ms" j:binding "{\"native_session\":\"$sid\"}")
+      ev_emit "${lead[@]}" s:transition "$tn" s:turn_id "$turn"
+      [ "$k" != stop ] || ev_emit "${lead[@]}" s:event claude.activity j:activity "{\"kind\":\"completion\",\"evidence_at_ms\":$ms}"
+      exit 0
+    fi
+    if [ "$k" != launch ] && [ "$k" != limit ]; then
+      d=$(printf '%s' "$d" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')   # a JSON string
+      mkdir -p "$r/handoffs/.jarvis/events" || exit 0
+      # one short line in one write to an O_APPEND file: concurrent hooks never interleave
+      printf '{"t":%s,"kind":"%s","run":"%s","detail":"%s"}\n' "$(date +%s)" "$k" "$w" "$d" >> "$r/handoffs/.jarvis/events/$f.jsonl"
+    fi
+    # telemetry: the worker by its run, its launch's generation and (once recorded) its spawn
+    [ -n "$w" ] || exit 0
+    ag=${JARVIS_AGENT:-}; sp=""; gen=${JARVIS_GENERATION:-}
+    { IFS= read -r ra; IFS= read -r sp; } <<EOF
+$(awk 'index($0, "agent: ") == 1 && !a {a = substr($0, 8)} index($0, "spawned: ") == 1 && !s {s = substr($0, 10)} END {print a; print s}' "$r/handoffs/.jarvis/runs/$w" 2>/dev/null)
+EOF
+    [ -n "$ag" ] || ag=$ra
+    case "$sp" in *[!0-9]*) sp="" ;; esac
+    ev_tok "$gen" || gen=""
+    # no native_session: a worker's /clear starts a new one, and its run is still this one
+    bind=${sp:+\"spawned_epoch\":$sp}
+    ms=$(perl -MTime::HiRes=time -e 'printf "%d", time() * 1000' 2>/dev/null || printf '%s000' "$(date +%s)")
+    me=(s:source hook s:role worker s:native_run "$w" s:agent "$ag" s:generation "$gen" n:observed_at_ms "$ms" j:binding "{$bind}")
+    case "$k" in
+      launch) [ -z "$gen" ] || ev_emit "${me[@]}" s:event invocation.start n:invocation 1 ;;
+      limit)
+        case "$code" in RESOURCE_EXHAUSTED|rate_limit_exceeded|insufficient_quota|quota_exceeded|credits_exhausted|RATE_LIMITED|TOO_MANY_REQUESTS) ;; *) code=UNKNOWN ;; esac
+        case "$lkind" in rate|quota|credits) ;; *) lkind=unknown ;; esac
+        case "$code_n" in ""|*[!0-9]*) code_n=null ;; esac
+        ev_emit "${me[@]}" s:event provider.limit j:limit "{\"kind\":\"$lkind\",\"code\":\"$code\",\"status_code\":$code_n,\"evidence\":\"structured\"}" ;;
+      *)
+        [ -z "$tn" ] || ev_emit "${me[@]}" s:transition "$tn" s:turn_id "$turn"
+        if [ "$ag" = claude ]; then
+          case "$k" in working) ev_emit "${me[@]}" s:event claude.activity j:activity "{\"kind\":\"request\",\"evidence_at_ms\":$ms}" ;;
+            stop) ev_emit "${me[@]}" s:event claude.activity j:activity "{\"kind\":\"completion\",\"evidence_at_ms\":$ms}" ;; esac
+        fi
+        # agy's working hook has no payload, nor does OpenCode's plugin know it yet: their model comes with the stop
+        if [ -n "$model" ] && { [ "$k" = working ] || { [ "$k" = stop ] && { [ "$ag" = agy ] || [ "$ag" = opencode ]; }; }; }; then
+          ev_emit "${me[@]}" s:event model.observed s:model "$model" s:model_source observed
+        fi
+        if [ "$k" = stop ]; then
+          case "$lim" in
+            RESOURCE_EXHAUSTED) ev_emit "${me[@]}" s:event provider.limit j:limit '{"kind":"quota","code":"RESOURCE_EXHAUSTED","status_code":429,"evidence":"structured"}' ;;
+            429) ev_emit "${me[@]}" s:event provider.limit j:limit '{"kind":"rate","code":"TOO_MANY_REQUESTS","status_code":429,"evidence":"structured"}' ;;
+            "") [ -z "$clean$verified" ] || ev_emit "${me[@]}" s:event provider.recovered ;;
+          esac
+        fi ;;
+    esac
   ) >/dev/null 2>&1
   exit 0
 fi

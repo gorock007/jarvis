@@ -5,8 +5,12 @@
 // session whose prompt begins with the prefix; this forwards, with each session's id:
 //   a build-agent prompt beginning with the prefix → working, with the prompt
 //   session.status busy (from idle) → working; idle (after busy or retry) → stop, then ok
-//     unless the turn had an error; retry with a message → limit (state retry)
+//     unless the turn had an error or retried without an answer; retry with a message →
+//     limit (state retry)
 //   session.error → limit (state error), its message and HTTP status
+//   ok carries verified (an assistant message completed without an error this turn: the
+//     only turn telemetry counts as a recovery), and the last answer's model and message id
+//   message.updated (an assistant message) is only noted for that, never forwarded
 // A subagent's session (one created with a parentID) is never forwarded. OpenCode calls
 // `event` without awaiting it, so every callback joins one queue and each runs to its
 // exit (10 s at most) before the next starts: busy and idle can't land out of order.
@@ -22,7 +26,7 @@ export const JarvisLeadEvents = async () => {
   }
   if (!cfg?.jarvis || !cfg.generation || !cfg.prefix) return {};
   const children = new Set();
-  const turns = new Map(); // session id → { busy, failed }
+  const turns = new Map(); // session id → { busy, failed, retried, succeeded, model, msg }
   let queue = Promise.resolve();
 
   const run = (kind, payload) =>
@@ -46,7 +50,7 @@ export const JarvisLeadEvents = async () => {
     return queue;
   };
   const turn = (sid) => {
-    if (!turns.has(sid)) turns.set(sid, { busy: false, failed: false });
+    if (!turns.has(sid)) turns.set(sid, { busy: false, failed: false, retried: false, succeeded: false, model: "", msg: "" });
     return turns.get(sid);
   };
   const text = (e) => String(e ?? "").replace(/[\u0000-\u001f]+/g, " ").slice(0, 300);
@@ -69,6 +73,15 @@ export const JarvisLeadEvents = async () => {
     event: async ({ event } = {}) => {
       try {
         const p = event?.properties || {};
+        if (event?.type === "message.updated") {
+          const m = p.info || {};
+          if (m.role !== "assistant" || !m.sessionID || children.has(m.sessionID)) return queue;
+          const s = turn(m.sessionID);
+          if (m.providerID && m.modelID) s.model = `${m.providerID}/${m.modelID}`;
+          if (m.id) s.msg = String(m.id);
+          if (m.time?.completed && !m.error) s.succeeded = true;
+          return queue;
+        }
         if (p.info?.parentID && p.info?.id) children.add(p.info.id);
         const sid = p.sessionID;
         if (!sid || children.has(sid)) return queue;
@@ -76,18 +89,25 @@ export const JarvisLeadEvents = async () => {
           const s = turn(sid);
           const t = p.status?.type;
           if (t === "busy") {
-            if (!s.busy) { s.busy = true; s.failed = false; return send("working", { session_id: sid }); }
+            if (!s.busy) {
+              Object.assign(s, { busy: true, failed: false, retried: false, succeeded: false });
+              return send("working", { session_id: sid });
+            }
           } else if (t === "retry") {
             const was = s.busy;
             s.busy = true;
+            s.retried = true;
             if (p.status?.message) return send("limit", { session_id: sid, state: "retry", error: text(p.status.message) });
             if (!was) return send("working", { session_id: sid });
           } else if (t === "idle" && s.busy) {
             s.busy = false;
-            const failed = s.failed;
-            s.failed = false;
+            const skip = s.failed || (s.retried && !s.succeeded);
+            const ok = { session_id: sid, verified: s.succeeded };
+            if (s.model) ok.model = s.model;
+            if (s.msg) ok.turn_id = s.msg;
+            Object.assign(s, { failed: false, retried: false, succeeded: false });
             send("stop", { session_id: sid });
-            return failed ? queue : send("ok", { session_id: sid });
+            return skip ? queue : send("ok", ok);
           }
         } else if (event.type === "session.error") {
           const s = turn(sid);

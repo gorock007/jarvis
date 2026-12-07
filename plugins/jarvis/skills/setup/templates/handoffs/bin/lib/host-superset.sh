@@ -16,7 +16,7 @@ superset_spawn() {
     launch="$STATE/launch/$name.sh"
     {
       echo "# written by jarvis spawn; Superset runs it in the worker's terminal"
-      echo "unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN"
+      echo "unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN JARVIS_GENERATION"
       echo "cd $(tmux_sq "${SPAWN_CWD:-$ROOT}") || exit 1"   # the checkout, or the worker's own worktree
       echo "export JARVIS_AGENT=agy JARVIS_MODEL=$(tmux_sq "$model") JARVIS_EFFORT=$(tmux_sq "$effort") JARVIS_PROMPT=$(tmux_sq "$prompt")"
       if [ -n "${SPAWN_BRIEF:-}" ]; then
@@ -26,6 +26,7 @@ superset_spawn() {
       fi
       tmux_event_lines agy
       tmux_fable_lines "$model"
+      tmux_launch_line agy
       echo "$cmd"
       # shellcheck disable=SC2016
       echo 's=$?; printf "\n[jarvis] %s exited (%s). Its terminal stays open until jarvis merge or close.\n" "$JARVIS_AGENT" "$s"'

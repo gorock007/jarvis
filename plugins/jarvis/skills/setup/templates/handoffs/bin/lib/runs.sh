@@ -52,10 +52,11 @@ run_write() { # $1 = run, $2 = 1: only an existing record (else exit 4), $3 $4 =
 }
 
 run_set() { # $1 = run, then <key> <value> pairs
-  local run=$1 f tmp
+  local run=$1 f tmp tm=""
   run_ok "$run" || return 1
   shift
-  if have perl; then run_write "$run" 0 "" "" "$@"; return; fi
+  case " $* " in *" state "*|*" spawned "*) tm=1 ;; esac   # a lifecycle fact, for run_telemetry
+  if have perl; then run_write "$run" 0 "" "" "$@"; run_telemetry "$run" "$tm"; return; fi
   [ -n "${RUN_SET_WARNED:-}" ] || echo "jarvis: no perl here, so run records are written without their lock; an update made at the same moment can be lost" >&2
   RUN_SET_WARNED=1
   mkdir -p "$RUNS" && tmp=$(mktemp "$RUNS/.tmp.XXXXXX") || return 1
@@ -68,7 +69,55 @@ run_set() { # $1 = run, then <key> <value> pairs
     shift 2
   done
   mv "$tmp" "$f"
+  run_telemetry "$run" "$tm"
 }
+
+# Telemetry (lib/telemetry.sh, jarvis-telemetry.py), after the record's lock is let go and
+# never through run_set: a record that says it was spawned is its run's registry start, one
+# that then says merged, closed or lost is its end (a spawn that failed: outcome failed).
+# Best effort and silent, the caller's status kept. Event ids come from the run, its spawn
+# and its state, so a repeat, or the same fact from the Python core (runs.py), is one event.
+run_telemetry() { # $1 = run, $2 = non-empty when the write named state or spawned
+  local s=$? sp st en br ag md why ms="" out
+  [ "$s" = 0 ] && [ -n "${2:-}" ] && type telemetry_emit >/dev/null 2>&1 || return "$s"
+  { IFS= read -r sp; IFS= read -r st; IFS= read -r en; IFS= read -r br; IFS= read -r ag; IFS= read -r md; IFS= read -r why; } <<EOF
+$(awk 'function v(k) { return (k in r) ? r[k] : "" }
+  { i = index($0, ": "); if (i > 1) { k = substr($0, 1, i - 1); if (!(k in r)) r[k] = substr($0, i + 2) } }
+  END { print v("spawned"); print v("state"); print v("ended"); print v("brief"); print v("agent"); print v("model"); print substr(v("reason"), 1, 13) }' "$RUNS/$1" 2>/dev/null)
+EOF
+  case "$sp" in ""|*[!0-9]*) return "$s" ;; esac
+  case "$md" in ""|default) md="" ;; *) ms=launch ;; esac
+  case "/$br/" in *//*|*/./*|*/../*) br="" ;; esac   # checkout-relative only
+  tm_json s:event run.start s:source registry s:role worker s:native_run "$1" s:agent "$ag" s:model "$md" s:model_source "$ms" \
+    s:brief "$br" n:invocation 1 n:observed_at_ms "${sp}000" s:source_key "registry-start:$1:$sp" j:binding "{\"spawned_epoch\":$sp}" \
+    | telemetry_emit
+  case "$st" in merged|lost) out=$st ;; closed) out=closed; [ "$why" = "spawn failed:" ] && out=failed ;; *) return "$s" ;; esac
+  case "$en" in ""|*[!0-9]*) en=$(date +%s) ;; esac
+  tm_json s:event run.end s:source registry s:role worker s:native_run "$1" s:agent "$ag" s:brief "$br" s:outcome "$out" \
+    n:observed_at_ms "${en}000" n:ended_at_ms "${en}000" s:source_key "registry-end:$1:$sp:$st" j:binding "{\"spawned_epoch\":$sp}" \
+    | telemetry_emit
+  return "$s"
+}
+
+# One telemetry payload, built without jq: pairs <type>:<key> <value>, s = string, n = whole
+# number, j = JSON as given. An empty value is left out, and so is a string with a character
+# outside the helper's identifier set (a quote, a space, a control byte) or over 256 long:
+# nothing a hook was handed reaches the ledger unchecked.
+tm_json() {
+  local out="" t k v
+  while [ $# -ge 2 ]; do
+    t=${1%%:*}; k=${1#*:}; v=$2; shift 2
+    [ -n "$v" ] || continue
+    case "$t" in
+      s) case "$v" in *[!A-Za-z0-9_.:@%+/-]*) continue ;; esac; [ ${#v} -le 256 ] || continue; v="\"$v\"" ;;
+      n) case "$v" in *[!0-9]*) continue ;; esac ;;
+    esac
+    out="$out${out:+,}\"$k\":$v"
+  done
+  printf '{%s}' "$out"
+}
+tm_tok() { case "$1" in *[!A-Za-z0-9_.:@%+/-]*) ;; *) [ ${#1} -gt 256 ] || printf '%s' "$1" ;; esac; } # $1 if it's an identifier tm_json takes
+tm_ms() { perl -MTime::HiRes=time -e 'printf "%d", time() * 1000' 2>/dev/null || printf '%s000' "$(date +%s)"; } # now, in epoch ms
 
 run_resolve() { core_py runs resolve "$1"; } # $1 = a terminal id, maybe cut short: the run whose id it is or starts, else $1; dies when it starts several
 

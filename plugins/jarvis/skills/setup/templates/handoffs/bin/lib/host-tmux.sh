@@ -24,7 +24,7 @@ tmux_spawn() {
   launch="$STATE/launch/$name.sh"
   {
     echo "# written by jarvis spawn; tmux runs it in the worker's window"
-    echo "unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN"
+    echo "unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN JARVIS_GENERATION"
     # the checkout, or the worker's own worktree (SPAWN_CWD), whatever the window opened in
     echo "cd $(tmux_sq "${SPAWN_CWD:-$ROOT}") || exit 1"
     # a worker's hooks write its events (jarvis hook event) under its brief, signed with
@@ -35,6 +35,7 @@ tmux_spawn() {
       && echo 'export JARVIS_RUN="${TMUX_PANE:-}"' ;; esac
     tmux_event_lines "$agent"
     tmux_fable_lines "$model"
+    tmux_launch_line "$agent"
     echo "$cmd"
     # shellcheck disable=SC2016
     echo 's=$?; printf "\n[jarvis] %s exited (%s). Its window stays open until jarvis merge or close.\n" "$JARVIS_AGENT" "$s"'
@@ -71,10 +72,14 @@ url_path() { # a file path as a URL's path: % first; # and ? would end it, \ rea
 #   worker's worktree, SPAWN_CWD) for this session only, so its "Do you trust this
 #   folder?" screen never comes up.
 # Superset's other agents and Ultron launch their agents themselves: the screen path stays.
+# For all four, telemetry's home and this launch's own generation (a new one each time the
+# script runs), which its hooks report and tmux_launch_line registers.
 tmux_event_lines() { # $1 = agent
   local j e c v d
   [ -n "${SPAWN_BRIEF:-}" ] || return 0
   j=$(tmux_sq "$ROOT/$BIN/jarvis")
+  # shellcheck disable=SC2016
+  case "$1" in claude|codex|opencode|agy) echo "export JARVIS_HOME=$(tmux_sq "$JHOME") JARVIS_GENERATION=\"\$(date +%s)-\$\$-\${RANDOM:-0}\"" ;; esac
   case "$1" in
     codex)
       printf 'codex() { command codex'
@@ -107,6 +112,13 @@ tmux_event_lines() { # $1 = agent
   esac
 }
 
+# The launch's invocation.start (jarvis hook event launch), right before the CLI starts and
+# after the fable check: its hooks' callbacks carry JARVIS_GENERATION, and bind once it's in.
+tmux_launch_line() { # $1 = agent
+  [ -n "${SPAWN_BRIEF:-}" ] || return 0
+  case "$1" in claude|codex|opencode|agy) echo "$(tmux_sq "$ROOT/$BIN/jarvis") hook event launch </dev/null" ;; esac
+}
+
 # agy's hooks for a worker: PreInvocation runs before every model call, so only a turn's
 # first (invocationNum 0, which protojson may leave out) is working; Stop ends the turn.
 # The commands run in the .agents folder, inside the checkout. $1 = jarvis, quoted for sh.
@@ -119,29 +131,67 @@ tmux_agy_hooks() {
 
 # The OpenCode plugin: the root session's busy → working, busy to idle → stop,
 # permission.asked → permission, question.asked → waiting; subagent sessions ignored.
+# Each hook gets {session_id} on stdin; stop adds verified (an assistant message completed
+# without an error this turn) and the model last seen. A quota or rate error (session.error,
+# or a retry's message) goes as limit, classified here: its HTTP status and an allowlisted
+# code and kind, never its text.
 tmux_opencode_plugin() {
   cat <<'JS'
 // written by jarvis spawn: an OpenCode worker's turn events, as jarvis hook event
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 const bin = fileURLToPath(new URL("../../bin/jarvis", import.meta.url));
+const CODES = ["RESOURCE_EXHAUSTED", "insufficient_quota", "quota_exceeded", "credits_exhausted", "rate_limit_exceeded", "RATE_LIMITED", "TOO_MANY_REQUESTS"];
+const limit = (status, message) => {
+  const m = String(message ?? "").toLowerCase();
+  let code = CODES.find((c) => m.includes(c.toLowerCase()))
+    || (m.includes("too many requests") ? "TOO_MANY_REQUESTS" : m.includes("rate limit") ? "RATE_LIMITED" : "")
+    || (status === 429 ? "TOO_MANY_REQUESTS" : "");
+  if (!code) return null;
+  const kind = /quota|RESOURCE_EXHAUSTED/.test(code) ? "quota" : code === "credits_exhausted" ? "credits" : "rate";
+  return status ? { status_code: status, code, kind } : { code, kind };
+};
 export const JarvisEvents = async () => {
   if (process.env.JARVIS_ROLE !== "worker" || !process.env.JARVIS_BRIEF) return {};
   const child = new Set();
-  let busy = false;
-  const send = (kind) => {
-    try { spawn(bin, ["hook", "event", kind], { stdio: "ignore" }).on("error", () => {}); } catch {}
+  let busy = false, succeeded = false, model = "";
+  const send = (kind, payload) => {
+    try {
+      const c = spawn(bin, ["hook", "event", kind], { stdio: ["pipe", "ignore", "ignore"] });
+      c.on("error", () => {});
+      c.stdin.on("error", () => {});
+      c.stdin.end(JSON.stringify(payload));
+    } catch {}
   };
   return {
     event: async ({ event }) => {
       const p = event.properties || {};
+      if (event.type === "message.updated") {
+        const m = p.info || {};
+        if (m.role !== "assistant" || !m.sessionID || child.has(m.sessionID)) return;
+        if (m.providerID && m.modelID) model = `${m.providerID}/${m.modelID}`;
+        if (m.time?.completed && !m.error) succeeded = true;
+        return;
+      }
       if (p.info?.parentID && p.info?.id) child.add(p.info.id);
       if (p.sessionID && child.has(p.sessionID)) return;
+      const sid = p.sessionID ? { session_id: p.sessionID } : {};
       if (event.type === "session.status") {
-        if (p.status?.type === "busy" && !busy) { busy = true; send("working"); }
-        else if (p.status?.type === "idle" && busy) { busy = false; send("stop"); }
-      } else if (event.type === "permission.asked") send("permission");
-      else if (event.type === "question.asked") send("waiting");
+        if (p.status?.type === "busy" && !busy) { busy = true; succeeded = false; send("working", sid); }
+        else if (p.status?.type === "idle" && busy) {
+          busy = false;
+          send("stop", { ...sid, verified: succeeded, ...(model ? { model } : {}) });
+          succeeded = false;
+        } else if (p.status?.type === "retry") {
+          const l = limit(0, p.status?.message);
+          if (l) send("limit", { ...sid, ...l });
+        }
+      } else if (event.type === "session.error") {
+        const e = p.error || {};
+        const l = limit(Number(e.data?.statusCode) || 0, e.data?.message ?? e.message ?? e.name);
+        if (l) send("limit", { ...sid, ...l });
+      } else if (event.type === "permission.asked") send("permission", sid);
+      else if (event.type === "question.asked") send("waiting", sid);
     },
   };
 };

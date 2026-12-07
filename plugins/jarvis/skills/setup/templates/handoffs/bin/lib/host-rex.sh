@@ -49,7 +49,7 @@ rex_spawn() {
   launch="$STATE/launch/$name.sh"
   {
     echo "# written by jarvis spawn; Rex runs it in the worker's tab"
-    echo "unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN"
+    echo "unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN JARVIS_GENERATION"
     echo "cd $(tmux_sq "${SPAWN_CWD:-$ROOT}") || exit 1"   # the checkout, or the worker's own worktree
     echo "export JARVIS_AGENT=$(tmux_sq "$agent") JARVIS_MODEL=$(tmux_sq "$model") JARVIS_EFFORT=$(tmux_sq "$effort") JARVIS_PROMPT=$(tmux_sq "$prompt")"
     # a worker's hooks write its events (jarvis hook event) under its brief, signed with
@@ -60,6 +60,7 @@ rex_spawn() {
       && echo 'export JARVIS_RUN="${REX_BLOCK#block:}"' ;; esac
     tmux_event_lines "$agent"
     tmux_fable_lines "$model"
+    tmux_launch_line "$agent"
     echo "$cmd"
     # shellcheck disable=SC2016
     printf '%s\n' 's=$?; printf "\n[jarvis] %s exited (%s). Its tab stays open until jarvis merge or close.\n" "$JARVIS_AGENT" "$s"'
