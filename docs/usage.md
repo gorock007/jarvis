@@ -57,6 +57,15 @@ from **read-only provider advisories** across Claude, Codex, agy and OpenCode:
   after cooldown or verified recovery). Routes are grouped per CLI/provider
   (multiple credentials on one route share the advisory), and `green` means no
   recent observed limit — not guaranteed remaining quota.
+- **agy/Gemini quota tracking**: `agy -p /quota` (no model call) is refreshed
+  in the background every `JARVIS_AGY_QUOTA_REFRESH_MIN=15` minutes (`0`
+  disables) into `~/.jarvis/agy-quota.json`; `jarvis band --refresh` refreshes
+  on demand. It feeds advisory `amber` (`JARVIS_AGY_QUOTA_AMBER_5H=50`,
+  `JARVIS_AGY_QUOTA_AMBER_7D=40`) and `red` (`JARVIS_AGY_QUOTA_RED_5H=20`,
+  `JARVIS_AGY_QUOTA_RED_7D=15`) warnings, as % remaining, on
+  `agy:google:default` in `status`, `band` (`--json` includes `quota`) and
+  `spawn`. Advisory only: it never blocks `worker: agy` or changes Claude
+  enforcement.
 
 ## Unified multi-CLI `jarvis usage`
 

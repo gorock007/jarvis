@@ -173,8 +173,11 @@ A model id ending in `-low`, `-medium`, `-high`, `-xhigh` or `-max`
 `--effort`.
 
 **Quota.** `agy -p /quota` prints the remaining Gemini quota (5-hour and
-weekly, with reset times) without a model call. Jarvis doesn't read it; it
-is for checking by hand.
+weekly, with reset times) without a model call. `jarvis status` and `band`
+refresh it in the background into `~/.jarvis/agy-quota.json` at most every
+`JARVIS_AGY_QUOTA_REFRESH_MIN` minutes (default 15, `0` disables;
+`jarvis band --refresh` refreshes on demand). The cached reading feeds
+advisory warnings on `agy:google:default` and never blocks `worker: agy`.
 
 **Capacity errors.** agy can get `RESOURCE_EXHAUSTED` (code 429) from
 Google's servers even while `/quota` shows quota left. The worker then sits

@@ -235,12 +235,13 @@ runs, even a `claude-*` one: agy never counts toward the Claude caps.
 
 | Send it | Why |
 | --- | --- |
-| **Writing for people**: READMEs, release notes, copy, docs, posts. `gemini-4-neon-high`. | User ruling, 2026-11-22. |
+| **Creative and original writing for people**: website content, blog posts, marketing copy, outside-the-box prose. `gemini-4-neon-high`. Watch Gemini's weekly remaining quota, above all when Jarvis itself runs on agy. | User ruling, 2026-12-08 (narrowed from 2026-11-22). |
 | **Overflow** in amber and red, next to Codex, when the Claude fleet is tight. | It spends no Claude quota. |
 | Long-context reading and synthesis: a **candidate**, not a rule. | Waiting on the model eval in `eval/models/`. |
 
 | Don't send it | Why |
 | --- | --- |
+| **Routine technical docs**: `README.md`, `docs/*.md`, `CHANGELOG.md`, release notes | Stay on Claude `sonnet` (medium), or OpenCode free for tiny mechanical edits. Keeps Gemini's weekly quota for Jarvis coordination and genuine creative writing (user ruling, 2026-12-08). |
 | Text meant for agents: `SKILL.md`, `AGENTS.md`, brief templates | Stays on Claude until Neon is tested on it. |
 | Security work | Stays on Codex `gpt-5.6-sol`. |
 | Sole merge review | Not for an agy worker. An agy **Jarvis** may be the only reviewer of its merges (user ruling, 2026-11-25). |
@@ -255,7 +256,10 @@ only the files it lists, never run git commands that change state").
   `gemini-4-neon`, the brief's effort is passed. The suffixes are `-low`,
   `-medium`, `-high`, `-xhigh` and `-max`.
 - **Superset needs setup first** (`references/hosts.md`); tmux doesn't.
-- `agy -p /quota` shows what is left of the Gemini quota.
+- `agy -p /quota` shows what is left of the Gemini quota. `jarvis status`,
+  `band` and `spawn` surface its cached 5-hour and weekly remaining % on
+  `agy:google:default` as an advisory warning only; they never refuse
+  `worker: agy`, so a task that truly needs Gemini still runs.
 - **A 429 isn't a crash.** Google can answer `RESOURCE_EXHAUSTED` (429) with
   quota left; the worker idles at its prompt and `jarvis status` shows it as
   crashed. Retry later or route the brief elsewhere.
