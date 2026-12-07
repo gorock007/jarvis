@@ -174,8 +174,23 @@ tm_limit_class() { # $1 = the error, $2 = HTTP status
   esac
 }
 
+# Select only structured retry/failed-request metadata; emit consumes it before spooling.
+hook_limit_input() {
+  printf '%s' "$1" | jq -c '
+    reduce ([(.error | objects | .data), (.error | objects),
+       (.result | objects | .error | objects | .data), (.result | objects | .error),
+       (.result | objects), ., .limit_input][] | objects) as $o
+      ({}; . + ($o | with_entries(select(.key as $k |
+        ["retry_after", "retryAfter", "retry_after_ms", "resets_at", "reset_at",
+         "episode_id", "request_id", "requestID", "requestId", "event_id", "id"] | index($k))) | with_entries(select(.value != null)))
+        + (if ($o.headers | type) == "object" then
+            ($o.headers | to_entries | map(select((.key | ascii_downcase) == "retry-after" and .value != null)) |
+             if length > 0 then {retry_after: .[0].value} else {} end)
+           else {} end))' 2>/dev/null
+}
+
 hook_lead_agy() { # $1 = kind, $2 = payload, $3 = generation (none: the old form, no telemetry)
-  local err="" was lim="" m=""
+  local err="" was lim="" m="" provider="" meta="{}"
   if [ "$1" = stop ] && have jq; then
     err=$(printf '%s' "$2" | jq -r '.error // empty | strings' 2>/dev/null)
     err=$(printf '%s' "$err" | tr '\n\r\t' '   ')
@@ -184,6 +199,8 @@ hook_lead_agy() { # $1 = kind, $2 = payload, $3 = generation (none: the old form
     fi
     m=$(printf '%s' "$2" | jq -r '.modelName // empty | strings' 2>/dev/null)
   fi
+  provider=$(printf '%s' "$2" | jq -r '(.provider // .providerID // empty) | strings' 2>/dev/null)
+  meta=$(hook_limit_input "$2"); meta=${meta:-\{\}}
   was=$(lead_stamp_kind)
   case "$1" in
     working) lead_stamp working ;;
@@ -196,21 +213,21 @@ hook_lead_agy() { # $1 = kind, $2 = payload, $3 = generation (none: the old form
     stop)
       hook_lead_reg "$3" hook
       case "$was" in stop|cleared) ;; *) hook_lead_tm "$3" s:transition stop ;; esac
-      [ -z "$m" ] || hook_lead_tm "$3" s:event model.observed s:model "$(tm_tok "$m")" s:model_source observed
+      [ -z "$m" ] || hook_lead_tm "$3" s:event model.observed s:model "$(tm_tok "$m")" s:provider "$(tm_tok "$provider")" s:model_source observed
       if [ -n "$lim" ]; then
         case "$err" in
           *[Rr][Ee][Ss][Oo][Uu][Rr][Cc][Ee]_[Ee][Xx][Hh][Aa][Uu][Ss][Tt][Ee][Dd]*) lim='"kind":"quota","code":"RESOURCE_EXHAUSTED"' ;;
           *) lim='"kind":"rate","code":"TOO_MANY_REQUESTS"' ;;
         esac
-        hook_lead_tm "$3" s:event provider.limit j:limit "{$lim,\"status_code\":429,\"evidence\":\"structured\"}"
+        hook_lead_tm "$3" s:event provider.limit j:limit_input "$meta" s:model "$(tm_tok "$m")" s:provider "$(tm_tok "$provider")" j:limit "{$lim,\"status_code\":429,\"evidence\":\"structured\"}"
       elif printf '%s' "$2" | jq -e 'has("error") and .error == "" and ((.terminationReason // "") | strings | length > 0)' >/dev/null 2>&1; then
-        hook_lead_tm "$3" s:event provider.recovered
+        hook_lead_tm "$3" s:event provider.recovered s:model "$(tm_tok "$m")" s:provider "$(tm_tok "$provider")" s:model_source "${m:+observed}"
       fi ;;
   esac
 }
 
 hook_lead_root() { # $1 = kind, $2 = payload, $3 = generation
-  local sid root e code was bound="" turn m lc
+  local sid root e code was bound="" turn m lc provider meta
   have jq || return 0
   sid=$(printf '%s' "$2" | jq -r '(.session_id // .sessionID // empty) | strings' 2>/dev/null)
   case "$sid" in ""|*[!A-Za-z0-9_.:-]*) return 0 ;; esac
@@ -252,22 +269,24 @@ hook_lead_root() { # $1 = kind, $2 = payload, $3 = generation
   fi
   turn=$(printf '%s' "$2" | jq -r '.turn_id // empty | strings' 2>/dev/null)
   m=$(printf '%s' "$2" | jq -r '(.model // .modelName // empty) | strings' 2>/dev/null)
+  provider=$(printf '%s' "$2" | jq -r '(.provider // .providerID // empty) | strings' 2>/dev/null)
+  meta=$(hook_limit_input "$2"); meta=${meta:-\{\}}
   case "$1" in
     working)
       [ "$was" != working ] || [ -n "$turn" ] || return 0
       hook_lead_tm "$3" s:transition working s:turn_id "$(tm_tok "$turn")"
-      [ -z "$m" ] || hook_lead_tm "$3" s:event model.observed s:model "$(tm_tok "$m")" s:model_source observed ;;
+      [ -z "$m" ] || hook_lead_tm "$3" s:event model.observed s:model "$(tm_tok "$m")" s:provider "$(tm_tok "$provider")" s:model_source observed ;;
     stop) case "$was" in stop|cleared) ;; *) hook_lead_tm "$3" s:transition stop s:turn_id "$(tm_tok "$turn")" ;; esac ;;
     unknown) case "$was" in stop|cleared|unknown) ;; *) hook_lead_tm "$3" s:transition stop s:quality incomplete ;; esac ;;
     limit)
       [ -n "$lc" ] || return 0
       case "$code" in ""|*[!0-9]*) code=null ;; esac
-      hook_lead_tm "$3" s:event provider.limit j:limit "{\"kind\":\"${lc%% *}\",\"code\":\"${lc#* }\",\"status_code\":$code,\"evidence\":\"structured\"}" ;;
+      hook_lead_tm "$3" s:event provider.limit s:turn_id "$(tm_tok "$turn")" j:limit_input "$meta" s:model "$(tm_tok "$m")" s:provider "$(tm_tok "$provider")" j:limit "{\"kind\":\"${lc%% *}\",\"code\":\"${lc#* }\",\"status_code\":$code,\"evidence\":\"structured\"}" ;;
     ok)
       # only a turn the plugin saw complete without an error; a plain idle lifts the limit only
       printf '%s' "$2" | jq -e '.verified == true' >/dev/null 2>&1 || return 0
-      hook_lead_tm "$3" s:event provider.recovered
-      [ -z "$m" ] || hook_lead_tm "$3" s:event model.observed s:model "$(tm_tok "$m")" s:model_source observed ;;
+      [ -z "$m" ] || hook_lead_tm "$3" s:event model.observed s:model "$(tm_tok "$m")" s:provider "$(tm_tok "$provider")" s:model_source observed
+      hook_lead_tm "$3" s:event provider.recovered s:turn_id "$(tm_tok "$turn")" s:model "$(tm_tok "$m")" s:provider "$(tm_tok "$provider")" s:model_source "${m:+observed}" ;;
   esac
 }
 

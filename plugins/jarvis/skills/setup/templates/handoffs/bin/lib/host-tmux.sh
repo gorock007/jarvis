@@ -141,6 +141,21 @@ tmux_opencode_plugin() {
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 const bin = fileURLToPath(new URL("../../bin/jarvis", import.meta.url));
+// Forward selected structured metadata only; the telemetry writer normalizes its units.
+const limitInput = (...sources) => {
+  const out = {};
+  for (const obj of sources) {
+    if (!obj || typeof obj !== "object") continue;
+    for (const key of ["retry_after", "retryAfter", "retry_after_ms", "resets_at", "reset_at",
+      "episode_id", "request_id", "requestID", "requestId", "event_id", "id"]) {
+      if (obj[key] != null && out[key] == null) out[key] = obj[key];
+    }
+    for (const [key, value] of Object.entries(obj.headers || {})) {
+      if (key.toLowerCase() === "retry-after" && value != null && out.retry_after == null) out.retry_after = value;
+    }
+  }
+  return out;
+};
 const CODES = ["RESOURCE_EXHAUSTED", "insufficient_quota", "quota_exceeded", "credits_exhausted", "rate_limit_exceeded", "RATE_LIMITED", "TOO_MANY_REQUESTS"];
 const limit = (status, message) => {
   const m = String(message ?? "").toLowerCase();
@@ -154,7 +169,7 @@ const limit = (status, message) => {
 export const JarvisEvents = async () => {
   if (process.env.JARVIS_ROLE !== "worker" || !process.env.JARVIS_BRIEF) return {};
   const child = new Set();
-  let busy = false, succeeded = false, model = "";
+  let busy = false, succeeded = false, model = "", provider = "";
   const send = (kind, payload) => {
     try {
       const c = spawn(bin, ["hook", "event", kind], { stdio: ["pipe", "ignore", "ignore"] });
@@ -169,8 +184,11 @@ export const JarvisEvents = async () => {
       if (event.type === "message.updated") {
         const m = p.info || {};
         if (m.role !== "assistant" || !m.sessionID || child.has(m.sessionID)) return;
-        if (m.providerID && m.modelID) model = `${m.providerID}/${m.modelID}`;
-        if (m.time?.completed && !m.error) succeeded = true;
+        if (m.time?.completed && !m.error) {
+          model = m.modelID ? (m.providerID ? `${m.providerID}/${m.modelID}` : String(m.modelID)) : "";
+          provider = m.providerID ? String(m.providerID) : "";
+          succeeded = true;
+        }
         return;
       }
       if (p.info?.parentID && p.info?.id) child.add(p.info.id);
@@ -180,16 +198,18 @@ export const JarvisEvents = async () => {
         if (p.status?.type === "busy" && !busy) { busy = true; succeeded = false; send("working", sid); }
         else if (p.status?.type === "idle" && busy) {
           busy = false;
-          send("stop", { ...sid, verified: succeeded, ...(model ? { model } : {}) });
+          send("stop", { ...sid, verified: succeeded, ...(model ? { model } : {}), ...(provider ? { provider } : {}) });
           succeeded = false;
         } else if (p.status?.type === "retry") {
-          const l = limit(0, p.status?.message);
-          if (l) send("limit", { ...sid, ...l });
+          succeeded = false;
+          const l = limit(Number(p.status?.statusCode) || 0, p.status?.message);
+          if (l) send("limit", { ...sid, ...l, limit_input: limitInput(p.status, p, { event_id: event.id }) });
         }
       } else if (event.type === "session.error") {
+        succeeded = false;
         const e = p.error || {};
         const l = limit(Number(e.data?.statusCode) || 0, e.data?.message ?? e.message ?? e.name);
-        if (l) send("limit", { ...sid, ...l });
+        if (l) send("limit", { ...sid, ...l, limit_input: limitInput(e.data, e, p, { event_id: event.id }) });
       } else if (event.type === "permission.asked") send("permission", sid);
       else if (event.type === "question.asked") send("waiting", sid);
     },

@@ -593,24 +593,55 @@ def tm_activity(kind):
     return ("tm", {"event": "claude.activity", "activity": {"kind": kind, "evidence_at_ms": int(time.time() * 1000)}})
 
 
-def tm_limit(st, text="", status=None, code=None):
-    """provider.limit for an allowlisted code the error names (else an HTTP 429), once until the next
-    recovery; [] when it is no limit. The text is only searched, never sent."""
+def tm_limit(st, text="", status=None, code=None, native=None):
+    """One observation per error event; native request identity lets readers dedup.
+    The text is only searched for allowlisted codes, never sent to telemetry."""
     low = str(text or "").lower()
+    native = native if isinstance(native, dict) else {}
+    objects, pending = [], [native]
+    for _ in range(5):
+        objects.extend(pending)
+        pending = [obj[key] for obj in pending for key in ("error", "data", "result")
+                   if isinstance(obj.get(key), dict)]
+    for obj in reversed(objects):
+        status = status or tm_count(obj.get("status_code")) or tm_count(obj.get("statusCode"))
+        if code is None and obj.get("code") in TM_CODES:
+            code = obj["code"]
     code = code or next((c for c in TM_CODES if c.lower() in low), None) \
         or ("TOO_MANY_REQUESTS" if "too many requests" in low or status == 429 else
             "RATE_LIMITED" if re.search(r"rate.?limit", low) else None)
-    if code is None or st.get("tm_limited") == code:
+    if code not in TM_CODES:
         return []
-    st["tm_limited"] = code
     kind = "quota" if code in TM_QUOTA else "credits" if code == "credits_exhausted" else "rate"
-    return [("tm", {"event": "provider.limit", "limit": {
-        "kind": kind, "code": code, "status_code": tm_count(status) or None, "evidence": "structured"}})]
+    payload = {"event": "provider.limit", "observed_at_ms": int(time.time() * 1000), "limit": {
+        "kind": kind, "code": code, "status_code": tm_count(status) or None, "evidence": "structured"}}
+    if tm_tok(native.get("turn_id")):
+        payload["turn_id"] = native["turn_id"]
+    mod = tm_module()
+    if mod is not None:
+        mod.apply_limit_input(payload, mod.limit_input(*reversed(objects)), payload["observed_at_ms"])
+    return [("tm", payload)]
 
 
 def tm_recovered(st):
-    st["tm_limited"] = None
-    return ("tm", {"event": "provider.recovered"})
+    payload = {"event": "provider.recovered"}
+    for key in ("model", "provider"):
+        if st.get("tm_" + key):
+            payload[key] = st["tm_" + key]
+    if payload.get("model"):
+        payload["model_source"] = "observed"
+    return ("tm", payload)
+
+
+def tm_success(st, *sources):
+    """Observe the successful response's route before emitting its recovery."""
+    for obj in sources:
+        if isinstance(obj, dict):
+            model = obj.get("model") or obj.get("modelName") or obj.get("modelID")
+            provider = obj.get("provider") or obj.get("providerID")
+            if tm_tok(model) or tm_tok(provider):
+                return tm_model(st, model, provider) + [tm_recovered(st)]
+    return [tm_recovered(st)]
 
 
 def tm_usage(u, scope, mode, unit=None, usd=None):
@@ -667,13 +698,20 @@ def tm_spawned(run):
     return None
 
 
-def tm_model(st, model):
-    """model.observed when the stream names a model it hadn't."""
-    model = tm_tok(model)
-    if not model or model == st.get("tm_model"):
+def tm_model(st, model, provider=None):
+    """model.observed when the stream names a new model/provider route."""
+    model, provider = tm_tok(model), tm_tok(provider)
+    if st["agent"] == "opencode" and model and "/" in model and provider is None:
+        provider = model.split("/", 1)[0]
+    if not model and not provider:
         return []
-    st["tm_model"] = model
-    return [("tm", {"event": "model.observed", "model": model, "model_source": "observed"})]
+    if model == st.get("tm_model") and provider == st.get("tm_provider"):
+        return []
+    st["tm_model"], st["tm_provider"] = model, provider
+    payload = {"event": "model.observed", "model": model, "model_source": "observed"}
+    if provider:
+        payload["provider"] = provider
+    return [("tm", payload)]
 
 
 def bind_session(st, sid, source, keep_allocated=False):
@@ -731,8 +769,8 @@ def normalize_claude(rec, st):
             acts.append(diag(st, "error", "assistant", rec.get("error")))
             code = {"rate_limit": "RATE_LIMITED", "billing_error": "credits_exhausted"}.get(
                 rec["error"] if isinstance(rec["error"], str) else None)
-            acts += tm_limit(st, code=code) if code else []
-        acts += tm_model(st, msg.get("model"))
+            acts += tm_limit(st, rec.get("error"), code=code, native=rec)
+        acts += tm_model(st, msg.get("model"), msg.get("provider"))
         t = time.monotonic()
         if t - st.get("tm_activity", -TM_ACTIVITY_SEC) >= TM_ACTIVITY_SEC:
             st["tm_activity"] = t
@@ -765,7 +803,9 @@ def normalize_claude(rec, st):
         acts += [tm_turn("stop"), tm_activity("completion")]
         acts += tm_usage(rec.get("usage"), "invocation", "cumulative", usd=rec.get("total_cost_usd"))
         if not (rec.get("is_error") or str(rec.get("subtype", "")).startswith("error")):
-            acts.append(tm_recovered(st))
+            acts += tm_success(st, rec)
+        else:
+            acts += tm_limit(st, st["error"], native=rec)
         text = rec.get("result") if isinstance(rec.get("result"), str) else ""
         acts.append(("log", "[result] %s" % (st["status"] or "?")))
         acts.append(("stop", text or st["last_text"]))
@@ -783,7 +823,7 @@ def normalize_codex(rec, st):
         kind, done = it.get("type"), typ == "item.completed"
         if kind == "agent_message" and done:
             st["last_text"] = it.get("text") or st["last_text"]
-            acts += text_lines(it.get("text", ""))
+            acts += text_lines(it.get("text", "")) + tm_model(st, it.get("model"), it.get("provider"))
         elif kind == "command_execution":
             if typ == "item.started":
                 acts.append(tool_line("shell", it.get("command", "")))
@@ -804,7 +844,7 @@ def normalize_codex(rec, st):
         usage(st, rec.get("usage"))
         st["tm_turns"] = st.get("tm_turns", 0) + 1
         acts += [tm_turn("stop")] + tm_usage(rec.get("usage"), "turn", "delta", "turn-%d" % st["tm_turns"])
-        acts.append(tm_recovered(st))
+        acts += tm_success(st, rec)
         acts.append(("log", "[result] turn completed"))
         acts.append(("stop", st["last_text"]))
         return acts
@@ -814,11 +854,11 @@ def normalize_codex(rec, st):
         st["error"] = one_line(err.get("message") or "turn failed", 500)
         acts.append(diag(st, "error", "turn.failed", st["error"]))
         st["tm_turns"] = st.get("tm_turns", 0) + 1
-        return acts + [tm_turn("stop")] + tm_limit(st, st["error"])
+        return acts + [tm_turn("stop")] + tm_limit(st, st["error"], native=rec)
     if typ == "error":
         st["error"] = one_line(rec.get("message") or "error", 500)
         acts.append(diag(st, "error", "error", st["error"]))
-        return acts + tm_limit(st, st["error"])
+        return acts + tm_limit(st, st["error"], native=rec)
     if typ == "turn.started":
         return [tm_turn("working")]
     st["unknown"] += 1
@@ -855,7 +895,7 @@ def normalize_opencode(rec, st):
         acts.append(diag(st, "error", "error", st["error"]))
         code = data.get("statusCode")
         if code == 429:
-            acts += tm_limit(st, data.get("message"), 429)
+            acts += tm_limit(st, data.get("message"), 429, native=rec)
     else:
         st["unknown"] += 1
     return acts
@@ -912,7 +952,7 @@ def normalize_agy(rec, st):
             st["usage"] = [u]           # cumulative: the last one stands, never a sum
         acts += [tm_turn("stop")] + tm_usage(u, "invocation", "cumulative")
         failed = bool(err) or str(st["status"]).lower() in ("error", "failed", "failure")
-        acts += tm_limit(st, st["error"]) if failed else [tm_recovered(st)]
+        acts += tm_limit(st, st["error"], native=rec) if failed else tm_success(st, r, rec)
         resp = r.get("response") if isinstance(r.get("response"), str) else ""
         acts.append(("log", "[result] %s" % st["status"]))
         acts.append(("stop", resp or st["last_text"]))
@@ -920,7 +960,7 @@ def normalize_agy(rec, st):
     if typ == "error":
         st["error"] = one_line(rec.get("message") or rec.get("error") or "error", 500)
         acts.append(diag(st, "error", "error", st["error"]))
-        return acts + tm_limit(st, st["error"])
+        return acts + tm_limit(st, st["error"], native=rec)
     st["unknown"] += 1
     return acts
 

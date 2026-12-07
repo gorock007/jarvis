@@ -47,9 +47,24 @@ if [ "${1:-} ${2:-}" = "hook event" ]; then
          (if ($e | test("RESOURCE_EXHAUSTED"; "i")) then "RESOURCE_EXHAUSTED" elif ($e | test("(^|[^0-9])429([^0-9]|$)")) then "429"
           elif $e != "" then "other" else "" end),
          (if has("error") and .error == "" and ((.terminationReason // "") | s) != "" then "1" else "" end),
-         (.status_code | s), (.code | s), (.kind | s), (if .verified == true then "1" else "" end)]
+         (.status_code | s), (.code | s), (.kind | s), (if .verified == true then "1" else "" end), (.provider // .providerID | s)]
       | map(gsub("[[:cntrl:]]"; " ")) | .[]' 2>/dev/null
   }
+  # Select only structured retry/failed-request metadata; emit consumes it before spooling.
+  ev_limit_input() {
+    printf '%s' "$1" | jq -c '
+      reduce ([(.error | objects | .data), (.error | objects),
+       (.result | objects | .error | objects | .data), (.result | objects | .error),
+       (.result | objects), ., .limit_input][] | objects) as $o
+        ({}; . + ($o | with_entries(select(.key as $k |
+          ["retry_after", "retryAfter", "retry_after_ms", "resets_at", "reset_at",
+           "episode_id", "request_id", "requestID", "requestId", "event_id", "id"] | index($k))) | with_entries(select(.value != null)))
+          + (if ($o.headers | type) == "object" then
+              ($o.headers | to_entries | map(select((.key | ascii_downcase) == "retry-after" and .value != null)) |
+               if length > 0 then {retry_after: .[0].value} else {} end)
+             else {} end))' 2>/dev/null
+  }
+
   ev_tok() { case "$1" in ""|*[!A-Za-z0-9_.:@%+/-]*) return 1 ;; esac; [ ${#1} -le 256 ]; }
   # one payload (lib/runs.sh's tm_json: that module isn't loaded here): <type>:<key> <value>
   ev_json() {
@@ -110,7 +125,7 @@ if [ "${1:-} ${2:-}" = "hook event" ]; then
     # the turn transition: a permission or question pauses a turn; idle_prompt comes after its stop
     case "$k" in working) tn=working ;; stop|ended) tn=stop ;; permission) tn=pause ;; waiting) [ "$nt" = idle_prompt ] && tn="" || tn=pause ;; *) tn="" ;; esac
     { IFS= read -r sid; IFS= read -r turn; IFS= read -r model; IFS= read -r lim; IFS= read -r clean
-      IFS= read -r code_n; IFS= read -r code; IFS= read -r lkind; IFS= read -r verified; } <<EOF
+      IFS= read -r code_n; IFS= read -r code; IFS= read -r lkind; IFS= read -r verified; IFS= read -r provider; } <<EOF
 $(ev_fields "$in")
 EOF
     ev_tok "$sid" || sid=""
@@ -148,28 +163,29 @@ EOF
     bind=${sp:+\"spawned_epoch\":$sp}
     ms=$(perl -MTime::HiRes=time -e 'printf "%d", time() * 1000' 2>/dev/null || printf '%s000' "$(date +%s)")
     me=(s:source hook s:role worker s:native_run "$w" s:agent "$ag" s:generation "$gen" n:observed_at_ms "$ms" j:binding "{$bind}")
+    meta=$(ev_limit_input "$in"); meta=${meta:-\{\}}
     case "$k" in
       launch) [ -z "$gen" ] || ev_emit "${me[@]}" s:event invocation.start n:invocation 1 ;;
       limit)
         case "$code" in RESOURCE_EXHAUSTED|rate_limit_exceeded|insufficient_quota|quota_exceeded|credits_exhausted|RATE_LIMITED|TOO_MANY_REQUESTS) ;; *) code=UNKNOWN ;; esac
         case "$lkind" in rate|quota|credits) ;; *) lkind=unknown ;; esac
         case "$code_n" in ""|*[!0-9]*) code_n=null ;; esac
-        ev_emit "${me[@]}" s:event provider.limit j:limit "{\"kind\":\"$lkind\",\"code\":\"$code\",\"status_code\":$code_n,\"evidence\":\"structured\"}" ;;
+        ev_emit "${me[@]}" s:event provider.limit s:turn_id "$turn" j:limit_input "$meta" s:model "$model" s:provider "$provider" j:limit "{\"kind\":\"$lkind\",\"code\":\"$code\",\"status_code\":$code_n,\"evidence\":\"structured\"}" ;;
       *)
         [ -z "$tn" ] || ev_emit "${me[@]}" s:transition "$tn" s:turn_id "$turn"
         if [ "$ag" = claude ]; then
           case "$k" in working) ev_emit "${me[@]}" s:event claude.activity j:activity "{\"kind\":\"request\",\"evidence_at_ms\":$ms}" ;;
             stop) ev_emit "${me[@]}" s:event claude.activity j:activity "{\"kind\":\"completion\",\"evidence_at_ms\":$ms}" ;; esac
         fi
-        # agy's working hook has no payload, nor does OpenCode's plugin know it yet: their model comes with the stop
-        if [ -n "$model" ] && { [ "$k" = working ] || { [ "$k" = stop ] && { [ "$ag" = agy ] || [ "$ag" = opencode ]; }; }; }; then
-          ev_emit "${me[@]}" s:event model.observed s:model "$model" s:model_source observed
+        # Stop can be the first payload naming the successful response's actual route.
+        if [ -n "$model" ] && { [ "$k" = working ] || [ "$k" = stop ]; }; then
+          ev_emit "${me[@]}" s:event model.observed s:model "$model" s:provider "$provider" s:model_source observed
         fi
         if [ "$k" = stop ]; then
           case "$lim" in
-            RESOURCE_EXHAUSTED) ev_emit "${me[@]}" s:event provider.limit j:limit '{"kind":"quota","code":"RESOURCE_EXHAUSTED","status_code":429,"evidence":"structured"}' ;;
-            429) ev_emit "${me[@]}" s:event provider.limit j:limit '{"kind":"rate","code":"TOO_MANY_REQUESTS","status_code":429,"evidence":"structured"}' ;;
-            "") [ -z "$clean$verified" ] || ev_emit "${me[@]}" s:event provider.recovered ;;
+            RESOURCE_EXHAUSTED) ev_emit "${me[@]}" s:event provider.limit s:turn_id "$turn" j:limit_input "$meta" s:model "$model" s:provider "$provider" j:limit '{"kind":"quota","code":"RESOURCE_EXHAUSTED","status_code":429,"evidence":"structured"}' ;;
+            429) ev_emit "${me[@]}" s:event provider.limit s:turn_id "$turn" j:limit_input "$meta" s:model "$model" s:provider "$provider" j:limit '{"kind":"rate","code":"TOO_MANY_REQUESTS","status_code":429,"evidence":"structured"}' ;;
+            "") [ -z "$clean$verified" ] || ev_emit "${me[@]}" s:event provider.recovered s:turn_id "$turn" s:model "$model" s:provider "$provider" s:model_source "${model:+observed}" ;;
           esac
         fi ;;
     esac

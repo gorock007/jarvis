@@ -17,6 +17,22 @@
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 
+// Forward selected structured metadata only; the telemetry writer normalizes its units.
+const limitInput = (...sources) => {
+  const out = {};
+  for (const obj of sources) {
+    if (!obj || typeof obj !== "object") continue;
+    for (const key of ["retry_after", "retryAfter", "retry_after_ms", "resets_at", "reset_at",
+      "episode_id", "request_id", "requestID", "requestId", "event_id", "id"]) {
+      if (obj[key] != null && out[key] == null) out[key] = obj[key];
+    }
+    for (const [key, value] of Object.entries(obj.headers || {})) {
+      if (key.toLowerCase() === "retry-after" && value != null && out.retry_after == null) out.retry_after = value;
+    }
+  }
+  return out;
+};
+
 export const JarvisLeadEvents = async () => {
   let cfg;
   try {
@@ -50,7 +66,7 @@ export const JarvisLeadEvents = async () => {
     return queue;
   };
   const turn = (sid) => {
-    if (!turns.has(sid)) turns.set(sid, { busy: false, failed: false, retried: false, succeeded: false, model: "", msg: "" });
+    if (!turns.has(sid)) turns.set(sid, { busy: false, failed: false, retried: false, succeeded: false, model: "", provider: "", msg: "" });
     return turns.get(sid);
   };
   const text = (e) => String(e ?? "").replace(/[\u0000-\u001f]+/g, " ").slice(0, 300);
@@ -77,9 +93,12 @@ export const JarvisLeadEvents = async () => {
           const m = p.info || {};
           if (m.role !== "assistant" || !m.sessionID || children.has(m.sessionID)) return queue;
           const s = turn(m.sessionID);
-          if (m.providerID && m.modelID) s.model = `${m.providerID}/${m.modelID}`;
-          if (m.id) s.msg = String(m.id);
-          if (m.time?.completed && !m.error) s.succeeded = true;
+          if (m.time?.completed && !m.error) {
+            s.model = m.modelID ? (m.providerID ? `${m.providerID}/${m.modelID}` : String(m.modelID)) : "";
+            s.provider = m.providerID ? String(m.providerID) : "";
+            s.msg = m.id ? String(m.id) : "";
+            s.succeeded = true;
+          }
           return queue;
         }
         if (p.info?.parentID && p.info?.id) children.add(p.info.id);
@@ -97,13 +116,16 @@ export const JarvisLeadEvents = async () => {
             const was = s.busy;
             s.busy = true;
             s.retried = true;
-            if (p.status?.message) return send("limit", { session_id: sid, state: "retry", error: text(p.status.message) });
+            s.succeeded = false;
+            if (p.status?.message) return send("limit", { session_id: sid, state: "retry", error: text(p.status.message), status_code: Number(p.status.statusCode) || 0,
+              limit_input: limitInput(p.status, p, { event_id: event.id }) });
             if (!was) return send("working", { session_id: sid });
           } else if (t === "idle" && s.busy) {
             s.busy = false;
             const skip = s.failed || (s.retried && !s.succeeded);
             const ok = { session_id: sid, verified: s.succeeded };
             if (s.model) ok.model = s.model;
+            if (s.provider) ok.provider = s.provider;
             if (s.msg) ok.turn_id = s.msg;
             Object.assign(s, { failed: false, retried: false, succeeded: false });
             send("stop", { session_id: sid });
@@ -114,7 +136,8 @@ export const JarvisLeadEvents = async () => {
           s.failed = true;
           const e = p.error || {};
           const code = Number(e.data?.statusCode) || 0;
-          return send("limit", { session_id: sid, state: "error", error: text(e.data?.message ?? e.message ?? e.name), status_code: code });
+          return send("limit", { session_id: sid, state: "error", error: text(e.data?.message ?? e.message ?? e.name), status_code: code,
+            limit_input: limitInput(e.data, e, p, { event_id: event.id }) });
         }
       } catch {}
       return queue;

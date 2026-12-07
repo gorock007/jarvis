@@ -22,6 +22,15 @@ stable tokens are hashed before storage (including in the mirror). source_key +
 identity + event produces a checkout-scoped deterministic ID if event_id is omitted.
 emit returns a receipt_id for the spool and the final event_id (null only when a
 first-ever write times out before checkout metadata exists).
+Optional producer-only `limit_input`: retry_after/retryAfter (seconds, HTTP-date,
+epoch seconds/ms or ISO timestamp), retry_after_ms (relative ms), resets_at/reset_at
+(absolute epoch seconds/ms or timestamp), and episode_id/request_id/requestID/
+requestId/event_id/id.
+Only these selected fields may enter this object. It is consumed before spooling;
+invalid supplied retry metadata marks quality=incomplete, never retaining raw input.
+Numeric generic values below 1e9 are seconds; 1e9..1e12 are epoch seconds; larger
+values are epoch ms. Reset fields avoid this ambiguity. ISO dates require a timezone;
+HTTP dates use UTC when their obsolete asctime form omits it.
 Never pass prompt text, raw error text, or command lines; unknown keys are rejected.
 
 CLI read/sync/health replay spools; Python read_events is strictly read-only.
@@ -32,6 +41,8 @@ No local and machine locks overlap. No process controls, network, prices or gate
 """
 import argparse
 import contextlib
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import errno
 import fcntl
 import hashlib
@@ -101,6 +112,95 @@ def loads(data):
 
 def integer(value):
     return type(value) is int and value >= 0
+
+
+RETRY_FIELDS = ("retry_after", "retryAfter", "retry_after_ms", "resets_at", "reset_at")
+EPISODE_FIELDS = ("episode_id", "request_id", "requestID", "requestId", "event_id", "id")
+
+
+def parse_retry_after(value, observed_at_ms, kind="retry_after"):
+    """Pure bounded Retry-After parser; None for absent, malformed or out of range.
+
+    `kind` preserves the units of relative-ms and absolute-reset producer fields.
+    The caller distinguishes absence (None) from an invalid supplied value.
+    """
+    if value is None or type(value) not in (str, int, float) or not integer(observed_at_ms):
+        return None
+    try:
+        raw = value.strip() if isinstance(value, str) else value
+        if isinstance(raw, str) and not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", raw):
+            try:
+                dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            except ValueError:
+                dt = parsedate_to_datetime(raw)
+                # HTTP's obsolete asctime form has no zone; HTTP dates mean UTC.
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+            if dt.tzinfo is None:
+                return None
+            at = int(dt.astimezone(timezone.utc).timestamp() * 1000)
+        else:
+            number = float(raw)
+            if not math.isfinite(number):
+                return None
+            if kind == "retry_after_ms":
+                at = observed_at_ms + int(number)
+            elif kind in ("resets_at", "reset_at") or number >= 1e9:
+                at = int(number * 1000 if abs(number) < 1e12 else number)
+            else:
+                at = observed_at_ms + int(number * 1000)
+        return at if observed_at_ms < at <= observed_at_ms + 7 * 86400 * 1000 else None
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+
+
+def limit_input(*sources):
+    """Select structured retry/identity fields only, from native error envelopes.
+
+    The returned transient object is safe to hand to emit; no message/header dump.
+    Earlier (more specific) sources win; null values allow a later source to fill in.
+    """
+    out = {}
+    def visit(obj, depth=0):
+        if not isinstance(obj, dict) or depth > 4:
+            return
+        for key in RETRY_FIELDS + EPISODE_FIELDS:
+            if obj.get(key) is not None and key not in out:
+                out[key] = obj[key]
+        headers = obj.get("headers")
+        if isinstance(headers, dict) and "retry_after" not in out:
+            for key, value in headers.items():
+                if key.lower() == "retry-after" and value is not None:
+                    out["retry_after"] = value
+                    break
+        for key in ("limit_input", "error", "data", "result", "response", "metadata"):
+            visit(obj.get(key), depth + 1)
+    for source in sources:
+        visit(source)
+    return out
+
+
+def apply_limit_input(payload, supplied, now):
+    """Consume producer metadata before validation, spool or diagnostic output."""
+    if not isinstance(supplied, dict) or set(supplied) - set(RETRY_FIELDS + EPISODE_FIELDS):
+        raise ValueError("invalid limit input fields")
+    if payload.get("event") != "provider.limit":
+        raise ValueError("limit input requires provider.limit")
+    limit = dict(payload.get("limit") or {})
+    for key in EPISODE_FIELDS:
+        value = supplied.get(key)
+        if isinstance(value, str) and TOKEN.fullmatch(value):
+            limit["episode_id"] = value
+            break
+    for key in RETRY_FIELDS:
+        if supplied.get(key) is not None:
+            observed = payload.get("observed_at_ms")
+            at = parse_retry_after(supplied[key], now if observed is None else observed, key)
+            limit["retry_at_ms"] = at
+            if at is None:
+                payload["quality"] = "incomplete"
+            break
+    payload["limit"] = limit
 
 
 def relative(value):
@@ -206,6 +306,9 @@ def normalize(payload, now, reading=False):
 
 def envelope(payload, now):
     payload = dict(payload)
+    supplied = payload.pop("limit_input", None)
+    if supplied is not None:
+        apply_limit_input(payload, supplied, now)
     binding = payload.pop("binding", {})
     transition = payload.pop("transition", None)
     if not isinstance(binding, dict) or set(binding) - BIND_FIELDS:
@@ -423,9 +526,10 @@ def gap(event, code):
 def mirror_event(event):
     """Whitelist projection: arbitrary local identifiers never enter the mirror."""
     e = dict.fromkeys(FIELDS)
-    for key in ("v", "event_id", "event", "observed_at_ms", "recorded_at_ms", "checkout_id", "agent", "provider", "quota_bucket", "model", "model_source", "source", "quality"):
+    for key in ("v", "event_id", "event", "observed_at_ms", "recorded_at_ms", "checkout_id", "invocation", "agent", "provider", "quota_bucket", "model", "model_source", "source", "quality"):
         e[key] = event[key]
-    e["run_id"] = digest(event["checkout_id"], event["run_id"]) if event["run_id"] else None
+    for key in ("run_id", "turn_id", "generation"):
+        e[key] = digest(event["checkout_id"], event[key]) if event[key] is not None else None
     if event["limit"]:
         e["limit"] = dict(event["limit"])
         if e["limit"]["episode_id"]:
@@ -436,11 +540,14 @@ def mirror_event(event):
 
 
 def validate_mirror(e):
-    allowed = {"v", "event_id", "event", "observed_at_ms", "recorded_at_ms", "checkout_id", "run_id", "agent", "provider", "quota_bucket", "model", "model_source", "source", "quality", "limit", "activity", "tap"}
+    allowed = {"v", "event_id", "event", "observed_at_ms", "recorded_at_ms", "checkout_id", "run_id", "invocation", "turn_id", "generation", "agent", "provider", "quota_bucket", "model", "model_source", "source", "quality", "limit", "activity", "tap"}
     if e["event"] not in MIRRORED or any(value is not None for key, value in e.items() if key not in allowed):
         raise ValueError("unredacted machine event")
-    if e["run_id"] is not None and not re.fullmatch(r"[0-9a-f]{64}", e["run_id"]):
-        raise ValueError("machine run identity must be hashed")
+    if e["invocation"] is not None and not integer(e["invocation"]):
+        raise ValueError("machine invocation must be an integer")
+    for key in ("run_id", "turn_id", "generation"):
+        if e[key] is not None and (not isinstance(e[key], str) or not re.fullmatch(r"[0-9a-f]{64}", e[key])):
+            raise ValueError("machine identity must be hashed")
     if e["limit"] and e["limit"]["episode_id"] is not None and not re.fullmatch(r"[0-9a-f]{64}", e["limit"]["episode_id"]):
         raise ValueError("machine episode identity must be hashed")
 
