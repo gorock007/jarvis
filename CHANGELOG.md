@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.4.0 — 2026-12-08
+
+- **Python 3.9+ core (`handoffs/bin/lib/jarvis_core/`):** migrated `models`, `merge` (filename-safe `## Files`, `git mv` renames), `runs` / `close` / process helpers, `caps` / `sessions`, `prompt_guard` / `watch` (with in-place re-exec on upgrade), and `budget` onto a stdlib-only Python 3.9+ core with lazy CLI startup, clean no-`python3` refusal, zero `__pycache__` writes, and bash-parity unit tests (`eval/core_py_test.py`, 201 tests). Removed superseded `lib/models.sh` and `lib/caps.sh`.
+- **Multi-provider observability & telemetry (`jarvis-telemetry.py`, `lib/telemetry.sh`, `jarvis-provider.py`, `jarvis-usage.py`):**
+  - **Common ledger:** per-checkout `handoffs/.jarvis/telemetry/events.jsonl` and sanitized machine-wide observation mirror (`~/.jarvis/telemetry/events.jsonl`), with atomic spool/replay, crash-truncation quarantine, launch/hook/headless/statusline/merge producers, and offline tests (`eval/telemetrytest.sh`).
+  - **Explicit Claude tap diagnosis & provider advisories:** `jarvis status` now leads with `claude caps: <band> · <tap state>` (`fresh`, `idle/unrefreshed`, `tap-receiving/no-window`, `never-seen`, `awaiting-first-reading`, `reading-missing`, `reading-invalid`, `tap-suspect`, `tap-error`, `stale/unknown-activity`), labels `OPEN.md`'s Usage band `(Claude: ...)`, and lists active/limited provider routes. `jarvis band` adds `--claude`, `--json`, and `--refresh` (exits `2` on unknown options). `jarvis spawn` emits advisory warnings on red/amber/unknown routes without blocking non-Claude spawns or altering Claude/Fable enforcement. Watcher screen-limit episodes freeze unchanged screens and rearm only after clean reads or new turns/invocations.
+  - **Advisory agy/Gemini quota tracking:** non-blocking background refresh of `agy -p /quota` (zero model calls, `JARVIS_AGY_QUOTA_REFRESH_MIN=15`, `0` disables; `jarvis band --refresh` on demand) cached in `~/.jarvis/agy-quota.json` with configurable remaining-% amber/red thresholds (`50%/20%` 5h, `40%/15%` 7d). Colours `agy:google:default` in `status`, `band --json`, and `spawn` warnings without ever refusing `worker: agy`.
+  - **Unified multi-CLI `jarvis usage`:** works with absent Claude transcripts, adds `--json` directly from the reducer, reports `coord/build` active-time (`hook_turn` / `cli_lifetime`) separately from the Claude API-equivalent USD subset, deduplicates ledger/Git/mtime merges, and tracks 429 vs. other limit episodes.
+- **Opt-in worker git worktrees (`jarvis-worktree.py`, `lib/worktree.sh`):** briefs with `worktree: yes` (or `jarvis spawn --worktree`) run in isolated git worktrees under `JARVIS_WORKTREE_DIR` (`~/.jarvis/worktrees`), partitioned out of shared-checkout overlap checks, verified with `merge --verify --source`, staged/applied cleanly on `jarvis merge`, kept for `--after` continuation or cleaned via `--drop-worktree` / `jarvis doctor`, with full offline coverage (`eval/worktreetest.sh`).
+- **Rex host (`lib/host-rex.sh`):** native Rex terminal support (auto-detected via `REX_BLOCK`, installer/docs/tests).
+- **Default changes & routing updates:**
+  - **Claude session caps default to `unlimited`:** `JARVIS_MAX_CLAUDE*`, `JARVIS_AMBER*`, and `JARVIS_RED*` default to `unlimited` (setting whole numbers opts back in; `0` still refuses; existing repos keep any numeric caps in `handoffs/jarvis.conf` until changed to `unlimited`). The Fable gate and red-band routing to Codex are unchanged.
+  - **`JARVIS_BUDGET_CTX` default raised `300000` → `600000`** (60% of 1M context window).
+  - **Model routing:** routine technical docs (`README.md`, `docs/*.md`, `CHANGELOG.md`, release notes) route to Claude `claude-sonnet-5-5` (medium) to preserve Gemini weekly quota when Jarvis runs on agy; creative/original human writing stays on agy `gemini-4-neon-high`.
+- **Reliability, upgrades & CI:**
+  - **Lead idle / false `/clear` fix:** a `cleared` stamp in `lead.stamp` and a `lead.launch` whose `terminal:` mismatches `OPEN.md` now read as unknown idle (never re-clearing until a real `working` → `stop` turn arrives); `jarvis start` resets a stale stamp and `jarvis status` calls out the mismatch.
+  - **Verified wake delivery (`JARVIS_WAKE_VERIFY_SEC`, `eval/waketest.sh`):** watcher verifies wakes changed Jarvis's screen before clearing the batch and retries only the fresh prompt after a `/clear`.
+  - **Managed upgrade blocks (`jarvis:begin` / `jarvis:end`):** `install.sh --upgrade` keeps managed sections in `AGENTS.md`, `CLAUDE.md`, `JARVIS.md`, and `TEMPLATE.md` current while preserving repo edits outside them.
+  - **Parallel `eval/selftest.sh` & CI:** child suites run in parallel (`SELFTEST_JOBS`, `--list`, `--filter`, caller env sanitization, ~1,909 checks in ~3.5–4 min), models keep the last saved list on CLI failure, `status` warns when `OPEN.md`'s Jarvis terminal is dead or differs from the current terminal, and CI adds Python 3.9 core tests plus `worktreetest` and `telemetrytest`.
+
 ## 1.3.0 — 2026-11-30
 
 - **Built-in `headless` host** (workers without Superset, Ultron or tmux):
