@@ -32,9 +32,9 @@ file:
   and the statusline tap. It needs `jq` and, for `usage`, `merge --verify`
   and the overlap check, `python3`.
 - `handoffs/bin/lib/`: the modules `bin/jarvis` sources: `core.sh`,
-  `hosts.sh` and one file per host, `spawn.sh`, `merge.sh`, `watch.sh`
-  and the rest, plus `jarvis_core/` (the Python core). `bin/jarvis` doesn't run without them. Copy the
-  folder whole and never edit one file of it alone.
+  `hosts.sh` and one file per host, `spawn.sh`, `merge.sh`, `watch.sh`,
+  `telemetry.sh` and the rest, plus `jarvis_core/` (the Python 3.9+ core). `bin/jarvis` doesn't run
+  without them. Copy the folder whole and never edit one file of it alone.
 - `handoffs/bin/jarvis-lock.pl`: the lease behind `jarvis lock` and
   `jarvis resources`. It needs `perl`, which macOS ships.
 - `handoffs/bin/jarvis-headless.py`: the headless host's supervisor. It
@@ -53,8 +53,15 @@ file:
   script's trusted prompt, which must sit beside it): the engine behind
   `jarvis lessons`. It needs `python3` (3.9+) and, for `propose`, `claude`.
   Setup does not create `handoffs/LESSONS.md`: no file means no lessons.
-- `handoffs/bin/cc_usage_audit.py`: the transcript analyser behind
-  `jarvis usage`.
+- `handoffs/bin/jarvis-telemetry.py`: the local telemetry ledger that
+  `lib/telemetry.sh` calls. Run as `python3 -I -B`, no `chmod`; without
+  `python3` telemetry is skipped silently.
+- `handoffs/bin/jarvis-provider.py`: read-only provider advisories for
+  `jarvis band` and `status`. It needs `python3` (3.9+), run as
+  `python3 -I -B`, no `chmod`.
+- `handoffs/bin/jarvis-usage.py` and `handoffs/bin/cc_usage_audit.py`: the
+  multi-CLI report and the transcript analyser behind `jarvis usage`. They
+  need `python3`; `jarvis-usage.py` sits beside the audit, which imports it.
 - `handoffs/bin/jev.sh`: optional brief lint and terminal triage. It does
   nothing without a `TYPESAFE_API_KEY`.
 - the hidden `.claude/` folder, including `settings.json`, which does seven things:
@@ -237,8 +244,9 @@ Then:
 - Copy `templates/handoffs/` to `<repo>/handoffs/`, keeping the `.gitkeep`s
   (this includes `handoffs/bin/lib/`, which `bin/jarvis` sources and which
   needs no `chmod`, and `handoffs/bin/jarvis-verify.py`,
-  `handoffs/bin/jarvis-scope.py` and `handoffs/bin/jarvis-worktree.py`,
-  which run through `python3` and need no `chmod`, and so do `jarvis-lessons.py` and `lessons-prompt.txt`), and `chmod +x handoffs/bin/jarvis handoffs/bin/jarvis-lock.pl handoffs/bin/jarvis-headless.py handoffs/bin/jev.sh`.
+  `handoffs/bin/jarvis-scope.py`, `handoffs/bin/jarvis-telemetry.py`,
+  `handoffs/bin/jarvis-provider.py` and `handoffs/bin/jarvis-usage.py`,
+  which run through `python3 -I -B` and need no `chmod`, and so do `jarvis-lessons.py` and `lessons-prompt.txt`), and `chmod +x handoffs/bin/jarvis handoffs/bin/jarvis-lock.pl handoffs/bin/jarvis-headless.py handoffs/bin/jarvis-worktree.py handoffs/bin/jev.sh`.
   Skip `jev.sh` if the user said no to Jev. This also brings
   `handoffs/bin/lead-opencode.mjs`, the OpenCode lead's plugin.
 - Copy this plugin's `skills/run/SKILL.md` and `skills/run/references/` to
@@ -595,12 +603,36 @@ runs in one of those changes nothing.
 `install.sh --upgrade` does steps 1, 3 and 4 and leaves `JARVIS_HOST`
 alone. It moves no worker to headless.
 
+## 13. Upgrading a repo set up with jarvis 1.3
+
+This release adds local telemetry, provider advisories and the multi-CLI
+usage report, opt-in worker worktrees, the Rex host and the Python 3.9+
+core. It also changes two defaults: the Claude session caps now default to
+unlimited (a repo keeps any numeric caps already in `handoffs/jarvis.conf`
+until they are changed to `unlimited`), and `JARVIS_BUDGET_CTX` is now
+600000 (was 300000).
+
+1. Replace `handoffs/bin/lib/` whole, as in section 9 step 1 (it now holds
+   `telemetry.sh` and the Python 3.9+ `jarvis_core/`), then copy
+   `handoffs/bin/jarvis`, `handoffs/bin/jarvis-telemetry.py`,
+   `handoffs/bin/jarvis-provider.py`, `handoffs/bin/jarvis-usage.py`,
+   `handoffs/bin/cc_usage_audit.py`, `handoffs/bin/jarvis-worktree.py`,
+   `handoffs/bin/jarvis-headless.py` and `handoffs/bin/lead-opencode.mjs`
+   (both updated in 1.4.0). The three new helpers run as `python3 -I -B`,
+   no `chmod`; `jarvis-worktree.py`, `jarvis-headless.py` and `jarvis` stay
+   executable.
+2. Copy `skills/run/SKILL.md` and `skills/run/references/` to
+   `handoffs/skills/jarvis-run/` when the repo has that copy.
+3. Set `JARVIS_PLUGIN_VERSION` (section 3).
+
+`install.sh --upgrade` does these steps.
+
 ## Notes
 
 - **Without Claude Code**, a clone of this repo can set up a repo with
   `plugins/jarvis/install.sh` (the plugin's `docs/install.md`), which fills
   the same templates, and upgrade a set-up one with `install.sh --upgrade`
-  (sections 11 and 12).
+  (sections 11 to 13).
 - One checkout, many terminals. Workers share it, which is why the git
   rules in `AGENTS.md` are absolute. If the user wants isolated
   worktrees per worker instead, that is Superset's built-in

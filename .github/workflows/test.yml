@@ -24,7 +24,7 @@ jobs:
             plugins/jarvis/install.sh
       - name: shellcheck (errors only)
         if: ${{ !cancelled() }}
-        run: shellcheck -S error eval/verifytest.sh eval/installtest.sh eval/headlesstest.sh eval/models/test.sh eval/lessons/test.sh
+        run: shellcheck -S error eval/verifytest.sh eval/installtest.sh eval/headlesstest.sh eval/models/test.sh eval/lessons/test.sh eval/telemetrytest.sh eval/worktreetest.sh
       - name: python helpers compile
         if: ${{ !cancelled() }}
         # -I ignores PYTHONPYCACHEPREFIX; -X pycache_prefix keeps __pycache__ out of the tree
@@ -34,6 +34,11 @@ jobs:
             plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-scope.py \
             plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-lessons.py \
             plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-headless.py \
+            plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-worktree.py \
+            plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-telemetry.py \
+            plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-provider.py \
+            plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-usage.py \
+            plugins/jarvis/skills/setup/templates/handoffs/bin/cc_usage_audit.py \
             eval/headless_fakes.py
           python3 -I -X pycache_prefix="$RUNNER_TEMP/pycache" -m compileall -q \
             plugins/jarvis/skills/setup/templates/handoffs/bin/lib/jarvis_core
@@ -130,3 +135,10 @@ jobs:
       - name: headlesstest
         if: ${{ !cancelled() }}
         run: eval/headlesstest.sh
+      # worktreetest.sh isn't executable either
+      - name: worktreetest
+        if: ${{ !cancelled() }}
+        run: /bin/bash eval/worktreetest.sh
+      - name: telemetrytest
+        if: ${{ !cancelled() }}
+        run: eval/telemetrytest.sh
