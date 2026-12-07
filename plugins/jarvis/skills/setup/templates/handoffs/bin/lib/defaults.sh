@@ -19,6 +19,12 @@ JARVIS_RED=75            # 5-hour % that turns it red
 JARVIS_PROVIDER_COOLDOWN_MIN=15
 JARVIS_PROVIDER_QUOTA_COOLDOWN_MIN=60
 JARVIS_PROVIDER_DECAY_MIN=30
+# Gemini quota (advisory only): `agy -p /quota` cached in $JARVIS_HOME/agy-quota.json, no model call.
+JARVIS_AGY_QUOTA_REFRESH_MIN=${JARVIS_AGY_QUOTA_REFRESH_MIN:-15}  # status/band refresh it in the background at most this often (minutes, 0–1440); 0 = never
+JARVIS_AGY_QUOTA_AMBER_5H=50  # 5-hour % remaining at or below this turns agy's route amber
+JARVIS_AGY_QUOTA_RED_5H=20    # …red
+JARVIS_AGY_QUOTA_AMBER_7D=40  # weekly % remaining at or below this turns it amber
+JARVIS_AGY_QUOTA_RED_7D=15    # …red
 JARVIS_STALE_MIN=30      # a reading older than this, its window not reset, is treated as amber
 JARVIS_BURN_MIN=20       # the burn rate is the 5-hour % used over this many minutes
 JARVIS_BURN_AMBER=15     # points per JARVIS_BURN_MIN that turn the band amber whatever the projection

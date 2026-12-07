@@ -6,11 +6,17 @@ internally; --now is epoch seconds. CLI/provider routes are observations, not
 billing identities: multiple credentials on one route share the advisory.
 """
 import argparse
+import errno
+import fcntl
 import importlib.util
 import json
 import math
+import os
 import re
+import stat
+import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,6 +24,12 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 DEFAULTS = {"claude": "anthropic", "codex": "openai", "agy": "google"}
 DAY7 = 7 * 86400000
+AGY_KEY = "agy:google:default"
+AGY_FRESH = 6 * 3600000
+AGY_LIMITS = {"amber_5h": 50, "red_5h": 20, "amber_7d": 40, "red_7d": 15}
+SEVERITY = {"red": 3, "amber": 2, "green": 1, "unknown": 0}
+# `agy -p /quota` rows: "Gemini Models  Five Hour Limit Remaining  71%  2026-12-08 12:12 AEDT"
+QUOTA_ROW = re.compile(r"^\s*gemini\s+models\s+(weekly|five\s+hour)\s+limit\s+remaining\s+([0-9]{1,3})\s*%\s*(.*?)\s*$", re.I)
 
 
 def telemetry():
@@ -31,6 +43,13 @@ def minutes(value, default, name):
     if re.fullmatch(r"[0-9]{1,5}", str(value)) and 1 <= int(value) <= 10080:
         return int(value)
     print("jarvis: %s must be integer minutes 1–10080; using %d" % (name, default), file=sys.stderr)
+    return default
+
+
+def percent(value, default, name):
+    if re.fullmatch(r"[0-9]{1,3}", str(value)) and int(value) <= 100:
+        return int(value)
+    print("jarvis: %s must be an integer percentage 0–100; using %d" % (name, default), file=sys.stderr)
     return default
 
 
@@ -260,7 +279,152 @@ def local_context(events, now, tm):
     return routes, max(leads, key=lambda x: x["started"]) if leads else None, starts
 
 
-def report(root, home, state, now, band, reason, stale=30, cooldown=15, quota_cooldown=60, decay=30, query=None):
+def parse_agy_quota(text):
+    out = {}
+    for line in (text or "").splitlines():
+        m = QUOTA_ROW.match(line)
+        if not m or int(m.group(2)) > 100:
+            continue
+        key = "weekly" if m.group(1).lower() == "weekly" else "five_hour"
+        out.setdefault(key, {"remaining_pct": int(m.group(2)), "resets": m.group(3) or None})
+    return out
+
+
+def write_atomic(home, name, text):
+    fd, tmp = tempfile.mkstemp(prefix="." + name + ".", dir=str(home))
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, str(home / name))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def refresh_agy_quota(home, now_s):
+    """The only path that runs agy: one `agy -p /quota` (no model call) under a lock.
+    A missing, failing or unparseable agy leaves a good prior cache as it is."""
+    home = Path(home)
+    try:
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(str(home / "agy-quota.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            print("jarvis: %s is a symlink; not refreshing agy quota" % (home / "agy-quota.lock"), file=sys.stderr)
+        return 0
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            print("jarvis: %s is not a regular file; not refreshing agy quota" % (home / "agy-quota.lock"), file=sys.stderr)
+            return 0
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return 0  # another refresh holds it
+        try:
+            write_atomic(home, "agy-quota.tried", "%d\n" % now_s)
+            r = subprocess.run([os.environ.get("JARVIS_AGY_BIN") or "agy", "-p", "/quota"], stdin=subprocess.DEVNULL,
+                               capture_output=True, timeout=10, text=True)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return 0
+        rows = parse_agy_quota(r.stdout) if r.returncode == 0 else {}
+        if not rows:
+            return 0
+        data = {"schema": 1, "ts": now_s, "gemini": {"five_hour": rows.get("five_hour"), "weekly": rows.get("weekly")}}
+        try:
+            write_atomic(home, "agy-quota.json", json.dumps(data, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+        return 0
+    finally:
+        os.close(fd)
+
+
+def read_agy_quota(home, now):
+    """Read-only: the cached reading, or None when it is missing or malformed."""
+    try:
+        fd = os.open(str(Path(home) / "agy-quota.json"), os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as f:
+            data = json.loads(f.read(65537).decode("utf-8"))
+        g = data["gemini"]
+        ts = data["ts"]
+        if data.get("schema") != 1 or type(ts) is not int or not isinstance(g, dict):
+            return None
+        windows = {}
+        for key in ("five_hour", "weekly"):
+            w = g.get(key)
+            if w is None:
+                windows[key] = None
+                continue
+            pct, resets = w.get("remaining_pct"), w.get("resets")
+            if type(pct) is not int or not 0 <= pct <= 100 or not (resets is None or isinstance(resets, str)):
+                return None
+            windows[key] = {"remaining_pct": pct, "resets": resets}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    if not any(windows.values()):
+        return None
+    age = now - ts * 1000
+    return dict(ts=ts, age_min=age // 60000, stale=not 0 <= age <= AGY_FRESH, **windows)
+
+
+def quota_band(q, limits):
+    if q is None or q["stale"]:
+        return None
+    fh = q["five_hour"]["remaining_pct"] if q["five_hour"] else None
+    wk = q["weekly"]["remaining_pct"] if q["weekly"] else None
+    hit = lambda pct, cut: pct is not None and pct <= cut
+    if hit(fh, limits["red_5h"]) or hit(wk, limits["red_7d"]):
+        return "red", hit(fh, limits["red_5h"]), hit(wk, limits["red_7d"])
+    if hit(fh, limits["amber_5h"]) or hit(wk, limits["amber_7d"]):
+        return "amber", hit(fh, limits["amber_5h"]), hit(wk, limits["amber_7d"])
+    return "green", False, False
+
+
+def quota_summary(q, tight5=False, tight7=False):
+    parts = ["%s %d%% left" % (label, q[key]["remaining_pct"]) for label, key in (("5h", "five_hour"), ("7d", "weekly")) if q[key]]
+    # The reset of the window that is tight, the weekly one first: it is the longer wait.
+    w = q["weekly"] if tight7 else q["five_hour"] if tight5 else None
+    if w and w["resets"]:
+        parts.append("resets " + w["resets"])
+    return ", ".join(parts)
+
+
+def merge_agy_quota(providers, q, limits, now, routes, damaged, cooldown, quota_cooldown, decay):
+    """Advisory only: a quota reading colours agy's route row, never Claude enforcement.
+    An observed limit's red is never downgraded; a stale reading never claims green."""
+    if q is None:
+        return providers
+    qb = quota_band(q, limits)
+    row = next((r for r in providers if r["bucket"] == AGY_KEY), None)
+    if row is None:
+        if not qb or qb[0] not in ("amber", "red"):
+            return providers
+        row = reduce_providers([], now, [{"agent": "agy"}], damaged, cooldown, quota_cooldown, decay)[0]
+        row["active_roles"] = []
+        providers = sorted(providers + [row], key=lambda r: r["bucket"])
+    row["quota"] = {"ts": q["ts"], "age_min": q["age_min"], "stale": q["stale"], "band": qb[0] if qb else None,
+                    "five_hour": q["five_hour"], "weekly": q["weekly"]}
+    if qb is None:
+        row["reason"] += "; gemini quota reading stale (%s min old)" % q["age_min"]
+        return providers
+    qband, tight5, tight7 = qb
+    text = "gemini quota %s (%s)" % ({"red": "low", "amber": "tightening", "green": "healthy"}[qband],
+                                     quota_summary(q, tight5, tight7))
+    drives = row["band"] != "red" and (SEVERITY[qband] > SEVERITY[row["band"]] or row["band"] in ("unknown", "green"))
+    if damaged and qband != "red":
+        drives = False
+    if drives:
+        row.update(band=qband, reason=text, source_confidence="quota")
+    else:
+        row["reason"] += "; " + text
+    return providers
+
+
+def report(root, home, state, now, band, reason, stale=30, cooldown=15, quota_cooldown=60, decay=30, query=None, limits=None):
     tm = telemetry()
     machine = tm.read_events(root, scope="machine", jarvis_home=home)
     local = tm.read_events(root)
@@ -271,10 +435,13 @@ def report(root, home, state, now, band, reason, stale=30, cooldown=15, quota_co
     if query:
         routes.append(query)
     reading, err = selected_reading(Path(home), Path(state))
+    providers = reduce_providers(machine["events"], now, routes, damaged, cooldown, quota_cooldown, decay)
+    providers = merge_agy_quota(providers, read_agy_quota(home, now), limits or AGY_LIMITS, now, routes, damaged,
+                                cooldown, quota_cooldown, decay)
     return {"schema": 1, "claude_enforcement": {"band": band, "reason": reason},
             "claude_tap": tap_state(machine["events"], reading, err, now, stale,
                                     damaged, lead, starts),
-            "providers": reduce_providers(machine["events"], now, routes, damaged, cooldown, quota_cooldown, decay),
+            "providers": providers,
             "coverage": {"machine": machine["coverage"], "local": local["coverage"]}}
 
 
@@ -284,15 +451,17 @@ def utc(ms):
 
 def provider_line(p):
     expiry = p["red_until_ms"] if p["band"] == "red" else p["expires_at_ms"]
-    return "%s: %s · %s · expires %s · source %s%s" % (p["bucket"], p["band"], p["reason"], utc(expiry), p["source_confidence"],
+    # A quota reading has no expiry of its own: its age says how far to trust it.
+    when = "read %d min ago" % p["quota"]["age_min"] if p["source_confidence"] == "quota" else "expires " + utc(expiry)
+    return "%s: %s · %s · %s · source %s%s" % (p["bucket"], p["band"], p["reason"], when, p["source_confidence"],
                                                            " (incomplete)" if p["coverage_incomplete"] else "")
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--root", required=True)
+    p.add_argument("--root")
     p.add_argument("--home", required=True)
-    p.add_argument("--state", required=True)
+    p.add_argument("--state")
     p.add_argument("--now", type=float, default=None)
     p.add_argument("--band", default="amber")
     p.add_argument("--reason", default="enforcement not supplied")
@@ -303,7 +472,14 @@ def main():
     p.add_argument("--format", choices=("json", "lines", "status", "advice", "availability"), default="json")
     p.add_argument("--agent")
     p.add_argument("--model")
+    for key in AGY_LIMITS:
+        p.add_argument("--agy-" + key.replace("_", "-"), dest="agy_" + key, default=str(AGY_LIMITS[key]))
+    p.add_argument("--refresh-agy-quota", action="store_true", help="run `agy -p /quota` once and cache it (the only mode that runs a CLI)")
     a = p.parse_args()
+    if a.refresh_agy_quota:
+        sys.exit(refresh_agy_quota(a.home, int(time.time() if a.now is None else a.now)))
+    if not a.root or not a.state:
+        p.error("--root and --state are required")
     if a.format in ("advice", "availability") and not a.agent:
         p.error("--agent is required for route advice")
     now = int((time.time() if a.now is None else a.now) * 1000)
@@ -311,7 +487,8 @@ def main():
     d = report(a.root, a.home, a.state, now, a.band, a.reason, a.stale,
                minutes(a.cooldown, 15, "JARVIS_PROVIDER_COOLDOWN_MIN"),
                minutes(a.quota_cooldown, 60, "JARVIS_PROVIDER_QUOTA_COOLDOWN_MIN"),
-               minutes(a.decay, 30, "JARVIS_PROVIDER_DECAY_MIN"), query)
+               minutes(a.decay, 30, "JARVIS_PROVIDER_DECAY_MIN"), query,
+               {k: percent(getattr(a, "agy_" + k), v, "JARVIS_AGY_QUOTA_" + k.upper()) for k, v in AGY_LIMITS.items()})
     if a.format == "json":
         print(json.dumps(d, ensure_ascii=False, allow_nan=False))
         return
@@ -337,7 +514,8 @@ def main():
             if a.format == "advice" and row["band"] == "green":
                 continue
             print(("jarvis spawn: provider warning: " if a.format == "advice" else "route availability: ") + provider_line(row) + "; quota is not guaranteed")
-        elif a.format == "lines" or row["active_roles"] or (row["expires_at_ms"] is not None and now < row["expires_at_ms"]):
+        elif a.format == "lines" or row["active_roles"] or (row["expires_at_ms"] is not None and now < row["expires_at_ms"]) \
+                or (row.get("quota") or {}).get("band") in ("amber", "red"):
             print("%s %s" % ("/".join(row["active_roles"]) or "provider", provider_line(row)))
 
 

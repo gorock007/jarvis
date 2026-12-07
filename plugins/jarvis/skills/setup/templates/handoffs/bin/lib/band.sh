@@ -90,7 +90,31 @@ provider_report() { # $1 format, $2 legacy band line, remaining query flags
     --band "${legacy%%$TAB*}" --reason "${legacy#*$TAB}" --stale "$JARVIS_STALE_MIN" \
     --cooldown="${JARVIS_PROVIDER_COOLDOWN_MIN-15}" \
     --quota-cooldown="${JARVIS_PROVIDER_QUOTA_COOLDOWN_MIN-60}" \
-    --decay="${JARVIS_PROVIDER_DECAY_MIN-30}" "$@"
+    --decay="${JARVIS_PROVIDER_DECAY_MIN-30}" \
+    --agy-amber-5h="${JARVIS_AGY_QUOTA_AMBER_5H-50}" --agy-red-5h="${JARVIS_AGY_QUOTA_RED_5H-20}" \
+    --agy-amber-7d="${JARVIS_AGY_QUOTA_AMBER_7D-40}" --agy-red-7d="${JARVIS_AGY_QUOTA_RED_7D-15}" "$@"
+}
+
+provider_agy_refresh() { # `agy -p /quota` into $JHOME/agy-quota.json; no model call
+  have python3 && [ -f "${JARVIS_LIB%/lib}/jarvis-provider.py" ] || return 0
+  python3 -I -B "${JARVIS_LIB%/lib}/jarvis-provider.py" --refresh-agy-quota --home "$JHOME"
+}
+
+# Starts a refresh in the background, at most once per JARVIS_AGY_QUOTA_REFRESH_MIN, and only
+# when agy is in use here (the lead, a running worker) or a reading already exists. Never waits.
+provider_agy_refresh_bg() {
+  local m=${JARVIS_AGY_QUOTA_REFRESH_MIN-15} t
+  case "$m" in ''|*[!0-9]*) m=x ;; esac
+  if [ "$m" = x ] || [ "${#m}" -gt 4 ] || [ "$((10#$m))" -gt 1440 ]; then
+    echo "jarvis: JARVIS_AGY_QUOTA_REFRESH_MIN must be integer minutes 0–1440; using 15" >&2
+    m=15
+  fi
+  m=$((10#$m))
+  [ "$m" -gt 0 ] && have python3 && have "${JARVIS_AGY_BIN:-agy}" || return 0
+  [ "$(lead_agent)" = agy ] || [ -f "$JHOME/agy-quota.json" ] || running_lines | grep -q '· agy/' || return 0
+  t=$(head -n 1 "$JHOME/agy-quota.tried" 2>/dev/null)
+  case "$t" in ''|*[!0-9]*) ;; *) [ "$t" -gt "$(now)" ] || [ $(( $(now) - t )) -ge $((m * 60)) ] || return 0 ;; esac
+  (provider_agy_refresh </dev/null >/dev/null 2>&1 &)
 }
 
 provider_advice() { # warnings never refuse or alter a launch
@@ -111,7 +135,12 @@ provider_status() {
 
 cmd_band() {
   local legacy
-  case "$#:${1:-}" in 0:|1:--claude|1:--json) ;; *) echo 'usage: jarvis band [--claude | --json]' >&2; return 2 ;; esac
+  case "$#:${1:-}" in 0:|1:--claude|1:--json|1:--refresh) ;; *) echo 'usage: jarvis band [--claude | --json | --refresh]' >&2; return 2 ;; esac
+  case "${1:-}" in
+    --claude) ;;
+    --refresh) provider_agy_refresh ;;
+    *) provider_agy_refresh_bg ;;
+  esac
   legacy=$(band)
   case "${1:-}" in
     --claude) printf '%s\n' "$legacy" | tr '\t' ' ' ;;

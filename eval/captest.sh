@@ -34,7 +34,16 @@ export GIT_AUTHOR_NAME=captest GIT_AUTHOR_EMAIL=captest@example.invalid GIT_COMM
 export FAKE_LOG="$tmp/fake.log" SUPERSET_WORKSPACE_ID=ws SUPERSET_TERMINAL_ID=jarvis-t PATH="$tmp/fake:$PATH"
 unset TYPESAFE_API_KEY TMUX TMUX_PANE ULTRON_SESSION_ID REX_BLOCK JARVIS_HOST JARVIS_LOCK_DIR ANTHROPIC_MODEL ANTHROPIC_DEFAULT_OPUS_MODEL \
   ANTHROPIC_DEFAULT_SONNET_MODEL ANTHROPIC_DEFAULT_HAIKU_MODEL ANTHROPIC_SMALL_FAST_MODEL CLAUDE_CODE_SUBAGENT_MODEL
-mkdir -p "$tmp/fake" "$CLAUDE_CONFIG_DIR/sessions" "$JARVIS_HOME" "$tmp/sshome/state"
+mkdir -p "$tmp/fake" "$CLAUDE_CONFIG_DIR/sessions" "$JARVIS_HOME" "$tmp/sshome/state" "$tmp/agy"
+# A fake `agy -p /quota`, off PATH, so nothing here ever runs the host's agy; status and
+# band refresh it in the background only where a test asks.
+export JARVIS_AGY_BIN="$tmp/agy/agy" JARVIS_AGY_QUOTA_REFRESH_MIN=0
+cat > "$JARVIS_AGY_BIN" <<'EOT'
+#!/bin/sh
+echo "agy $*" >> "${JARVIS_AGY_BIN%/agy}/calls"
+cat "${JARVIS_AGY_BIN%/agy}/out" 2>/dev/null
+EOT
+chmod +x "$JARVIS_AGY_BIN"
 cat > "$tmp/fake/superset" <<'EOT'
 #!/bin/bash
 echo "superset $*" >> "$FAKE_LOG"
@@ -43,6 +52,8 @@ case "$1 $2" in
     n=$(( $(cat "$FAKE_LOG.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_LOG.n"
     printf '{"kind":"terminal","sessionId":"term-%s"}\n' "$n" ;;
   "terminals list") printf '{"sessions":[]}\n' ;;
+  "terminals create") n=$(( $(cat "$FAKE_LOG.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_LOG.n"   # agy's launch script
+    printf '{"terminalId":"term-%s"}\n' "$n" ;;
 esac
 EOT
 chmod +x "$tmp/fake/superset"
@@ -739,6 +750,150 @@ watch_lead fixture-terminal
         rows = [e for e in tm.read_events(self.root)["events"] if e["event"]=="provider.limit"]
         self.assertEqual(len(rows),2)
 
+    QUOTA = ("Quota:\n"
+             "Gemini Models          Weekly Limit Remaining     36%   2026-12-13 08:54 AEDT\n"
+             "Gemini Models          Five Hour Limit Remaining  71%   2026-12-08 12:12 AEDT\n"
+             "Claude and GPT models  Weekly Limit Remaining     100%  1970-01-01 10:00 AEST\n"
+             "Claude and GPT models  Five Hour Limit Remaining  100%  1970-01-01 10:00 AEST\n")
+
+    def fake_agy(self, out, rc=0):
+        bin_ = self.root / "agy-bin"
+        bin_.mkdir(exist_ok=True)
+        (bin_ / "out").write_text(out)
+        agy = bin_ / "agy"
+        agy.write_text('#!/bin/sh\necho "$@" >> "%s/calls"\ncat "%s/out"\nexit %d\n' % (bin_, bin_, rc))
+        agy.chmod(0o755)
+        return agy
+
+    def refresh(self, agy, now=N//1000):
+        env = dict(os.environ, JARVIS_AGY_BIN=str(agy))
+        return subprocess.run([sys.executable, "-I", "-B", str(BIN / "jarvis-provider.py"), "--refresh-agy-quota",
+                               "--home", str(self.home), "--now", str(now)], env=env, text=True, capture_output=True)
+
+    def quota(self, fh=71, wk=36, age=0):
+        (self.home / "agy-quota.json").write_text(json.dumps({"schema": 1, "ts": (N - age)//1000, "gemini": {
+            "five_hour": None if fh is None else {"remaining_pct": fh, "resets": "5h-reset"},
+            "weekly": None if wk is None else {"remaining_pct": wk, "resets": "7d-reset"}}}))
+
+    def agy_row(self, **kw):
+        return next((r for r in self.report(**kw)["providers"] if r["bucket"] == "agy:google:default"), None)
+
+    def test_agy_quota_refresh_parses_and_keeps_good_cache(self):
+        agy = self.fake_agy(self.QUOTA)
+        r = self.refresh(agy)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+        cache = self.home / "agy-quota.json"
+        self.assertEqual(json.loads(cache.read_text()), {"schema": 1, "ts": N//1000, "gemini": {
+            "five_hour": {"remaining_pct": 71, "resets": "2026-12-08 12:12 AEDT"},
+            "weekly": {"remaining_pct": 36, "resets": "2026-12-13 08:54 AEDT"}}})
+        self.assertEqual(cache.stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.home / "agy-quota.tried").read_text().strip(), str(N//1000))
+        self.assertEqual((self.root / "agy-bin/calls").read_text(), "-p /quota\n")
+        good = cache.read_bytes()
+        for out, rc in (("Quota:\nnothing here\n", 0), ("Gemini Models Weekly Limit Remaining 140% x\n", 0), (self.QUOTA, 1)):
+            r = self.refresh(self.fake_agy(out, rc), N//1000 + 60)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+            self.assertEqual(cache.read_bytes(), good)
+            self.assertEqual((self.home / "agy-quota.tried").read_text().strip(), str(N//1000 + 60))
+        r = self.refresh(self.root / "no-such-agy")
+        self.assertEqual((r.returncode, r.stdout, r.stderr, cache.read_bytes()), (0, "", "", good))
+        r = self.refresh(self.fake_agy("  gemini models  five hour limit remaining 9 %\n"), N//1000 + 120)
+        self.assertEqual(json.loads(cache.read_text())["gemini"], {"five_hour": {"remaining_pct": 9, "resets": None}, "weekly": None})
+        self.assertEqual([x.name for x in self.home.iterdir() if x.name.startswith(".")], [])
+        lock = self.home / "agy-quota.lock"
+        lock.unlink(); lock.symlink_to(self.root / "elsewhere")
+        r = self.refresh(agy, N//1000 + 180)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("symlink", r.stderr)
+        self.assertFalse((self.root / "elsewhere").exists())
+        self.assertEqual(json.loads(cache.read_text())["ts"], N//1000 + 120)
+
+    def test_agy_quota_thresholds(self):
+        for fh, wk, band in ((71, 50, "green"), (71, 41, "green"), (71, 36, "amber"), (50, 80, "amber"), (51, 80, "green"),
+                             (71, 15, "red"), (20, 80, "red"), (21, 16, "amber"), (None, 36, "amber"), (20, None, "red")):
+            self.quota(fh, wk)
+            r = self.agy_row(query={"agent": "agy"})
+            self.assertEqual((r["band"], r["source_confidence"], r["quota"]["band"]), (band, "quota", band), (fh, wk))
+        self.quota(71, 36)
+        r = self.agy_row(query={"agent": "agy"})
+        self.assertEqual(r["reason"], "gemini quota tightening (5h 71% left, 7d 36% left, resets 7d-reset)")
+        self.assertEqual(self.agy_row(query={"agent": "agy"}, limits={"amber_5h": 50, "red_5h": 20, "amber_7d": 30, "red_7d": 15})["band"], "green")
+        self.quota(50, 80)
+        self.assertIn("resets 5h-reset", self.agy_row(query={"agent": "agy"})["reason"])
+        # Without an agy route, only a tight reading adds the row.
+        self.assertEqual(self.agy_row()["band"], "amber")
+        self.assertEqual(self.agy_row()["active_roles"], [])
+        self.quota(71, 50)
+        self.assertIsNone(self.agy_row())
+        self.assertNotIn("quota", self.agy_row(query={"agent": "codex"}) or {})
+
+    def test_agy_observed_limit_red_is_never_downgraded(self):
+        self.mirror([self.e(agent="agy", model="gemini-a")])
+        self.quota(90, 90)
+        r = self.agy_row(query={"agent": "agy"})
+        self.assertEqual((r["band"], r["source_confidence"]), ("red", "structured"))
+        self.assertEqual(r["reason"], "observed provider limit; gemini quota healthy (5h 90% left, 7d 90% left)")
+        self.quota(10, 90)
+        r = self.agy_row(now=N+1800000, query={"agent": "agy"})  # past cooldown: event amber, quota red
+        self.assertEqual((r["band"], r["source_confidence"]), ("red", "quota"))
+        self.quota(45, 90)
+        r = self.agy_row(now=N+1800000, query={"agent": "agy"})  # both amber: the event keeps its reason
+        self.assertEqual((r["band"], r["source_confidence"]), ("amber", "structured"))
+        self.assertIn("; gemini quota tightening", r["reason"])
+
+    def test_agy_stale_malformed_and_damaged_never_claim_green(self):
+        for age in (6*3600000 + 1, -60000):
+            self.quota(90, 90, age)
+            r = self.agy_row(query={"agent": "agy"})
+            self.assertEqual(r["band"], "unknown")
+            self.assertTrue(r["quota"]["stale"])
+            self.assertIsNone(r["quota"]["band"])
+            self.quota(5, 5, age)
+            self.assertIsNone(self.agy_row())
+        self.quota(90, 90, 6*3600000)
+        self.assertEqual(self.agy_row(query={"agent": "agy"})["band"], "green")
+        cache = self.home / "agy-quota.json"
+        for bad in ("{", "[]", '{"schema":1,"ts":"x","gemini":{}}', '{"schema":2,"ts":1,"gemini":{"weekly":{"remaining_pct":5}}}',
+                    '{"schema":1,"ts":%d,"gemini":{"weekly":{"remaining_pct":101}}}' % (N//1000),
+                    '{"schema":1,"ts":%d,"gemini":{"weekly":{"remaining_pct":true}}}' % (N//1000),
+                    '{"schema":1,"ts":%d,"gemini":{"weekly":null,"five_hour":null}}' % (N//1000)):
+            cache.write_text(bad)
+            r = self.agy_row(query={"agent": "agy"})
+            self.assertEqual(r["band"], "unknown", bad)
+            self.assertNotIn("quota", r)
+        cache.unlink(); cache.symlink_to(self.root / "target.json")
+        (self.root / "target.json").write_text(json.dumps({"schema": 1, "ts": N//1000, "gemini": {"weekly": {"remaining_pct": 90}}}))
+        self.assertNotIn("quota", self.agy_row(query={"agent": "agy"}))
+        cache.unlink()
+        self.mirror([self.e("provider.recovered", agent="agy")])
+        pending = self.state / "telemetry/mirror-pending"
+        pending.mkdir()
+        (pending / "fixture.json").write_text("{}")
+        for fh, band in ((90, "unknown"), (45, "unknown"), (10, "red")):
+            self.quota(fh, 90)
+            self.assertEqual(self.agy_row(query={"agent": "agy"})["band"], band)
+
+    def test_agy_quota_formats_are_read_only(self):
+        self.quota(71, 36)
+        self.fake_agy(self.QUOTA)
+        env = dict(os.environ, JARVIS_AGY_BIN=str(self.root / "agy-bin/agy"))
+        base = [sys.executable, "-I", "-B", str(BIN / "jarvis-provider.py"), "--root", str(self.root), "--home", str(self.home),
+                "--state", str(self.state), "--now", str(N//1000)]
+        before = {str(x): x.read_bytes() for x in self.root.rglob("*") if x.is_file()}
+        out = {}
+        for fmt in ("json", "lines", "status", "advice", "availability"):
+            out[fmt] = subprocess.check_output(base + ["--format", fmt, "--agent", "agy"], env=env, text=True)
+        self.assertEqual(before, {str(x): x.read_bytes() for x in self.root.rglob("*") if x.is_file()})
+        self.assertFalse((self.root / "agy-bin/calls").exists())
+        self.assertEqual(out["advice"].count("provider warning:"), 1)
+        self.assertIn("agy:google:default: amber · gemini quota tightening (5h 71% left, 7d 36% left, resets 7d-reset) · read 0 min ago · source quota", out["advice"])
+        self.assertIn("provider agy:google:default: amber", subprocess.check_output(base + ["--format", "status"], text=True))
+        self.quota(71, 80)
+        self.assertEqual(subprocess.check_output(base + ["--format", "advice", "--agent", "agy"], text=True), "")
+        self.assertNotIn("agy:", subprocess.check_output(base + ["--format", "status"], text=True))
+        r = subprocess.run(base + ["--format", "json", "--agy-red-7d", "101"], text=True, capture_output=True)
+        self.assertIn("JARVIS_AGY_QUOTA_RED_7D must be an integer percentage 0–100; using 15", r.stderr)
+
     def test_settings_validation(self):
         for value in ("", "0", "-1", "10081", "1.5", "lots", "999999999999999999999"):
             err = io.StringIO()
@@ -795,6 +950,60 @@ check "Claude refusal holds and reports Codex red without recommending it" $?
 out=$(spawn A fab --force 2>&1); rc=$?
 [ "$rc" != 0 ] && printf '%s' "$out" | grep -qi fable; check "Fable still refuses with force despite advisory routes" $?
 green
+
+echo "agy quota advisory"
+reset
+agycalls() { cat "$tmp/agy/calls" 2>/dev/null | wc -l | tr -d ' '; }
+printf '%s\n' 'Quota:' \
+  'Gemini Models          Weekly Limit Remaining     36%   2026-12-13 08:54 AEDT' \
+  'Gemini Models          Five Hour Limit Remaining  71%   2026-12-08 12:12 AEDT' \
+  'Claude and GPT models  Weekly Limit Remaining     100%  1970-01-01 10:00 AEST' > "$tmp/agy/out"
+echo 'JARVIS_LEAD_AGENT=agy' >> "$tmp/A/handoffs/jarvis.conf"
+J A status >/dev/null 2>&1; J A band >/dev/null 2>&1; J A band --json >/dev/null 2>&1
+[ "$(agycalls)" = 0 ] && [ ! -e "$JARVIS_HOME/agy-quota.tried" ]
+check "JARVIS_AGY_QUOTA_REFRESH_MIN=0: status and band never run agy" $?
+legacy=$(J A band --claude)
+out=$(J A band --refresh); rc=$?
+[ "$rc" = 0 ] && [ "$(agycalls)" = 1 ] && [ "$(printf '%s\n' "$out" | head -n 1)" = "$legacy" ] \
+  && printf '%s' "$out" | grep -q '^provider agy:google:default: amber · gemini quota tightening (5h 71% left, 7d 36% left, resets 2026-12-13 08:54 AEDT) · read 0 min ago · source quota$' \
+  && [ "$(ls -l "$JARVIS_HOME/agy-quota.json" | cut -c1-10)" = '-rw-------' ]
+check "band --refresh reads agy's quota now and prints the Gemini line under the legacy one" $?
+J A band --json | jq -e '.claude_enforcement.band == "green" and ([.providers[] | select(.bucket == "agy:google:default")
+  | .quota.five_hour.remaining_pct == 71 and .quota.weekly.remaining_pct == 36 and .quota.stale == false and .band == "amber"] == [true])' >/dev/null
+check "band --json carries the quota on agy:google:default and leaves Claude enforcement alone" $?
+out=$(J A band --claude); [ "$out" = "$legacy" ] && [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 1 ] && [ "$(agycalls)" = 1 ]
+check "band --claude stays the legacy line alone and never refreshes" $?
+J A band --refresh extra >/dev/null 2>&1; rc1=$?; J A band --refreshx >/dev/null 2>&1; rc2=$?
+[ "$rc1" = 2 ] && [ "$rc2" = 2 ]; check "band --refresh takes no arguments; unknown flags still exit 2" $?
+J A status | grep -q '^provider agy:google:default: amber'; check "status shows a tight Gemini quota" $?
+# Background refresh: at most once per interval, and status never waits for it.
+rm -f "$JARVIS_HOME/agy-quota.tried"
+JARVIS_AGY_QUOTA_REFRESH_MIN=15 J A status >/dev/null 2>&1
+i=0; while [ "$(agycalls)" != 2 ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+JARVIS_AGY_QUOTA_REFRESH_MIN=15 J A status >/dev/null 2>&1; JARVIS_AGY_QUOTA_REFRESH_MIN=15 J A band --json >/dev/null 2>&1; sleep 0.5
+[ "$(agycalls)" = 2 ]; check "status refreshes in the background once per JARVIS_AGY_QUOTA_REFRESH_MIN" $?
+echo "$(( $(date +%s) - 1000 ))" > "$JARVIS_HOME/agy-quota.tried"
+JARVIS_AGY_QUOTA_REFRESH_MIN=15 J A band --claude >/dev/null 2>&1; sleep 0.5
+[ "$(agycalls)" = 2 ]; check "…and band --claude never starts one" $?
+JARVIS_AGY_QUOTA_REFRESH_MIN=15 J A band >/dev/null 2>&1
+i=0; while [ "$(agycalls)" != 3 ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+[ "$(agycalls)" = 3 ]; check "…band does once the interval has passed" $?
+out=$(JARVIS_AGY_QUOTA_REFRESH_MIN=soon J A band 2>&1 >/dev/null)
+printf '%s' "$out" | grep -q 'JARVIS_AGY_QUOTA_REFRESH_MIN must be integer minutes 0–1440; using 15'; check "an invalid refresh interval warns and uses 15" $?
+sed -i.bak '$d' "$tmp/A/handoffs/jarvis.conf"; rm -f "$tmp/A/handoffs/jarvis.conf.bak"
+mk A agyw agy gemini-4-neon-high
+out=$(spawn A agyw 2>&1); rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s\n' "$out" | grep -c 'provider warning:')" = 1 ] \
+  && printf '%s' "$out" | grep -q 'agy:google:default: amber · gemini quota tightening (5h 71% left, 7d 36% left, resets 2026-12-13 08:54 AEDT)' \
+  && grep -q '^worker: agy$' "$tmp/A/handoffs/briefs/agyw.md" && grep -q '^model: gemini-4-neon-high$' "$tmp/A/handoffs/briefs/agyw.md"
+check "an agy spawn warns once with Gemini 5h/7d remaining and still spawns as asked" $?
+jq '.gemini.weekly.remaining_pct = 10' "$JARVIS_HOME/agy-quota.json" > "$tmp/q" && mv "$tmp/q" "$JARVIS_HOME/agy-quota.json"
+mk A agyr agy gemini-4-neon-high
+out=$(spawn A agyr 2>&1); rc=$?
+[ "$rc" = 0 ] && printf '%s' "$out" | grep -q 'agy:google:default: red · gemini quota low'; check "…red too: advisory, never a refusal" $?
+[ "$(agycalls)" = 3 ]; check "spawn never runs agy" $?
+rm -f "$JARVIS_HOME"/agy-quota.* "$tmp/agy/calls"
+reset
 
 echo "nothing signalled"
 alive=0; total=0

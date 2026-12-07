@@ -93,6 +93,7 @@ cmd_status() {
 
   b=$(band)
   telemetry_sync_runs
+  provider_agy_refresh_bg
   provider_status "$b"
   case "$(printf '%s' "$b" | cut -f1)" in
     green|amber|red) open_set "Usage band" "$(printf '%s' "$b" | cut -f1) (Claude: $(printf '%s' "$b" | cut -f2 | cut -d, -f1), $(date +%H:%M))" ;;
