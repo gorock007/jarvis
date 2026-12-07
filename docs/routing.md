@@ -52,12 +52,29 @@ so spawn omits `--effort`; `agy -p /quota` checks remaining Gemini quota, and a
 both Superset (launched in a plain terminal, with no Superset agent config
 needed) and tmux.
 
-Three caps apply to Claude sessions: **4 machine-wide** (every repo and your
-own sessions included, Jarvis sessions not counted), **3 in this project**
-(Jarvis included) and **2 Opus workers** (Jarvis doesn't count). Past any of them, `jarvis spawn` refuses and names who holds each
-slot (`jarvis sessions` shows them any time). The brief then waits under
-To-do in `OPEN.md`, or goes to OpenCode or Codex if it fits them. Idle
-sessions don't count, and Jarvis never stops a session it didn't start.
+**Claude session caps are `unlimited` by default**, so Opus and the other
+Claude models can be used without hitting a preset ceiling. Setting a whole
+number in `handoffs/jarvis.conf` opts back into any of the three caps —
+**machine-wide** (`JARVIS_MAX_CLAUDE_GLOBAL`, every repo and your own sessions
+included, Jarvis sessions not counted), **this checkout** (`JARVIS_MAX_CLAUDE`,
+Jarvis included) and **Opus workers** (`JARVIS_MAX_OPUS`, Jarvis not counted;
+Fable and unknown models count too) — plus optional amber and red overrides
+(`JARVIS_AMBER_GLOBAL`, `JARVIS_AMBER_OPUS`, `JARVIS_RED_GLOBAL`,
+`JARVIS_RED_OPUS`). `0` refuses new sessions; `unlimited`, `off` or empty leave
+a cap off. Once a cap is set, `jarvis spawn` refuses a Claude worker past it
+and names who holds each slot; the brief then waits under To-do in `OPEN.md`,
+or goes to OpenCode, agy or Codex if it fits them. `jarvis sessions` always
+counts and lists active sessions either way (idle sessions don't count, and
+Jarvis never stops a session it didn't start). Codex, OpenCode and agy never
+count toward the Claude caps. Whatever the caps, the Fable gate and the red
+band's routing of new top- and workhorse-tier Claude work to Codex still hold.
+
+**Non-Claude provider advisories.** `jarvis band` lists observed provider
+routes (`codex`, `agy`, `opencode`, and `claude`) beside the Claude enforcement
+line, and `jarvis spawn` prints a warning on stderr when the target route is in
+`red`, `amber` or `unknown` state. Advisories are informational only: they
+never block a launch, rewrite a brief or change Claude caps. See
+[Usage-aware spending](usage.md#multi-provider-observability).
 
 > Model IDs change over time. Run `handoffs/bin/jarvis models` to list what
 > each installed CLI offers for free, and `jarvis models check` to see new IDs

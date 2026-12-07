@@ -51,22 +51,36 @@ would have paid to write its whole context again. Type `/clear` and then
 same message again to go ahead anyway.
 
 **`jarvis spawn` refused at a Claude cap**
-That's working as intended. The refusal names the cap (machine-wide, this
-project or Opus), its count, and every session holding a slot, yours
-included. The brief waits under To-do and is spawned when a slot frees. If
-the task is small and fenced, OpenCode or Codex can take it now, and
-`model: sonnet` avoids the Opus cap. `jarvis sessions` lists what counts, and
-the idle ones it lists are yours to close. Raise `JARVIS_MAX_CLAUDE_GLOBAL`,
-`JARVIS_MAX_CLAUDE` or `JARVIS_MAX_OPUS` in `handoffs/jarvis.conf` if you want
-more parallel Claude sessions and accept the faster burn. `--force` passes a
-cap and writes a `cap-force` line in `handoffs/.jarvis/audit.log`.
+Claude session caps are `unlimited` by default, so this only happens when you
+opted into a numeric cap in `handoffs/jarvis.conf` (or in an upgraded repo that
+still has older numeric caps such as `JARVIS_MAX_CLAUDE=3` set there). The
+refusal names the cap (machine-wide, this project or Opus), its count, and
+every session holding a slot, yours included. The brief waits under To-do and
+is spawned when a slot frees. If the task is small and fenced, OpenCode, agy or
+Codex can take it now, and `model: sonnet` avoids the Opus cap. `jarvis
+sessions` lists what counts, and the idle ones it lists are yours to close. To
+raise or remove a cap, edit `JARVIS_MAX_CLAUDE_GLOBAL`, `JARVIS_MAX_CLAUDE` or
+`JARVIS_MAX_OPUS` (and any `JARVIS_AMBER_*` / `JARVIS_RED_*` overrides) in
+`handoffs/jarvis.conf` — setting `JARVIS_MAX_CLAUDE=unlimited` (and removing
+any other numeric caps) restores the uncapped default. `--force` passes a cap
+and writes a `cap-force` line in `handoffs/.jarvis/audit.log`.
 
 **`band: amber unknown band, treated as amber`** (or "stale reading")
 The statusline tap hasn't produced a fresh reading. It needs `jq`, and the
 `.claude/settings.json` of at least one repo you use Claude Code in must set
 the statusline to `jarvis statusline`: the reading is machine-wide, so any
-Jarvis repo feeds it. Until then every spawn runs under the amber caps.
-Writing a band into `OPEN.md` doesn't change what spawn enforces.
+Jarvis repo feeds it. Until then the band reads amber, lowering any opt-in
+amber caps set in `handoffs/jarvis.conf`. Writing a band into `OPEN.md` doesn't
+change what spawn enforces.
+
+**`jarvis status` shows `claude caps: amber · idle/unrefreshed`**
+This is normal when Jarvis runs on agy, Codex or OpenCode and no Claude session
+has run recently. Non-Claude leads don't trigger Claude Code's statusline, so
+the last Claude reading ages past `JARVIS_STALE_MIN` (30 minutes) and the
+Claude band fails closed to amber, while `idle/unrefreshed` distinguishes quiet
+non-Claude operation from a broken tap (`tap-suspect` or `tap-error`). The next
+Claude turn in any Jarvis repo refreshes the reading; non-Claude workers are
+unaffected.
 
 **A worker was asked for a handoff and then interrupted**
 It hit a budget (minutes, cost, context, failed tests). Jarvis reads its

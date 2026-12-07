@@ -89,7 +89,7 @@ Setup checks the host and which agents you have installed. Then it
 asks **three** questions in one message, with answers already guessed from
 your repo, so you can often just say "yes": the checks workers run before
 handing off; how many Claude sessions may run in this checkout at once,
-Jarvis included (default 3); and whether to add the statusline tap that lets
+Jarvis included (default `unlimited`); and whether to add the statusline tap that lets
 Jarvis read your 5-hour usage. The other ten settings are shown once as
 defaults you can change. Say "advanced" to be asked all 13. It then writes
 `CLAUDE.md`, `AGENTS.md`, `handoffs/` and `.claude/`, merging into any that
@@ -119,9 +119,13 @@ sends, merges or runs a command still asks. Now talk to it:
 
 Jarvis writes two briefs, starts two workers on suitable models, and tells you
 what it did. When the workers finish, it reviews their work, commits it, and
-tells you what to check. If `jarvis spawn` refuses a worker, it's the session
-cap: 4 Claude sessions machine-wide, and your own other Claude windows count.
-Close some; see the [FAQ entry](docs/faq.md).
+tells you what to check. Claude session caps are `unlimited` by default (opt
+into numeric limits in `handoffs/jarvis.conf`); if you set a cap and
+`jarvis spawn` refuses a worker, it names who holds each slot — see the
+[FAQ entry](docs/faq.md). Briefs can also opt into an isolated git worktree
+(`worktree: yes` or `jarvis spawn --worktree`), and `jarvis status`,
+`jarvis band` and `jarvis usage` report provider advisories and unified
+multi-CLI activity across Claude, Codex, OpenCode and agy.
 
 On Superset, Araniko or headless, the start command differs: see
 [docs/hosts.md](docs/hosts.md).

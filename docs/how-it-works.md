@@ -7,8 +7,8 @@
 | 🧠 **One lead agent** | You talk only to Jarvis. It plans, decides, and briefs, and it does no editing in its own terminal. |
 | 🛠️ **Parallel workers** | Each task runs in its own terminal (a Superset terminal, an Araniko session or a tmux window) on the same checkout. Jarvis starts independent tasks at the same time. |
 | 🎯 **Model routing** | Each task goes to the cheapest agent and model that can do it well: Claude Code (`claude-opus-5-5` / `sonnet` / `haiku`), Codex, or OpenCode's free models. `fable` is off unless you authorize one brief yourself. |
-| 📉 **Usage bands** | Jarvis reads Claude Code's own 5-hour usage numbers and the burn rate. Past 50%, on pace to run out, or with no fresh reading, the session caps drop. Past 75%, new heavy work goes to Codex. `jarvis spawn` enforces both. |
-| 🚦 **Caps on Claude sessions** | At most 4 Claude sessions run at once on the machine (every repo, your own sessions included, Jarvis sessions not counted), 3 per project (Jarvis included) and 2 Opus workers. Codex and OpenCode don't count. Extra briefs wait in a queue or go to the free tier, so parallel work doesn't use up your 5-hour window in two hours. |
+| 📉 **Usage bands** | Jarvis reads Claude Code's own 5-hour usage numbers and the burn rate. Past 50%, on pace to run out, or with no fresh reading, the band turns amber (lowering any opt-in caps you set). Past 75%, it turns red and new top/workhorse Claude work goes to Codex. `jarvis status` (`claude caps:` + tap diagnosis + provider route lines) and `jarvis band` show both Claude enforcement and advisory non-Claude routes. |
+| 🚦 **Caps on Claude sessions** | `unlimited` by default so Opus and other Claude models run uncapped; set whole numbers in `handoffs/jarvis.conf` (`JARVIS_MAX_CLAUDE_GLOBAL`, `JARVIS_MAX_CLAUDE`, `JARVIS_MAX_OPUS`, plus amber/red overrides) to opt into machine-wide, per-project or Opus worker limits. Codex, OpenCode and agy don't count, and the Fable gate and red-band routing to Codex hold either way. |
 | ⏱️ **Worker budgets** | Each worker has limits on working time, estimated cost, context, failed tests and attempts. Past one it is asked for a partial handoff, then interrupted. Nothing is closed. |
 | ❓ **Grouped questions** | Workers never wait for you. They write their questions into a handoff file, and Jarvis collects them into one numbered message for you. |
 | ✅ **Review and commit** | Jarvis checks each handoff against `git status`, reads the diff, and runs your checks. Then it commits only the listed files, one commit per task. |
@@ -64,10 +64,11 @@ names the exact files, an existing pattern to copy, what "done" means and the
 command that proves it, and which files the worker may and may not touch.
 **The more precise the brief, the smaller the model it needs.**
 
-**2. Start.** `handoffs/bin/jarvis spawn <brief>` lints the brief and
-checks the usage band and the Claude cap. Then it starts the worker in a
-new terminal on the host, with the agent, model, and effort from the brief
-header, and records the terminal ID in the brief and in `OPEN.md`.
+**2. Start.** `handoffs/bin/jarvis spawn <brief>` lints the brief, checks the
+usage band and any opt-in Claude cap, and prints any advisory provider route
+warning without blocking. Then it starts the worker in a new terminal on the
+host, with the agent, model, and effort from the brief header, and records the
+terminal ID in the brief and in `OPEN.md`.
 
 **3. Ask once.** If a worker has questions, it writes them all into its first
 handoff with `status: blocked`. Jarvis collects questions from every blocked
@@ -110,9 +111,10 @@ Two rules keep the shared checkout safe:
 | `AGENTS.md` | The worker rules, read by Claude Code, Codex and OpenCode: git rules, shared-file rules, ask once, one brief then hand off, handoff format |
 | `handoffs/JARVIS.md` | Jarvis's rules for this project: what only Jarvis may do, how you verify work, shared files, budget rules. Only Jarvis reads it. |
 | `handoffs/jarvis.conf` | The Claude caps, band thresholds, worker budgets, idle limit, whether merge stops leftover processes |
-| `handoffs/bin/jarvis` | `start`, `status`, `log`, `lessons`, `spawn`, `merge`, `close`, `doctor`, `leftovers`, `lock`, `resources`, `watch`, `band`, `usage`, `sessions`, `budget`, `fable`, plus the idle guard and Fable guard hooks and the statusline tap |
+| `handoffs/bin/jarvis` | `start`, `status` (`claude caps:` tap diagnosis + provider route advisories), `log`, `lessons`, `spawn`, `merge`, `close`, `doctor`, `leftovers`, `lock`, `resources`, `watch`, `band` (`--claude`, `--json`), `usage` (unified multi-CLI report + `--json`), `sessions`, `budget`, `fable`, plus the idle guard and Fable guard hooks and the statusline tap |
 | `handoffs/bin/jarvis-lock.pl` | The lease behind `jarvis lock` (needs `perl`, which macOS ships) |
-| `handoffs/bin/cc_usage_audit.py` | Prices your local Claude Code transcripts for `jarvis usage` |
+| `handoffs/bin/cc_usage_audit.py` | Prices your local Claude Code transcripts for `jarvis usage`; paired with `jarvis-usage.py` for unified multi-CLI telemetry, active-time ratios and `--json` output (even with no Claude transcripts) |
+| `handoffs/bin/jarvis-provider.py` | Read-only statusline tap diagnosis and provider route advisories for `jarvis status`, `jarvis band` and `jarvis spawn` |
 | `handoffs/OPEN.md` | The one pending list: Jarvis's terminal, usage band, running workers, questions for you, to-do. Only what's open; `jarvis status` warns when it grows past 16 KB |
 | `handoffs/log/` | `jarvis log`'s month files (`YYYY-MM.md`): finished notes and session logs, committed by `jarvis merge`, read by nothing at session start |
 | `handoffs/LESSONS.md` | Short, reviewed lessons from merged handoffs, each tied to path globs and the evidence behind it. `jarvis lessons propose` drafts changes with one Sonnet call; nothing is added until Jarvis runs `apply`. Jarvis pastes the relevant ones into briefs and reads them at review (`jarvis lessons select`). Missing file = no lessons. Its store, `handoffs/.jarvis/lessons/`, is git-ignored. |
