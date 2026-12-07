@@ -1,99 +1,38 @@
 ---
 name: setup
-description: Install or upgrade the Jarvis workflow in the current repo — a main agent ("Jarvis") the user talks to, which delegates building to worker agents (Claude Code, Codex, OpenCode, agy or any agent CLI) on separate terminals — in Superset, Ultron or tmux — or as background processes with no terminal (the headless host), with usage-aware model routing (Claude Code opus/sonnet/haiku, Codex astra/sol/terra/luna, OpenCode free models; Fable only when the user authorizes one brief), machine-wide caps on concurrent Claude sessions, worker budgets, a shared-checkout worker contract, a handoff/OPEN.md system, and handoffs/bin/jarvis (spawn, status, merge, a model-free watcher, an idle-reload guard, usage reporting). Writes CLAUDE.md, AGENTS.md, handoffs/ and .claude/. Asks three questions (`advanced` asks all). Use whenever the user says "set up Jarvis", "add the Jarvis workflow", "update Jarvis in this repo", "make this repo use workers", "orchestrate with Superset terminals", "run workers in tmux", or wants one coordinating agent plus parallel workers. Needs a host for the workers: Superset, Ultron, tmux, or headless (python3, perl and jq) anywhere else.
+description: Install or upgrade the Jarvis workflow in the current repo — a main agent ("Jarvis") the user talks to, which delegates building to worker agents (Claude Code, Codex, OpenCode, agy or any agent CLI) on separate terminals — in Superset, Ultron, Rex or tmux — or as background processes with no terminal (the headless host), with usage-aware model routing (Claude Code opus/sonnet/haiku, Codex astra/sol/terra/luna, OpenCode free models; Fable only when the user authorizes one brief), machine-wide caps on concurrent Claude sessions, worker budgets, a shared-checkout worker contract, a handoff/OPEN.md system, and handoffs/bin/jarvis (spawn, status, merge, a model-free watcher, an idle-reload guard, usage reporting). Writes CLAUDE.md, AGENTS.md, handoffs/ and .claude/. Asks three questions (`advanced` asks all). Use whenever the user says "set up Jarvis", "add the Jarvis workflow", "update Jarvis in this repo", "upgrade Jarvis", "make this repo use workers", "orchestrate with Superset terminals", "run workers in tmux", or wants one coordinating agent plus parallel workers. Needs a host for the workers: Superset, Ultron, Rex, tmux, or headless (python3, perl and jq) anywhere else.
 ---
 
 # jarvis:setup — install the Jarvis workflow into a repo
 
-You are about to turn this repo into a Jarvis-run project, or bring an
-existing one up to date. The result, written from `templates/` next to this
-file:
 
-- `CLAUDE.md`: a few lines that every session loads, workers included. It
-  says who is who, points Jarvis at its files, and lists the checks. Keep it
-  short. Measured worker sessions started at ~55k tokens, and the old,
-  longer `CLAUDE.md` was 3k of that.
-- `AGENTS.md`: the worker contract, read natively by Codex, OpenCode, agy and
-  Claude Code workers. It covers git rules, shared files, ask-once, one
-  brief then hand off, and the handoff format.
-- `handoffs/JARVIS.md`: this project's rules for Jarvis. Only Jarvis reads
-  it.
-- `handoffs/OPEN.md` (Jarvis's pending list), `briefs/`, `merged/`, `log/`
-  (`jarvis log`'s month files: finished notes, read by nothing at session
-  start), and the brief and handoff templates.
-- `handoffs/jarvis.conf`: the Claude caps (per checkout, machine-wide, Opus),
-  the band thresholds and burn-rate limits, worker budgets, the Fable
-  authorization lifetime, the idle limit, and whether merge stops what a
-  worker left running, plus spawn's overlap mode and the `--verify` timeout cap. Most
-  keys are commented defaults.
-- `handoffs/bin/jarvis`: `start`, `lead`, `status`, `log`, `lessons`, `spawn`, `merge`, `close`,
-  `doctor`, `leftovers`, `lock`, `resources`, `watch`, `band`, `usage`,
-  `sessions`, `budget`, `fable`, plus the prompt-guard and PreToolUse hooks
-  and the statusline tap. It needs `jq` and, for `usage`, `merge --verify`
-  and the overlap check, `python3`.
-- `handoffs/bin/lib/`: the modules `bin/jarvis` sources: `core.sh`,
-  `hosts.sh` and one file per host, `spawn.sh`, `merge.sh`, `watch.sh`,
-  `telemetry.sh` and the rest, plus `jarvis_core/` (the Python 3.9+ core). `bin/jarvis` doesn't run
-  without them. Copy the folder whole and never edit one file of it alone.
-- `handoffs/bin/jarvis-lock.pl`: the lease behind `jarvis lock` and
-  `jarvis resources`. It needs `perl`, which macOS ships.
-- `handoffs/bin/jarvis-headless.py`: the headless host's supervisor. It
-  starts each worker turn as a background process, logs it and stops it.
-  It needs `python3` (3.8+), and the headless host also needs `perl` and
-  `jq`.
-- `handoffs/bin/jarvis-verify.py`: the engine behind `jarvis merge --check
-  --verify` and doctor's verification block. It needs `python3`.
-- `handoffs/bin/jarvis-worktree.py`: makes, archives and removes a
-  worker's own git worktree, outside the checkout, for a brief spawned with
-  `worktree: yes`. It needs `python3` (3.9+); without `lsof` it never
-  removes a tree.
-- `handoffs/bin/jarvis-scope.py`: spawn's May-touch overlap check. It needs
-  `python3`; without it spawn warns "unknown overlap".
-- `handoffs/bin/jarvis-lessons.py` and `handoffs/bin/lessons-prompt.txt` (the
-  script's trusted prompt, which must sit beside it): the engine behind
-  `jarvis lessons`. It needs `python3` (3.9+) and, for `propose`, `claude`.
-  Setup does not create `handoffs/LESSONS.md`: no file means no lessons.
-- `handoffs/bin/jarvis-telemetry.py`: the local telemetry ledger that
-  `lib/telemetry.sh` calls. Run as `python3 -I -B`, no `chmod`; without
-  `python3` telemetry is skipped silently.
-- `handoffs/bin/jarvis-provider.py`: read-only provider advisories for
-  `jarvis band` and `status`. It needs `python3` (3.9+), run as
-  `python3 -I -B`, no `chmod`.
-- `handoffs/bin/jarvis-usage.py` and `handoffs/bin/cc_usage_audit.py`: the
-  multi-CLI report and the transcript analyser behind `jarvis usage`. They
-  need `python3`; `jarvis-usage.py` sits beside the audit, which imports it.
-- `handoffs/bin/jev.sh`: optional brief lint and terminal triage. It does
-  nothing without a `TYPESAFE_API_KEY`.
-- the hidden `.claude/` folder, including `settings.json`, which does seven things:
-  - puts subagents on Sonnet (`CLAUDE_CODE_SUBAGENT_MODEL`)
-  - turns off the security-guidance per-stop review, while keeping its
-    per-commit review, on Sonnet
-  - installs the idle-reload guard (`UserPromptSubmit`), which also records
-    which Claude session runs in each terminal, and the statusline tap
-  - installs the Fable guard (`PreToolUse` on `Agent|Task|Edit|Write|MultiEdit`,
-    `jarvis hook pretool`), which denies a Fable subagent and any edit that
-    lets Fable into a settings allowlist
-  - installs the worker event hooks (`UserPromptSubmit`, `Stop`,
-    `Notification`, `SessionEnd` → `jarvis hook event`), which tell Jarvis a
-    worker's state; they act only for a worker (`JARVIS_ROLE=worker` from
-    spawn, or on Superset and Ultron its run record)
-  - switches off plugins this repo doesn't use
-  - allows the security-reviewed Jarvis commands (`permissions.allow`: exact
-    `start` and `status`, which write only Jarvis's own `OPEN.md` and state and
-    take no arguments; the read-only `band`, `sessions`, `resources`, exact
-    `doctor`, `read *`, exact `usage`, `lessons status`, and `lessons show [*]`;
-    plus `log *`, which can only append one sanitized line to the fixed
-    `handoffs/log/YYYY-MM.md`), so its session doesn't ask for those;
-    everything else still asks (`start --force`, `spawn`, `merge`, `send`,
-    `close`, `lock`, `budget`, `fable`, `doctor --apply`, `lessons select`,
-    `leftovers`, `watch`)
-- `.claude/agents/scout.md` and `diff-reviewer.md`: read-only subagents
-  pinned to Sonnet.
+You are about to turn this repo into a Jarvis-run project, or bring an
+existing one up to date. Setup writes, from `templates/` next to this file:
+
+- `CLAUDE.md`: a few lines every session loads, workers included. Keep it
+  short: measured worker sessions started at ~55k tokens.
+- `AGENTS.md`: the worker contract (git rules, shared files, ask-once, one
+  brief then hand off, the handoff format), read natively by every agent CLI.
+- `handoffs/`: `JARVIS.md` (Jarvis's rules), `OPEN.md`, `briefs/`, `merged/`,
+  `log/`, `jarvis.conf` and `bin/jarvis` with its `lib/` and helper scripts.
+- `.claude/`: `settings.json` (hooks, the statusline tap, reviewed
+  `permissions.allow` rules) and read-only `agents/` pinned to Sonnet.
+
+Reference files next to this skill. Read them when you need the detail:
+
+- `references/inventory.md`: the file-by-file inventory of what setup writes
+  and why each piece exists (what each helper needs, the seven things
+  `settings.json` does, the allowed commands). Read it before you write or
+  merge a file you aren't sure of.
+- `references/upgrading.md`: the version-by-version upgrade recipes (0.2 to
+  1.3), for the by-hand route and the "do by hand" items `install.sh --upgrade`
+  leaves.
 
 Why each piece exists, with the measured numbers, is in the `jarvis:run`
 skill's `references/efficiency.md`. Read `templates/handoffs/JARVIS.md`
 and `templates/AGENTS.md` once before you start, so you know what the
 placeholders mean.
+
 
 ## 1. Check the ground
 
@@ -310,329 +249,50 @@ Then:
   pick it up through an Agent-tool model override. On Superset, also offer
   `JARVIS_FABLE_SUPERSET_AGENT` (see the comments in `jarvis.conf`) only if
   the user wants to be able to authorize Fable workers there.
-- Tell the user how to start Jarvis. On Superset, with their project id
-  from `superset projects list` filled in:
-
-```bash
-superset ws create --project <projectId> --name main --checkout local --local \
-  --agent claude --model claude-opus-5-5 --effort high \
-  --prompt "You are Jarvis. Use the jarvis:run skill: read handoffs/JARVIS.md and handoffs/OPEN.md, run handoffs/bin/jarvis start, then tell me what's open."
-```
-
-  In the desktop app: open the project's shared-checkout workspace and
-  launch Claude Code on **claude-opus-5-5** / **high** with that first
-  message. Anywhere else, from a plain terminal in the repo root:
-
-```bash
-tmux new-session -s jarvis \
-  "claude --model claude-opus-5-5 --effort high 'You are Jarvis. Use the jarvis:run skill: read handoffs/JARVIS.md and handoffs/OPEN.md, run handoffs/bin/jarvis start, then tell me what is open.'"
-```
-
-  If you are already inside tmux, run just this `claude` command in the
-  current pane:
-
-```bash
-claude --model claude-opus-5-5 --effort high 'You are Jarvis. Use the jarvis:run skill: read handoffs/JARVIS.md and handoffs/OPEN.md, run handoffs/bin/jarvis start, then tell me what is open.'
-```
-
-  Workers then open as windows in that tmux session (`prefix + w` lists
-  them). Spawn's launch script gives Codex, OpenCode and agy workers turn events
-  there (a wrapper or plugin), without touching their config. On Ultron, from the repo root (Ultron's own Jarvis kit is a
-  separate plugin; this starts the jarvis one):
-
-```bash
-ultron project add .
-ultron agent spawn --role jarvis --agent claude --model claude-opus-5-5 --effort high \
-  --permission-mode bypassPermissions --title jarvis \
-  --prompt "You are Jarvis. Use the jarvis:run skill: read handoffs/JARVIS.md and handoffs/OPEN.md, run handoffs/bin/jarvis start, then tell me what's open."
-```
-
-  Then talk to it in the Ultron app, or `ultron chat send <id> --text …`.
-  `bypassPermissions` because a chat Jarvis can't answer a permission
-  prompt. On any host Jarvis starts the watcher itself
-  (`handoffs/bin/jarvis watch --start`) when `jarvis status` says it isn't
-  running.
-
-  On **headless**, Jarvis runs wherever the user already works: a plain
-  terminal or an ADE, in the repo root, with no tmux:
-
-```bash
-claude --model claude-opus-5-5 --effort high 'You are Jarvis. Use the jarvis:run skill: read handoffs/JARVIS.md and handoffs/OPEN.md, run handoffs/bin/jarvis start, then tell me what is open.'
-```
-
-  Workers run in the background and nothing can type into Jarvis's
-  session, so the watcher can't wake it. Tell the user once: when they
-  come back, Jarvis runs `handoffs/bin/jarvis status`, which shows the
-  watcher's alerts, and clears them with `jarvis watch --ack <token>`.
-
-  **A non-Claude lead** (`JARVIS_LEAD_AGENT` set): no start command above.
-  The user runs `handoffs/bin/jarvis lead` from the repo root in the tmux
-  pane, Superset terminal or (headless) plain terminal Jarvis is to run in
-  (`--print` shows the launch first). On headless, an ADE that already runs
-  that agent can instead be told to follow `handoffs/JARVIS.md` and the
-  `jarvis:run` skill. For agy, give them the one-time `agy plugin import claude` or
-  `agy plugin install <this plugin's folder>` line; don't run it. Codex may
-  ask once for folder trust. Never edit their agy, Codex or OpenCode config.
-
-  Jarvis runs on `claude-opus-5-5` at `high`: in `eval/jarvis-model/` it
-  routed and reviewed as well as Fable at about a third of the cost. Workers
-  never run on Fable unless the user authorizes one brief with `jarvis fable
-  allow`. Mention it if the user asks about cost.
-
+- Tell the user how to start Jarvis, with the command for their host from
+  `references/inventory.md`, "Starting Jarvis" (Superset, plain terminal or
+  tmux, Ultron, headless, or a non-Claude lead via `handoffs/bin/jarvis lead`).
+  Jarvis runs on `claude-opus-5-5` at `high`; workers never run on Fable unless
+  the user authorizes one brief with `jarvis fable allow`. On every host Jarvis
+  starts the watcher itself (`handoffs/bin/jarvis watch --start`).
 - Offer to commit: `chore: add Jarvis workflow`. Commit only if the user
   says yes. In a Jarvis repo, git belongs to Jarvis.
 
-## 5. Upgrading a repo set up with jarvis 0.2 or earlier
+## 5. Upgrading an existing repo
 
-A repo is upgraded by following every section from its own version up to the
-latest, in order. Wherever a step copies `handoffs/bin/jarvis`, replace the
-whole `handoffs/bin/lib/` first, as section 9 step 1 describes (a repo older
-than 0.8 has no `lib/` yet: create it).
+When `handoffs/JARVIS.md` exists and the user asks to upgrade or update Jarvis,
+run the installer first. It is in this plugin, two folders up from this file
+(`<plugin-dir>/install.sh`, i.e. `../../install.sh`), and runs from the repo
+root:
 
-The old layout kept every Jarvis rule in `CLAUDE.md`, which every worker
-loaded too. Move it without losing anything project-specific:
+1. `<plugin-dir>/install.sh --upgrade --yes`. Flags: `--lead
+   claude|agy|codex|opencode` and `--lead-model <id>` change the lead; `--yes`
+   never prompts. It finds what to change by content rather than by version,
+   merges `.claude/`, copies `handoffs/bin/` (lib whole, then `jarvis`), the
+   run skill's copy and `JARVIS_PLUGIN_VERSION`, and commits nothing. There is no
+   preview flag: it stages everything and writes nothing when it refuses.
+2. It refuses cleanly, writing nothing, on dirty files it would write,
+   running workers (merge or close them first), a `JARVIS_PLUGIN_VERSION`
+   newer than the plugin, or bad lead flags. Fix what it names and run it again.
+3. It ends with the changed files and a "do by hand" list. Handle each item
+   yourself, with `references/upgrading.md` for the version-specific steps.
+   Do the by-hand route there too when the repo predates 0.3 (no
+   `handoffs/JARVIS.md`: the installer refuses it) or when you cannot run
+   `install.sh`.
+4. A running watcher keeps the old code until it restarts: the 1.4+ Python
+   watcher re-execs itself when the upgrade replaces its files, so check
+   `handoffs/bin/jarvis status` and, for an older one, run
+   `handoffs/bin/jarvis watch --start` again. Show the user the changed files and offer to commit.
 
-1. From the old `CLAUDE.md`, recover the values the old placeholders held:
-   the "Only Jarvis does these" sentence, **Verification**, the **Checks**
-   line, and the fleet cap (`N+ Claude workers`). Also collect any rule the
-   user added by hand.
-2. Write the new `CLAUDE.md`, `handoffs/JARVIS.md` and
-   `handoffs/jarvis.conf` from the templates using those values. Put
-   hand-written rules in `JARVIS.md` if they are Jarvis-only, and in
-   `CLAUDE.md` only if every session needs them. The old cap counted
-   workers only, and the new one counts Jarvis too. Propose 3, and show the
-   user the old number.
-3. `OPEN.md`: keep every item. Replace the two header lines with the
-   template's, and leave the item lists as they are. `jarvis status`
-   rewrites the band line on its first run.
-4. Copy the new `handoffs/bin/` files, the brief template and `AGENTS.md`
-   (merge any project rules into it). Merge `.claude/settings.json` as in
-   section 3.
-5. Show the user the diff, then list what changed for them. They start the
-   watcher once. The first message after a long idle may be stopped once.
-   Spawns can now be refused at the cap or by the band.
-
-## 6. Upgrading a repo set up with jarvis 0.3
-
-0.4 runs on tmux (and since 0.5, Ultron) as well as Superset, with any agent CLI
-as a worker.
-
-1. Copy the new `handoffs/bin/jarvis`, `handoffs/bin/jarvis-lock.pl`,
-   `handoffs/bin/jarvis-verify.py`, `handoffs/bin/jarvis-scope.py` and
-   `handoffs/bin/jev.sh` over the old ones.
-2. Append the `JARVIS_HOST` and `JARVIS_AGENT_*` block from the template
-   `jarvis.conf` (commented out, it changes nothing; the defaults are in
-   the script).
-3. Nothing else changes on Superset. Tell the user: the watcher now starts
-   with `handoffs/bin/jarvis watch --start` on any host, and
-   `jarvis read | send | close` replace raw `superset terminals` calls.
-
-## 7. Upgrading a repo set up with jarvis 0.5
-
-This release adds the run registry, verified close, `jarvis doctor` and
-`jarvis lock`. See the `jarvis:run` skill's `references/lifecycle.md`.
-
-1. Copy the new `handoffs/bin/jarvis` **and `handoffs/bin/jarvis-lock.pl`**
-   (new; `chmod +x` it), plus `jarvis-verify.py`, `jarvis-scope.py` and
-   `jev.sh`. Without the `.pl` file, `jarvis lock` exits 2 and says to re-run
-   jarvis:setup.
-2. Append the `JARVIS_STOP_GRACE` block and the `jarvis lock` comment block
-   from the template `jarvis.conf`. Both change nothing until edited.
-3. Add the "Run heavy suites only through their lock" rule to `AGENTS.md`,
-   the merge gate and the new loop lines to `handoffs/JARVIS.md`, and the
-   new **Checks** wording to `handoffs/briefs/TEMPLATE.md`. Keep the
-   project's own rules.
-4. Do the heavy-suite step (section 2, heavy suites): find the suites,
-   propose the wrappers, and edit only on the user's yes.
-5. Tell the user: merge now closes every worker of a brief and checks it
-   exited; `jarvis close` cancels a worker the same way; `status` ends with
-   a `doctor:` line when finished workers or terminals are still around.
-
-## 8. Upgrading a repo set up with jarvis 0.6
-
-This release makes Fable opt-in, counts Claude sessions machine-wide, makes
-the band fail closed, adds worker budgets and extends `jarvis usage`.
-
-1. Copy the new `handoffs/bin/jarvis`, `handoffs/bin/cc_usage_audit.py`,
-   `handoffs/bin/jarvis-lock.pl`, `handoffs/bin/jarvis-verify.py`,
-   `handoffs/bin/jarvis-scope.py` and `handoffs/bin/jev.sh`.
-2. Append the cap, band, budget and Fable blocks from the template
-   `jarvis.conf` (commented, so nothing changes until edited). An existing
-   `JARVIS_MAX_CLAUDE` stays as it is.
-3. Merge the template `.claude/settings.json`: it adds the `PreToolUse`
-   Fable guard. Check the statusline tap is there too: **without it the band
-   reads amber** (section 2, statusline tap).
-4. Update `AGENTS.md` (the budget rule), `handoffs/JARVIS.md` (the budget
-   rules section) and `handoffs/briefs/TEMPLATE.md` (the model list and the
-   `budget:` line). Keep the project's own rules.
-5. Ask the user before `handoffs/bin/jarvis fable backstop --apply` (section
-   4), saying it is user-level.
-6. Tell the user: Jarvis no longer routes to Fable and sends top-tier work to
-   Codex `gpt-6-astra`; to use Fable for one brief they type `jarvis fable
-   allow <brief>` themselves; spawns are refused past any Claude session cap
-   `jarvis.conf` sets (machine-wide, here, Opus; `unlimited` by default); workers are asked for a partial handoff past
-   a budget; and `jarvis usage` now shows per-worker cost.
-
-## 9. Upgrading a repo set up with jarvis 0.7
-
-This release adds `jarvis merge --check --verify [--reuse]`, which runs a
-brief's checks on HEAD plus only the listed changes in a throwaway worktree,
-and spawn's May-touch overlap warning. See the `jarvis:run` skill's
-`references/lifecycle.md`.
-
-1. Replace `handoffs/bin/lib/` whole with the template's before copying
-   `bin/jarvis`. `bin/jarvis` is split into modules there, and it stops
-   with 're-run jarvis:setup' without them. Copy it to
-   `handoffs/bin/lib.new`, then
-   `rm -rf handoffs/bin/lib && mv handoffs/bin/lib.new handoffs/bin/lib`.
-   Leave `handoffs/bin/hosts/` (the user's own hosts) alone. Then copy
-   the new `handoffs/bin/jarvis` and `handoffs/bin/jarvis-lock.pl`,
-   plus the two new helpers `handoffs/bin/jarvis-verify.py` and
-   `handoffs/bin/jarvis-scope.py` (run through `python3`, no `chmod`
-   needed). Without `jarvis-verify.py`, `--verify` exits 2; without
-   `jarvis-scope.py`, spawn warns "unknown overlap … re-run jarvis:setup".
-2. Append the `JARVIS_SPAWN_WAIT`/`JARVIS_OVERLAP` block and the
-   `JARVIS_VERIFY_MAX_SEC` lines from the template `jarvis.conf`
-   (commented, so nothing changes). If the repo's conf defines a lock class
-   named `verify` or `spawn`, rename it: both are now reserved.
-3. Update `handoffs/briefs/TEMPLATE.md` (the `- May touch:` row and the
-   `bash verify` example under **Checks**) and `handoffs/JARVIS.md` (the
-   merge gate, the `--verify` loop line and the **Overlap** rule). Keep the
-   project's own rules. Existing briefs need no change.
-4. Merge the template `.claude/settings.json` with `jq` as in section 3:
-   append the `jarvis hook event working` object to the existing
-   `UserPromptSubmit` entry's `hooks` (keep `hook prompt`), and add the
-   `Stop`, `Notification` and `SessionEnd` entries, appending to any the
-   user already has. Skip any object whose `command` is already there, so
-   running the step twice adds nothing. Also append the reviewed
-   `permissions.allow` rules from section 3 (skip any already there; remove
-   the broad `jarvis *` rules and Jarvis's retired `lessons select *` and
-   `usage *` rules; keep the user's other rules and `deny`/`ask`
-   entries), so the reviewed commands stop prompting. The hook entries write a worker's state to its
-   event file and do nothing in any other session: only a worker has
-   `JARVIS_ROLE` from spawn, or a running run record on Superset or Ultron.
-5. Lessons: copy `handoffs/bin/jarvis-lessons.py` and `handoffs/bin/lessons-prompt.txt`
-   (both, side by side), the brief template's optional `## Relevant lessons`
-   section, and the `lessons status`/`show` allow rules; `lessons select`
-   prompts because `--paths-from` reads a supplied file. Create no
-   `handoffs/LESSONS.md` (`jarvis lessons propose` makes it, after review).
-6. Tell the user: spawn now warns when a new brief's May-touch row meets a
-   running worker's, and warns "unknown" for a row with prose around its
-   paths (`JARVIS_OVERLAP=refuse` makes both a refusal); a brief can mark
-   commands as ```` ```bash verify class=light timeout=300 ```` blocks for
-   `merge --check --verify`, and a pass there is a pre-merge observation,
-   not an approval.
-
-## 10. Upgrading a repo set up with jarvis 1.0
-
-This release brings team mode into the plugin: several people in one repo,
-each with their own Jarvis in their own clone, set by an untracked
-`handoffs/jarvis.local.conf` (`JARVIS_OWNER`, `JARVIS_OPEN`, `JARVIS_ROLE`).
-With `JARVIS_OWNER` set, the notes file is `handoffs/OPEN.<owner>.md` and
-`jarvis log` writes `handoffs/log/YYYY-MM.<owner>.md`. Every merge that pushes now fetches and fast-forwards to its upstream first,
-and stops before moving anything when it can't. See the plugin's
-`docs/teams.md`. Without a local conf nothing else changes.
-
-1. Replace `handoffs/bin/lib/` whole with the template's (copy it to
-   `handoffs/bin/lib.new`, then
-   `rm -rf handoffs/bin/lib && mv handoffs/bin/lib.new handoffs/bin/lib`),
-   then copy `handoffs/bin/jarvis`. Nothing else in `handoffs/bin/` changed.
-   Leave `handoffs/bin/hosts/` alone.
-2. Add `handoffs/jarvis.local.conf` to `.gitignore`.
-3. Add the template's **Team mode** bullet to `handoffs/JARVIS.md` and its
-   local-conf comment to `handoffs/jarvis.conf`. Keep the project's own
-   rules.
-4. A repo whose team mode was patched in by hand keeps its conf as it is:
-   `handoffs/jarvis.local.conf` with `JARVIS_ROLE` and `JARVIS_OPEN`, and
-   `handoffs/.jarvis/local.conf` with `JARVIS_OWNER`, are both read (the
-   second after the first). Rename no notes file. Copying `bin/jarvis` and
-   `lib/` replaces the hand patch. Then run `handoffs/bin/jarvis status`.
-   Its first line must be `role: … · branch: … · notes: <that person's file>`.
-5. Tell the user: a merge that will push now catches up with the branch's
-   upstream first (fast-forward only, never a stash). If a teammate's
-   commit overlaps uncommitted work, the merge stops with "origin has
-   commits this checkout can't fast-forward to" and nothing moves.
-
-## 11. Upgrading a repo set up with jarvis 1.1
-
-This release lets Jarvis itself run on agy, Codex or OpenCode
-(`JARVIS_LEAD_AGENT`, started with `handoffs/bin/jarvis lead`), and adds
-`jarvis models`. A repo that keeps Claude as Jarvis changes nothing else.
-
-1. Replace `handoffs/bin/lib/` whole, as in section 10, then copy
-   `handoffs/bin/jarvis` and the new `handoffs/bin/lead-opencode.mjs`.
-2. Copy `skills/run/SKILL.md` and `skills/run/references/` to
-   `handoffs/skills/jarvis-run/` (step 3). Every later upgrade copies them
-   again, so the repo's copy matches the plugin.
-3. Append to `handoffs/jarvis.conf` the template's commented blocks it
-   lacks (the lead keys `JARVIS_LEAD_AGENT` … `JARVIS_LEAD_PERMISSIONS`,
-   the agy lines, the `JARVIS_TIER_*` map). Add the template's role
-   exception to `AGENTS.md`, its "Jarvis on another agent" paragraph to
-   `handoffs/JARVIS.md`, and its non-Claude-lead sentence to `CLAUDE.md`.
-   Keep the project's own rules.
-4. Run `handoffs/bin/jarvis status`. With a non-Claude lead set, its
-   `jarvis: <agent>/<model>` line must show no config error.
-5. Set `JARVIS_PLUGIN_VERSION` in `handoffs/jarvis.conf` to the plugin's
-   current version (section 3), replacing any older value.
-
-**Mechanical route:** from the repo root, `plugins/jarvis/install.sh --upgrade
-[--lead claude|agy|codex|opencode] [--lead-model <id>] [--yes]` does steps
-1–5 and the `.claude/` merge. It needs `handoffs/JARVIS.md` (0.3 or later),
-finds what to change by content rather than by version, and commits nothing.
-It refuses, writing nothing, on dirty files it would write, running workers,
-a `JARVIS_PLUGIN_VERSION` newer than the plugin, or bad lead flags. It ends
-with the changed files and a "do by hand" list.
-
-## 12. Upgrading a repo set up with jarvis 1.2
-
-This release adds the **headless** host: workers as background processes
-with no terminal, resumed in the same conversation by `jarvis send`. It is
-the last default, after Superset, Ultron and tmux, so a repo whose Jarvis
-runs in one of those changes nothing.
-
-1. Replace `handoffs/bin/lib/` whole, as in section 9 step 1, then copy
-   `handoffs/bin/jarvis` and the new `handoffs/bin/jarvis-headless.py`, and
-   `chmod +x handoffs/bin/jarvis-headless.py`.
-2. Keep `JARVIS_HOST` as the repo has it. Change it to `headless` only if
-   the user asks. The template's new `JARVIS_HOST` comment can replace the
-   old one.
-3. Copy `skills/run/SKILL.md` and `skills/run/references/` to
-   `handoffs/skills/jarvis-run/` when the repo has that copy.
-4. Set `JARVIS_PLUGIN_VERSION` (section 3).
-
-`install.sh --upgrade` does steps 1, 3 and 4 and leaves `JARVIS_HOST`
-alone. It moves no worker to headless.
-
-## 13. Upgrading a repo set up with jarvis 1.3
-
-This release adds local telemetry, provider advisories and the multi-CLI
-usage report, opt-in worker worktrees, the Rex host and the Python 3.9+
-core. It also changes two defaults: the Claude session caps now default to
-unlimited (a repo keeps any numeric caps already in `handoffs/jarvis.conf`
-until they are changed to `unlimited`), and `JARVIS_BUDGET_CTX` is now
-600000 (was 300000).
-
-1. Replace `handoffs/bin/lib/` whole, as in section 9 step 1 (it now holds
-   `telemetry.sh` and the Python 3.9+ `jarvis_core/`), then copy
-   `handoffs/bin/jarvis`, `handoffs/bin/jarvis-telemetry.py`,
-   `handoffs/bin/jarvis-provider.py`, `handoffs/bin/jarvis-usage.py`,
-   `handoffs/bin/cc_usage_audit.py`, `handoffs/bin/jarvis-worktree.py`,
-   `handoffs/bin/jarvis-headless.py` and `handoffs/bin/lead-opencode.mjs`
-   (both updated in 1.4.0). The three new helpers run as `python3 -I -B`,
-   no `chmod`; `jarvis-worktree.py`, `jarvis-headless.py` and `jarvis` stay
-   executable.
-2. Copy `skills/run/SKILL.md` and `skills/run/references/` to
-   `handoffs/skills/jarvis-run/` when the repo has that copy.
-3. Set `JARVIS_PLUGIN_VERSION` (section 3).
-
-`install.sh --upgrade` does these steps.
+Whichever route, the repo ends with `JARVIS_PLUGIN_VERSION` at this plugin's
+version. Then run section 4's checks.
 
 ## Notes
 
 - **Without Claude Code**, a clone of this repo can set up a repo with
   `plugins/jarvis/install.sh` (the plugin's `docs/install.md`), which fills
   the same templates, and upgrade a set-up one with `install.sh --upgrade`
-  (sections 11 to 13).
+  (section 5; `references/upgrading.md`, sections 11 to 13).
 - One checkout, many terminals. Workers share it, which is why the git
   rules in `AGENTS.md` are absolute. If the user wants isolated
   worktrees per worker instead, that is Superset's built-in

@@ -542,9 +542,7 @@ Jarvis doesn't write that trust for a lead.
 - the PreToolUse Fable guard and Claude's subagents (`.claude/agents/`);
 - idle clearing, when its hooks can't run: a `JARVIS_AGENT_codex` line that
   doesn't call `codex` by name, or OpenCode with `--pure`, leaves idle
-  unknown, so the watcher never clears it;
-- for agy, `setup/SKILL.md`, which is past agy's 24 000-byte skill limit:
-  run setup in Claude Code. `run/SKILL.md` fits.
+  unknown, so the watcher never clears it.
 
 agy's same-session `/clear` has not been checked live, and no Codex or
 OpenCode Jarvis has run a real session yet.

@@ -384,6 +384,15 @@ if want "no __pycache__ in the templates"; then
   [ -z "$(find "$tpl" -name __pycache__ -o -name '*.pyc')" ]; check "find plugins/jarvis/skills/setup/templates -name __pycache__ is empty" $?
 fi
 
+# agy refuses a skill over 24000 bytes; setup keeps its detail in references/
+if want "skill size limits"; then
+  echo "skill size limits"
+  skills=$(dirname "$(dirname "$tpl")")
+  [ "$(wc -c < "$skills/run/SKILL.md")" -lt 24000 ]; check "run/SKILL.md is under agy's 24000-byte skill limit" $?
+  [ "$(wc -c < "$skills/setup/SKILL.md")" -lt 24000 ]; check "setup/SKILL.md is under agy's 24000-byte skill limit" $?
+  [ -s "$skills/setup/references/inventory.md" ] && [ -s "$skills/setup/references/upgrading.md" ]; check "setup/references/inventory.md and upgrading.md exist and are not empty" $?
+fi
+
 [ -z "$list" ] || exit 0
 rm -rf "$tmp"
 echo; [ "$fails" = 0 ] && echo "selftest: all passed" || { echo "selftest: $fails failed"; exit 1; }
