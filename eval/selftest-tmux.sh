@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# The tmux host, on a tmux server of its own (its own socket), with a stand-in agent that
+# echoes its launch and each line typed into it. The user's tmux sessions are never touched.
+#
+#   eval/selftest-tmux.sh   (eval/selftest.sh runs it as "tmux host (eval/selftest-tmux.sh)")
+# `[ … ]; check "…" $?` reads the test's own status, and the single-quoted scripts
+# expand in the shell they're written for, not this one.
+# shellcheck disable=SC2016,SC2034,SC2030,SC2031
+set -u
+# One brace group ending in exit, so bash reads the whole file before running any of it:
+# it reads a script as it goes, and an edit made mid-run (another worker's, in a shared
+# checkout) resumes it at a stale offset, in the caller's directory, outside every `cd`.
+{
+. "$(cd "$(dirname "$0")" && pwd)/selftest-lib.sh"
+need tmux jq
+  tb="$tmp/tb"; mkdir -p "$tb"
+  (
+    cd "$tb" || exit 1
+    git init -q && git commit -q --allow-empty -m init
+    cp -R "$tpl/handoffs" . && sed -e 's/{{MAX_CLAUDE}}/3/' -e 's/{{AMBER}}/50/' -e 's/{{RED}}/75/' "$tpl/handoffs/jarvis.conf" > handoffs/jarvis.conf
+    rm -f handoffs/bin/jev.sh
+    # shellcheck disable=SC2016
+    printf '%s\n' 'JARVIS_PUSH=0' 'JARVIS_BATCH_SEC=0' \
+      'JARVIS_AGENT_fake='"'"'echo "fake model=$JARVIS_MODEL effort=$JARVIS_EFFORT"; echo "prompt=$JARVIS_PROMPT"; while read -r l; do echo "got: $l"; done'"'" \
+      >> handoffs/jarvis.conf
+    printf '# t\nworker: fake\nmodel: m1\neffort: low\nstarted: <x>\n' > handoffs/briefs/2026-10-20-1200-tw.md
+    git add -A && git commit -q -m setup
+    sock="jarvis-selftest-$$"
+    env -u SUPERSET_WORKSPACE_ID -u SUPERSET_TERMINAL_ID -u TMUX -u TMUX_PANE tmux -L "$sock" new-session -d -c "$tb" -x 160 -y 40
+    tenv=$(tmux -L "$sock" display-message -p '#{socket_path},#{pid},0')
+    T() { env -u SUPERSET_WORKSPACE_ID -u SUPERSET_TERMINAL_ID TMUX="$tenv" TMUX_PANE=%0 handoffs/bin/jarvis "$@"; }
+    shows() { T read %1 "$1" | grep -q -- "$2"; } # the worker's last $1 lines match $2
+    shows_t() { T read "$1" 10 | grep -q -- "$2"; } # terminal $1's last 10 lines match $2
+    poll() { for _ in $(seq 40); do "$@" && return 0; sleep 0.25; done; return 1; } # up to 10 s, not a fixed sleep
+
+    T start >/dev/null && grep -qx 'Jarvis session: %0' handoffs/OPEN.md; check "start records the tmux pane" $?
+    echo hi > note.txt
+    T spawn handoffs/briefs/2026-10-20-1200-tw.md --attach note.txt | grep -q '^spawned %1 fake/m1 low'; check "spawn opens a window for any configured agent" $?
+    [ "$(tmux -L "$sock" display-message -p -t %1 '#{window_name} #{@jarvis}')" = "tw tw" ]; check "…named after the brief and tagged" $?
+    grep -q '^started:.*terminal: %1' handoffs/briefs/2026-10-20-1200-tw.md && grep -q '· term %1 ·' handoffs/OPEN.md; check "…and recorded in the brief and OPEN.md" $?
+    poll shows 10 '^fake model=m1 effort=low'; check "read shows the screen; model and effort reach the agent" $?
+    poll shows 10 'Read this attached file first: note.txt'; check "--attach names the file in the prompt" $?
+    T send %1 "Answers: 1. yes
+2. no" && poll shows 5 '^got: Answers: 1\. yes 2\. no$'; check "send types one line and presses Enter" $?
+    T send %1 --keys "a,b,enter" && poll shows 5 '^got: ab$'; check "send --keys presses keys" $?
+    T close %0 >/dev/null 2>&1; [ $? = 1 ] && tmux -L "$sock" list-panes -a -F '#{pane_id}' | grep -qx %0; check "close refuses a pane Jarvis didn't open" $?
+    T send %1 --keys ctrl+d && poll shows 3 'exited (0)'; check "an agent that exits leaves its window up" $?
+    printf '# done\nstatus: done\nbrief: handoffs/briefs/2026-10-20-1200-tw.md\nagent: fake m1\n\n## Files\n- note.txt\n' > handoffs/htw.md
+    T watch --once | grep -q 'woke Jarvis: handoff handoffs/htw.md'; check "the watcher wakes Jarvis's pane" $?
+    T merge handoffs/htw.md --no-push | grep -q 'closed %1' && ! tmux -L "$sock" list-panes -a -F '#{pane_id}' | grep -qx %1; check "merge closes the worker's window" $?
+    env -u SUPERSET_WORKSPACE_ID -u TMUX -u TMUX_PANE handoffs/bin/jarvis read %1 >/dev/null 2>&1; [ $? = 1 ]; check "with no host, jarvis says so" $?
+    # a Claude worker's launch script gives its hooks JARVIS_ROLE and JARVIS_BRIEF; others' don't
+    # shellcheck disable=SC2016
+    printf '%s\n' 'JARVIS_AGENT_claude='"'"'echo "role=$JARVIS_ROLE brief=$JARVIS_BRIEF run=$JARVIS_RUN"'"'" >> handoffs/jarvis.conf
+    printf '# c\nworker: claude\nmodel: claude-haiku-5-5\neffort: low\nstarted: <x>\n' > handoffs/briefs/2026-10-20-1200-tc.md
+    # a JARVIS_HOME of its own: the pending spawns of the sections above would fill the amber caps
+    tc=$(JARVIS_HOME="$tmp/jh-tc" T spawn handoffs/briefs/2026-10-20-1200-tc.md 2>/dev/null | sed -n 's/^spawned \([^ ]*\) .*/\1/p')
+    grep -qx "export JARVIS_ROLE=worker JARVIS_BRIEF='handoffs/briefs/2026-10-20-1200-tc.md'" handoffs/.jarvis/launch/tc.sh \
+      && grep -q '^unset .*JARVIS_ROLE JARVIS_BRIEF' handoffs/.jarvis/launch/tw.sh && ! grep -q 'export JARVIS_ROLE' handoffs/.jarvis/launch/tw.sh
+    check "spawn on tmux: a Claude worker's launch script sets JARVIS_ROLE=worker and JARVIS_BRIEF; another agent's only unsets them" $?
+    [ -n "$tc" ] && poll shows_t "$tc" "^role=worker brief=handoffs/briefs/2026-10-20-1200-tc.md run=$tc\$"; check "…and the worker sees them, with JARVIS_RUN its pane (the run id)" $?
+    # Codex and OpenCode workers get per-run hooks: stand-in binaries, with the
+    # captured payloads, run what the launch script hands them. The agent lines set PATH
+    # themselves (the user's shell startup files can reset the server's) and refuse to
+    # run anything but the stand-in, so a real agent never starts here.
+    fb="$tmp/tb-bin"; mkdir -p "$fb"
+    # shellcheck disable=SC2016
+    for a in codex opencode agy; do
+      printf 'JARVIS_AGENT_%s='"'"'export PATH="%s:$PATH"; [ -x "%s/%s" ] && %s'"'"'\n' \
+        "$a" "$fb" "$fb" "$a" "$(sed -n "s/^JARVIS_AGENT_$a='\\(.*\\)'\$/\\1/p" "$tpl/handoffs/bin/lib/defaults.sh")"
+    done >> handoffs/jarvis.conf
+    evs() { jq -r '.kind + ":" + .detail' "handoffs/.jarvis/events/$1.jsonl" 2>/dev/null | tr '\n' ' '; }
+    py=$(command -v python3)
+    if [ -n "$py" ] && "$py" -c 'import tomllib' 2>/dev/null; then
+      # fake codex: each -c hooks.<Event> parsed as TOML, its commands run with the event's payload.
+      # The python3 just checked, by path: the pane's PATH can name an older one without tomllib.
+      cat > "$fb/codex" <<EOF
+#!$py
+import json, subprocess, sys, tomllib
+hooks, a = {}, sys.argv[1:]
+for i, x in enumerate(a[:-1]):
+    if x == "-c" and a[i + 1].startswith("hooks."):
+        k, v = a[i + 1][6:].split("=", 1)
+        try:
+            hooks[k] = tomllib.loads("v = " + v)["v"]
+        except Exception:
+            print("fake codex: unparsable -c value: " + repr(v)); raise
+print("fake codex hooks: " + " ".join(sorted(hooks)) + " | " + " ".join(x for x in a if x.startswith("--dangerously-bypass-hook")))
+for ev, f in (("UserPromptSubmit", "user-prompt-submit"), ("Stop", "stop"), ("PermissionRequest", ""), ("SessionEnd", "session-end")):
+    stdin = open("$here/hook-payloads/codex-%s.json" % f).read() if f else "{}"
+    for g in hooks.get(ev, []):
+        for h in g["hooks"]:
+            subprocess.run(h["command"], shell=True, input=stdin, text=True, timeout=h.get("timeout", 10))
+print("fake codex done")
+EOF
+      chmod +x "$fb/codex"
+      printf '# x\nworker: codex\nmodel: gpt-5.6-terra\neffort: low\nstarted: <x>\n' > handoffs/briefs/2026-10-20-1200-tx.md
+      tx=$(JARVIS_HOME="$tmp/jh-tx" CODEX_HOME="$tmp/codex-tx" T spawn handoffs/briefs/2026-10-20-1200-tx.md 2>/dev/null | sed -n 's/^spawned \([^ ]*\) .*/\1/p')
+      grep -qx "export JARVIS_ROLE=worker JARVIS_BRIEF='handoffs/briefs/2026-10-20-1200-tx.md'" handoffs/.jarvis/launch/tx.sh \
+        && grep -q "^codex() { command codex -c 'hooks.UserPromptSubmit=" "handoffs/.jarvis/launch/tx.sh"
+      check "spawn on tmux: a Codex worker's launch script sets its role and wraps codex with -c hooks" $?
+      [ -n "$tx" ] && poll shows_t "$tx" '^fake codex done'
+      shows_t "$tx" '^fake codex hooks: PermissionRequest SessionEnd Stop UserPromptSubmit | --dangerously-bypass-hook-trust$' \
+        && [ "$(evs 2026-10-20-1200-tx)" = 'working: stop:ok permission: ended:other ' ] \
+        && [ "$(jq -r .run "handoffs/.jarvis/events/2026-10-20-1200-tx.jsonl" | sort -u)" = "$tx" ]
+      rc=$?; check "…its hooks reach jarvis hook event with Codex's payloads: working, stop, permission, ended" $rc
+      # on a failure, what the fake codex printed and what reached the events file
+      [ $rc = 0 ] || { [ -n "$tx" ] && T read "$tx" 40 | sed 's/^/        | /'; echo "        events: $(evs 2026-10-20-1200-tx)"; grep '^codex()' handoffs/.jarvis/launch/tx.sh | sed 's/^/        launch: /'; }
+    else
+      echo "  (Codex hook checks skipped: python3 has no tomllib)"
+    fi
+    if command -v node >/dev/null 2>&1; then
+      # fake opencode: loads the plugin OPENCODE_CONFIG_CONTENT names, feeds it the events
+      cat > "$fb/oc-driver.mjs" <<EOF
+import { readFileSync } from "node:fs";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const url = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT).plugin[0];
+const hooks = await (await import(url)).JarvisEvents({});
+console.log("fake opencode plugin: " + (hooks.event ? "on" : "off"));
+for (const l of readFileSync("$here/hook-payloads/opencode-events.jsonl", "utf8").split("\n").filter(Boolean)) {
+  await hooks.event?.({ event: JSON.parse(l) }); await sleep(400);
+}
+console.log("fake opencode done");
+EOF
+      printf '#!/bin/sh\nexec node "%s/oc-driver.mjs"\n' "$fb" > "$fb/opencode"; chmod +x "$fb/opencode"
+      printf '# o\nworker: opencode\nmodel: \neffort: \nstarted: <x>\n' > handoffs/briefs/2026-10-20-1200-to.md
+      to=$(JARVIS_HOME="$tmp/jh-to" T spawn handoffs/briefs/2026-10-20-1200-to.md 2>/dev/null | sed -n 's/^spawned \([^ ]*\) .*/\1/p')
+      grep -q '^\[ -n "${OPENCODE_CONFIG_CONTENT:-}" \] || export OPENCODE_CONFIG_CONTENT=' handoffs/.jarvis/launch/to.sh \
+        && [ -f handoffs/.jarvis/launch/opencode-events.js ] && grep -q "jarvis' hook event ended </dev/null$" handoffs/.jarvis/launch/to.sh
+      check "spawn on tmux: an OpenCode worker gets the events plugin through OPENCODE_CONFIG_CONTENT, and ended after it exits" $?
+      oc_done() { [ "$(evs 2026-10-20-1200-to)" = 'working: stop: working: permission: waiting: stop: ended: ' ]; }
+      [ -n "$to" ] && poll oc_done && shows_t "$to" '^fake opencode plugin: on' \
+        && [ "$(jq -r .run "handoffs/.jarvis/events/2026-10-20-1200-to.jsonl" | sort -u)" = "$to" ]
+      check "…the plugin maps busy, idle, permission and question (a subagent's ignored) and the exit is ended" $?
+      ! grep -q 'export JARVIS_ROLE\|OPENCODE_CONFIG_CONTENT\|^codex()\|^agy()' handoffs/.jarvis/launch/tw.sh; check "…another agent gets none of them" $?
+    else
+      echo "  (OpenCode plugin checks skipped: no node)"
+    fi
+    # fake agy: runs the hooks.json in its --add-dir folder's .agents/ as agy does (sh -c,
+    # in that folder, the payload on stdin): a turn's first model call, the next, the stop
+    # shellcheck disable=SC2016
+    sed "s#@HERE@#$here#" > "$fb/agy" <<'EOF'
+#!/bin/sh
+d=""; s=""; f=""
+while [ $# -gt 0 ]; do
+  case "$1" in --add-dir) d=$2; shift ;; --settings) s=$2; shift ;; -i|--dangerously-skip-permissions) f="$f $1" ;; esac
+  shift
+done
+h="$d/.agents/hooks.json"
+echo "fake agy hooks: $(jq -r '[.[] | keys[]] | sort | join(" ")' "$h") |$f | trust=$(printf '%s' "$s" | jq -r '.trustedWorkspaces | join(",")')"
+run() { jq -r --arg e "$1" '.[][$e][]?.command' "$h" | while IFS= read -r c; do (cd "$d/.agents" && sh -c "$c" < "@HERE@/hook-payloads/agy-$2.json"); done; }
+run PreInvocation pre-invocation; sleep 0.3; run PreInvocation pre-invocation-next; sleep 0.3; run Stop stop
+echo "fake agy done"
+EOF
+    chmod +x "$fb/agy"
+    printf '# a\nworker: agy\nmodel: gemini-4-neon-high\neffort: high\nstarted: <x>\n' > handoffs/briefs/2026-10-20-1200-ta.md
+    ta=$(JARVIS_HOME="$tmp/jh-ta" T spawn handoffs/briefs/2026-10-20-1200-ta.md 2>/dev/null | sed -n 's/^spawned \([^ ]*\) .*/\1/p')
+    grep -qx "export JARVIS_ROLE=worker JARVIS_BRIEF='handoffs/briefs/2026-10-20-1200-ta.md'" handoffs/.jarvis/launch/ta.sh \
+      && grep -qF "agy() { command agy --add-dir '$(pwd -P)/handoffs/.jarvis/launch/agy' --settings '{\"trustedWorkspaces\":[\"" handoffs/.jarvis/launch/ta.sh \
+      && jq -e '."jarvis-events" | has("PreInvocation") and has("Stop")' handoffs/.jarvis/launch/agy/.agents/hooks.json >/dev/null \
+      && grep -q "jarvis' hook event ended </dev/null$" handoffs/.jarvis/launch/ta.sh
+    check "spawn on tmux: an agy worker's launch script sets its role, wraps agy with --add-dir hooks and session-only trust, then ended" $?
+    ta_done() { [ "$(evs 2026-10-20-1200-ta)" = 'working: stop: ended: ' ]; }
+    [ -n "$ta" ] && poll ta_done && shows_t "$ta" "^fake agy hooks: PreInvocation Stop | --dangerously-skip-permissions -i | trust=.*$(pwd -P)" \
+      && [ "$(jq -r .run "handoffs/.jarvis/events/2026-10-20-1200-ta.jsonl" | sort -u)" = "$ta" ] && grep -qx 'effort: -' "handoffs/.jarvis/runs/$ta"
+    rc=$?; check "…its hooks reach jarvis hook event with agy's payloads: working once a turn, stop, then ended; no effort beside -high" $rc
+    [ $rc = 0 ] || { [ -n "$ta" ] && T read "$ta" 40 | sed 's/^/        | /'; echo "        events: $(evs 2026-10-20-1200-ta)"; grep '^agy()' handoffs/.jarvis/launch/ta.sh | sed 's/^/        launch: /'; }
+    tmux -L "$sock" kill-server
+    rm -f "${tenv%%,*}"
+  ) | tee "$tmp/tmux.out"
+  n=$(grep -c '^  FAIL' "$tmp/tmux.out"); fails=$((fails + n))
+st_done
+exit # inside the group: bash never reads past it
+}

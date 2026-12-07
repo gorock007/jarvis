@@ -28,6 +28,8 @@ command -v jq >/dev/null 2>&1 || { echo "fabletest: skipped (jq not installed)";
 
 export JARVIS_HOME="$tmp/jh" CLAUDE_CONFIG_DIR="$tmp/cc" CODEX_HOME="$tmp/codex" SUPERSET_HOME_DIR="$tmp/sshome"
 export FAKE_LOG="$tmp/fake.log" SUPERSET_WORKSPACE_ID=ws SUPERSET_TERMINAL_ID=jarvis-t PATH="$tmp/fake:$PATH"
+# An outer `jarvis lock`'s lock dir would put spawn's lease outside the unwritable JARVIS_HOME case below
+unset JARVIS_LOCK_DIR JARVIS_LOCKS_HELD JARVIS_LOCK_NOINHERIT
 unset TYPESAFE_API_KEY TMUX TMUX_PANE ULTRON_SESSION_ID REX_BLOCK JARVIS_HOST ANTHROPIC_MODEL ANTHROPIC_DEFAULT_OPUS_MODEL \
   ANTHROPIC_DEFAULT_SONNET_MODEL ANTHROPIC_DEFAULT_HAIKU_MODEL ANTHROPIC_SMALL_FAST_MODEL CLAUDE_CODE_SUBAGENT_MODEL
 mkdir -p "$tmp/fake" "$tmp/cc" "$tmp/pty" "$tmp/sshome/state"
