@@ -500,7 +500,8 @@ Jarvis doesn't write that trust for a lead.
 **What changes for a non-Claude Jarvis:**
 
 - **Caps.** It isn't a Claude session: `JARVIS_MAX_CLAUDE` counts only Claude
-  workers in this checkout, so the default 3 allows three.
+  workers in this checkout, so a cap of 3 there allows three (by default it
+  is `unlimited`).
 - **Idle clear.** Its hooks write `handoffs/.jarvis/lead.stamp`, which stands
   in for the Claude transcript: the minutes since its last Stop, 0 while a
   turn runs, unknown after an interrupt or before any signal. Past

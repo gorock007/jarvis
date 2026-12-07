@@ -43,13 +43,16 @@ listed_files() { core_py handoff files "$1"; } # the paths under "## Files" in a
 
 # ---------------------------------------------------------------- the Claude caps (lib/jarvis_core/caps.py)
 
-# Sets CAP_BAND, the effective caps CAP_G (machine) CAP_P (this checkout) CAP_O (Opus), the counts
-# N_ALL N_HERE N_OPUS N_OPEN, CAP_LINES (the sessions that count), CAP_IDLE and CAP_JARVIS.
+# Sets CAP_BAND, the effective caps CAP_G (machine) CAP_P (this checkout) CAP_O (Opus), each a
+# whole number or unlimited, the counts N_ALL N_HERE N_OPUS N_OPEN, CAP_LINES (the sessions that
+# count), CAP_IDLE and CAP_JARVIS.
 # $1 = a continuation run (a headless resume): its own OPEN.md slot is left out of the count.
 cap_counts() { local s; s=$(core_py caps counts --shell "$@") || return $?; eval "$s"; }
-cap_summary() { # after cap_counts
-  printf '%s of %s machine-wide (%s of %s here · opus %s of %s)' "$N_ALL" "$CAP_G" "$N_HERE" "$CAP_P" "$N_OPUS" "$CAP_O"
-  [ "$CAP_BAND" = green ] || printf ' — band %s caps' "$CAP_BAND"
+cap_slot() { if [ "$2" = unlimited ]; then printf '%s' "$1"; else printf '%s of %s' "$1" "$2"; fi; } # $1 count, $2 cap
+cap_summary() { # after cap_counts; as caps.py's cap_summary
+  printf '%s machine-wide (%s here · opus %s)' "$(cap_slot "$N_ALL" "$CAP_G")" "$(cap_slot "$N_HERE" "$CAP_P")" "$(cap_slot "$N_OPUS" "$CAP_O")"
+  if [ "$CAP_G$CAP_P$CAP_O" = unlimitedunlimitedunlimited ]; then printf ' — uncapped'
+  elif [ "$CAP_BAND" != green ] && [ "$CAP_G$CAP_O" != unlimitedunlimited ]; then printf ' — band %s caps' "$CAP_BAND"; fi
   echo
 }
 cap_claim() { core_py claim "$@"; } # spawn_claim's check without perl's lease

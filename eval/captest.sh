@@ -47,10 +47,13 @@ esac
 EOT
 chmod +x "$tmp/fake/superset"
 
-mkrepo() { # $1 = name: a checkout with the template's handoffs/ and Jarvis started in it
+# the caps every section but the last opts into (by default each is unlimited)
+CAPS='JARVIS_MAX_CLAUDE=3 JARVIS_MAX_CLAUDE_GLOBAL=4 JARVIS_MAX_OPUS=2 JARVIS_AMBER_GLOBAL=3 JARVIS_AMBER_OPUS=2 JARVIS_RED_GLOBAL=2 JARVIS_RED_OPUS=0'
+mkrepo() { # $1 = name, $2 = uncapped to keep the defaults: a checkout with the template's handoffs/ and Jarvis started in it
   mkdir -p "$tmp/$1" && (
     cd "$tmp/$1" && git init -q && cp -R "$tpl/handoffs" . \
-      && sed -e 's/{{MAX_CLAUDE}}/3/' -e 's/{{AMBER}}/50/' -e 's/{{RED}}/75/' "$tpl/handoffs/jarvis.conf" > handoffs/jarvis.conf \
+      && sed -e 's/{{MAX_CLAUDE}}/unlimited/' -e 's/{{AMBER}}/50/' -e 's/{{RED}}/75/' "$tpl/handoffs/jarvis.conf" > handoffs/jarvis.conf \
+      && { [ "${2:-}" = uncapped ] || printf '%s\n' $CAPS >> handoffs/jarvis.conf; } \
       && echo 'JARVIS_BUDGET_ATTEMPTS=100' >> handoffs/jarvis.conf \
       && git add -A && git commit -qm init && handoffs/bin/jarvis start >/dev/null 2>&1
   )
@@ -82,7 +85,7 @@ sess() {
 }
 reset() { # no session records, no pending spawns, no running workers in either repo
   rm -f "$CLAUDE_CONFIG_DIR"/sessions/*.json; rm -rf "$JARVIS_HOME/spawning" "$JARVIS_HOME/headless-active"
-  for r in A B; do sed -i.bak '/ · term /d' "$tmp/$r/handoffs/OPEN.md" && rm -f "$tmp/$r/handoffs/OPEN.md.bak"; done
+  for r in A B C; do sed -i.bak '/ · term /d' "$tmp/$r/handoffs/OPEN.md" && rm -f "$tmp/$r/handoffs/OPEN.md.bak"; done
 }
 reading() { # $1 5h %, $2 resets in (s), $3 age (s): the machine-wide reading
   local n; n=$(date +%s)
@@ -91,8 +94,9 @@ reading() { # $1 5h %, $2 resets in (s), $3 age (s): the machine-wide reading
 }
 green() { rm -f "$JARVIS_HOME/usage.hist"; reading 10 7200 0; }
 
-mkrepo A; mkrepo B
-for r in A B; do mk $r son claude sonnet; mk $r opus claude claude-opus-5-5; mk $r cx codex gpt-5.6-sol; mk $r fab claude fable; done
+mkrepo A; mkrepo B; mkrepo C uncapped
+for r in A B C; do mk $r son claude sonnet; mk $r opus claude claude-opus-5-5; mk $r cx codex gpt-5.6-sol; mk $r fab claude fable; done
+for i in 1 2 3 4 5 6; do mk C "op$i" claude claude-opus-5-5; done
 mkdir -p "$tmp/A/sub"
 
 echo "machine-wide cap"
@@ -347,6 +351,43 @@ out=$(J A send "$r2" "go on" 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q '
 out=$(J A _claim sonnet 0 handoffs/briefs/son.md "$tmp/x.pend" hl-0123456789abcdef 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q "can't take its own slot" && [ ! -f "$tmp/x.pend" ]
 check "a continuation that isn't a dead headless Claude run of this checkout is refused" $?
 J A close "$r1" >/dev/null 2>&1; J A close "$r2" >/dev/null 2>&1; hloff A
+
+echo "the default: no caps"
+green; reset
+grep -q '^JARVIS_MAX_CLAUDE=unlimited$' "$tmp/C/handoffs/jarvis.conf" && ! grep -qE '^JARVIS_(MAX_CLAUDE_GLOBAL|MAX_OPUS|AMBER_GLOBAL|AMBER_OPUS|RED_GLOBAL|RED_OPUS)=' "$tmp/C/handoffs/jarvis.conf"
+check "a repo set up with the defaults sets no numeric cap" $?
+for i in 1 2 3 4 5; do sess "$tmp/o$i" busy 5 claude-opus-5-5 >/dev/null; done
+n=0; for i in 1 2 3 4 5; do spawn C "op$i" >/dev/null 2>&1 && n=$((n + 1)); done
+[ $n = 5 ]; check "green: 5 Opus 5.5 workers spawn at once beside 5 busy Opus sessions elsewhere, no --force ($n of 5)" $?
+J C status | grep -q '^claude sessions: 10 machine-wide (6 here · opus 10) — uncapped$'; check "status says uncapped, counts without limits" $?
+J C sessions | head -n 1 | grep -q '^claude sessions: 10 machine-wide (6 here · opus 10) — uncapped$'; check "…and so does jarvis sessions" $?
+! grep -q 'cap-force' "$tmp/C/handoffs/.jarvis/audit.log" 2>/dev/null; check "…with no cap-force in the audit log" $?
+reset; reading 55 7200 0
+for i in 1 2 3 4 5; do sess "$tmp/o$i" busy 5 claude-opus-5-5 >/dev/null; done
+n=0; for i in 1 2 3 4 5; do spawn C "op$i" >/dev/null 2>&1 && n=$((n + 1)); done
+[ $n = 5 ]; check "amber: 5 Opus 5.5 workers still spawn, no --force ($n of 5)" $?
+J C status | grep -q '^claude sessions: 10 machine-wide (6 here · opus 10) — uncapped$'; check "…and amber adds no band caps to the summary" $?
+reset; reading 80 7200 0
+out=$(spawn C op6 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'band is red' && ! printf '%s' "$out" | grep -q 'Claude cap'
+check "red: a new Opus worker is still sent to Codex (spawn.sh), with no cap involved" $?
+out=$(spawn C op6 --force 2>&1) && ! printf '%s' "$out" | grep -q 'Claude cap'; check "…--force passes the band without hitting a cap" $?
+spawn C son >/dev/null 2>&1; check "…and a Sonnet worker spawns in red without --force" $?
+out=$(spawn C fab --force 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'fable'; check "…Fable stays refused, uncapped or not" $?
+green; reset
+echo 'JARVIS_MAX_OPUS=1' >> "$tmp/C/handoffs/jarvis.conf"
+sess "$tmp/o1" busy 5 claude-opus-5-5 >/dev/null; for i in 2 3 4 5 6 7; do sess "$tmp/o$i" busy 5 claude-sonnet-5-5 >/dev/null; done
+out=$(spawn C op1 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'Claude cap reached: Opus, 1 of 1$'; check "one opt-in cap (JARVIS_MAX_OPUS=1) refuses the 2nd Opus worker" $?
+spawn C son >/dev/null 2>&1; check "…and holds nothing else back (7 others, Sonnet spawns)" $?
+J C status | grep -q '^claude sessions: 8 machine-wide (2 here · opus 1 of 1)$'; check "…the summary gives that one limit alone" $?
+reading 55 7200 0
+J C status | grep -q '^claude sessions: 8 machine-wide (2 here · opus 1 of 1) — band amber caps$'; check "…and names the band when a band-capped cap is set" $?
+green; sed -i.bak '$d' "$tmp/C/handoffs/jarvis.conf" && rm -f "$tmp/C/handoffs/jarvis.conf.bak"
+reset; echo 'JARVIS_MAX_CLAUDE_GLOBAL=lots' >> "$tmp/C/handoffs/jarvis.conf"
+out=$(spawn C son 2>&1); [ $? != 0 ] && printf '%s' "$out" | grep -q 'JARVIS_MAX_CLAUDE_GLOBAL=lots: give a whole number or unlimited' \
+  && [ -z "$(ls "$JARVIS_HOME/spawning" 2>/dev/null)" ]; check "an invalid cap fails the spawn cleanly, naming the setting, no slot taken" $?
+out=$(J C sessions 2>&1); [ $? != 0 ] && printf '%s' "$out" | grep -q 'give a whole number or unlimited'; check "…and jarvis sessions" $?
+sed -i.bak '$d' "$tmp/C/handoffs/jarvis.conf" && rm -f "$tmp/C/handoffs/jarvis.conf.bak"
+reset
 
 echo "nothing signalled"
 alive=0; total=0

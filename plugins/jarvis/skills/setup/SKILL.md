@@ -144,15 +144,17 @@ the three questions, plus each default below as a question.
 1. **Checks** workers run before handing off. Infer them from the repo
    (`package.json` scripts, `pyproject.toml`, `Makefile`, CI config).
 2. **Claude sessions cap**: how many may run in this checkout at
-   once, **Jarvis included**. Default 3 (Jarvis plus two workers). Spawn also
-   enforces 4 machine-wide (every repo, the user's own sessions too) and 2 on
-   Opus; Codex, OpenCode and agy don't count. Those two stay defaults in
-   `jarvis.conf`.
+   once, **Jarvis included**. Default `unlimited`: no cap, so Opus and the
+   other Claude models can be used fully. A whole number opts into one (3 =
+   Jarvis plus two workers). The machine-wide (every repo, the user's own
+   sessions too) and Opus caps are unlimited too unless `jarvis.conf` sets
+   them; Codex, OpenCode and agy never count. The Fable gate and red's
+   routing to Codex hold either way.
 3. **Statusline tap**: the repo's statusline becomes `jarvis statusline`. It
    saves Claude Code's 5-hour reading, machine-wide, so the band is
    computed, then runs the user's own statusline unchanged. **It is required for the band:** with no tap in any Jarvis repo, nothing writes a
-   reading, the band reads amber on every spawn, and the caps stay lowered
-   (3 machine-wide, 2 Opus). The default is yes. Ask once more if the user
+   reading, the band reads amber on every spawn, and any amber caps set in
+   `jarvis.conf` stay in force. The default is yes. Ask once more if the user
    says no, and say that.
 
 **Defaults (change any of these?)**: in the same message, one line each: the
@@ -215,7 +217,7 @@ empty):
 | `{{VERIFY}}` | JARVIS.md, AGENTS.md | a sentence on how the user checks work |
 | `{{SHARED_FILES}}` | JARVIS.md, AGENTS.md | comma-separated paths |
 | `{{FREE_TIER_NEVER}}` | JARVIS.md | what must never go to OpenCode |
-| `{{MAX_CLAUDE}}`, `{{AMBER}}`, `{{RED}}` | jarvis.conf | numbers (defaults 3, 50, 75) |
+| `{{MAX_CLAUDE}}`, `{{AMBER}}`, `{{RED}}` | jarvis.conf | `unlimited` or a whole number; numbers (defaults `unlimited`, 50, 75) |
 
 The other `jarvis.conf` keys stay as the template has them, commented at
 their defaults: `JARVIS_MAX_CLAUDE_GLOBAL`, `JARVIS_MAX_OPUS`,
@@ -459,8 +461,8 @@ the band fail closed, adds worker budgets and extends `jarvis usage`.
    4), saying it is user-level.
 6. Tell the user: Jarvis no longer routes to Fable and sends top-tier work to
    Codex `gpt-6-astra`; to use Fable for one brief they type `jarvis fable
-   allow <brief>` themselves; spawns are refused past 4 Claude sessions on the
-   machine, 3 here or 2 on Opus; workers are asked for a partial handoff past
+   allow <brief>` themselves; spawns are refused past any Claude session cap
+   `jarvis.conf` sets (machine-wide, here, Opus; `unlimited` by default); workers are asked for a partial handoff past
    a budget; and `jarvis usage` now shows per-worker cost.
 
 ## 9. Upgrading a repo set up with jarvis 0.7

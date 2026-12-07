@@ -129,10 +129,14 @@ hour after, as more workers started.
 
 **Now:**
 
-- `jarvis spawn` refuses a Claude worker past the caps: 4 sessions
-  machine-wide, 3 in this checkout (`JARVIS_MAX_CLAUDE`, Jarvis included), 2
-  on Opus. Codex and OpenCode don't count toward them. See "October 30
-  changes" below for how the machine-wide count works.
+- The Claude session caps are opt-in: `unlimited` by default (since
+  December 7), so Opus and the other Claude models can be used fully. A whole
+  number in `jarvis.conf` sets one: machine-wide (`JARVIS_MAX_CLAUDE_GLOBAL`),
+  in this checkout (`JARVIS_MAX_CLAUDE`, Jarvis included), on Opus
+  (`JARVIS_MAX_OPUS`), and their amber and red values. `jarvis spawn` then
+  refuses a Claude worker past it. Codex and OpenCode don't count toward
+  them. See "October 30 changes" below for how the machine-wide count works.
+  With no caps, the band and red's routing to Codex are what hold usage back.
 - The band comes from the burn rate as well as the percentage. The
   statusline tap saves Claude Code's own 5-hour reading, and the band turns
   amber when that reading is on pace to use the whole window before it
@@ -154,8 +158,8 @@ which task cost what. Each now has a mechanism.
 | The routing table sent the top tier to `fable` automatically, and "came back with questions" and "go back up after amber" escalated to it | Fable is default-deny. The top tier is Codex `gpt-6-astra`. A Claude worker runs on `fable` only after the user runs `jarvis fable allow <brief>` in their own terminal: one brief, one spawn, an audit line. The escalations are gone from the docs. |
 | Only the literal `fable` counted as Fable, so `claude-fable-5-1`, `Fable` and `fable[1m]` skipped every check, and `--force` skipped them all | One canonical model check, run in spawn and again inside the host launch. Any alias, on any worker agent, is Fable. `--force` never passes it. |
 | Inside any session, an Agent-tool `model: "fable"`, a settings allowlist or `/model fable` reached it unguarded | A user-level `availableModels` backstop (`jarvis fable backstop --apply`, asked of the user first), a PreToolUse hook that denies a Fable subagent and a settings edit that lets Fable in, and a spawn preflight that refuses when the environment or settings would route to it |
-| The cap counted one repo's `OPEN.md`, so 11 Claude sessions across two repos didn't trip it | 4 machine-wide, 3 per checkout, 2 on Opus, counting every repo's active sessions and the user's own, claimed under a machine-wide lease so two spawns can't take one slot. `jarvis sessions` lists them. |
-| The band read a per-repo file that a repo without a statusline never refreshed, treated a stale reading as green, and couldn't see a burst until the window average caught up | One machine-wide reading in `~/.jarvis/usage.json`. No reading or an old one is amber. A burn rate over the last 20 minutes turns the band amber or red early. Amber and red lower the caps (3 / 2 Opus, then 2 / 0 Opus). |
+| The cap counted one repo's `OPEN.md`, so 11 Claude sessions across two repos didn't trip it | 4 machine-wide, 3 per checkout, 2 on Opus, counting every repo's active sessions and the user's own, claimed under a machine-wide lease so two spawns can't take one slot. `jarvis sessions` lists them. (Since December 7 every cap is `unlimited` by default and these numbers are opt-in; the counting and the lease are unchanged.) |
+| The band read a per-repo file that a repo without a statusline never refreshed, treated a stale reading as green, and couldn't see a burst until the window average caught up | One machine-wide reading in `~/.jarvis/usage.json`. No reading or an old one is amber. A burn rate over the last 20 minutes turns the band amber or red early. Amber and red lower the caps (3 / 2 Opus, then 2 / 0 Opus; since December 7 only when those caps are set), and red still sends new Opus and Fable work to Codex. |
 | A worker that kept working ran forever at any cost, and a brief could be respawned without limit | Budgets: working minutes, estimated cost, context, failed tests, attempts. Past one, the worker is asked once for a partial handoff, then interrupted with Escape, never closed. A brief that blew its budget needs `--after` its handoff to respawn. |
 | Reports couldn't say which worker or brief cost what, what was abandoned, or how subscription use differed from list price | `jarvis usage` per-worker and per-brief cost, waste signals and context growth, with every dollar labeled |
 

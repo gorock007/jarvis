@@ -2180,6 +2180,11 @@ def no_jarvis_env(**extra):
     return env
 
 
+# the numeric caps the fixtures opt into (by default every cap is unlimited), as the caps were before
+NUMERIC_CAPS = {"JARVIS_MAX_CLAUDE": "3", "JARVIS_MAX_CLAUDE_GLOBAL": "4", "JARVIS_MAX_OPUS": "2", "JARVIS_AMBER_GLOBAL": "3",
+                "JARVIS_AMBER_OPUS": "2", "JARVIS_RED_GLOBAL": "2", "JARVIS_RED_OPUS": "0"}
+
+
 def caps_defaults():
     out = bash_fn('ROOT=/r; . "$L/defaults.sh"; for v in $(compgen -v JARVIS_); do printf "%s=%s\\0" "$v" "${!v}"; done',
                   env=no_jarvis_env()).stdout.decode()
@@ -2204,7 +2209,7 @@ class CapsBase(ProcTemp):
 
     @classmethod
     def setUpClass(cls):
-        cls.defaults = caps_defaults()
+        cls.defaults = dict(caps_defaults(), **NUMERIC_CAPS)
 
     def setUp(self):
         Temp.setUp(self)
@@ -2277,7 +2282,7 @@ class CapsBase(ProcTemp):
 
     def old(self, script, *args, band="green", conf=None, open_=None):
         env = no_jarvis_env(J_JHOME=self.path("jh"), J_CC=self.path("cc"), J_BAND=band, HOME=self.path("home"),
-                            J_CONF="".join("%s=%s\n" % (k, shlex.quote(v)) for k, v in (conf or {}).items()))
+                            J_CONF="".join("%s=%s\n" % (k, shlex.quote(v)) for k, v in dict(NUMERIC_CAPS, **(conf or {})).items()))
         if open_:
             env["J_OPEN"] = open_
         return bash_fn(CAPS_PRELUDE + OLD_CAPS + script, self.root, *args, env=env)
@@ -2614,6 +2619,141 @@ class CapsClaimTest(CapsBase):
             self.assertEqual(e.exception.code, 2)
 
 
+class CapsUnlimitedTest(CapsBase):
+    """The default: every cap unlimited. A whole number (0 included) opts into one."""
+    BRIEF = CapsClaimTest.BRIEF
+    claim = CapsClaimTest.claim
+    UNCAPPED = {k: "unlimited" for k in NUMERIC_CAPS}
+
+    def test_defaults_are_unlimited(self):
+        d = caps_defaults()
+        self.assertEqual({k: d[k] for k in NUMERIC_CAPS}, self.UNCAPPED)
+        self.assertEqual((d["JARVIS_AMBER"], d["JARVIS_RED"]), ("50", "75"), "the band thresholds stay")
+
+    def test_cap_limit(self):
+        for v, want in (("unlimited", None), ("off", None), ("", None), (" Unlimited ", None), ("OFF", None),
+                        ("0", 0), (" 0", 0), ("2", 2), ("12", 12)):
+            self.assertEqual(caps.cap_limit(context.Config({"JARVIS_MAX_OPUS": v}), "JARVIS_MAX_OPUS"), want, repr(v))
+        self.assertIsNone(caps.cap_limit(context.Config({}), "JARVIS_MAX_OPUS"), "unset: unlimited")
+        for v in ("-1", "3.5", "lots", "1e3", "none", "0x2"):
+            with self.assertRaises(Die) as e:
+                caps.cap_limit(context.Config({"JARVIS_MAX_OPUS": v}), "JARVIS_MAX_OPUS")
+            self.assertEqual(str(e.exception), "JARVIS_MAX_OPUS=%s: give a whole number or unlimited" % v.lower())
+        self.assertEqual([caps._min_cap(a, b) for a, b in ((None, None), (3, None), (None, 2), (5, 2), (0, 4))],
+                         [None, 3, 2, 2, 0])
+
+    def test_counts_uncapped_and_mixed(self):
+        for band in ("green", "amber", "red"):
+            c = caps.cap_counts(self.mkctx(**self.UNCAPPED), "", FakeBand(band))
+            self.assertEqual((c["CAP_G"], c["CAP_P"], c["CAP_O"]), ("unlimited",) * 3, band)
+        for band, conf, want in (
+                ("green", {"JARVIS_MAX_OPUS": "2"}, ("unlimited", "unlimited", 2)),
+                ("amber", {"JARVIS_MAX_OPUS": "2"}, ("unlimited", "unlimited", 2)),  # an unlimited band cap keeps green's
+                ("amber", {"JARVIS_AMBER_OPUS": "1"}, ("unlimited", "unlimited", 1)),  # a band cap alone applies in its band
+                ("green", {"JARVIS_AMBER_OPUS": "1"}, ("unlimited", "unlimited", "unlimited")),
+                ("red", {"JARVIS_MAX_CLAUDE_GLOBAL": "2", "JARVIS_RED_GLOBAL": "5"}, (2, "unlimited", "unlimited")),
+                ("red", {"JARVIS_RED_OPUS": "0", "JARVIS_MAX_CLAUDE": "4"}, ("unlimited", 4, 0))):
+            c = caps.cap_counts(self.mkctx(**dict(self.UNCAPPED, **conf)), "", FakeBand(band))
+            self.assertEqual((c["CAP_G"], c["CAP_P"], c["CAP_O"]), want, (band, conf))
+        sh = dict(line.split("=", 1) for line in caps.shell_lines(caps.cap_counts(self.mkctx(**self.UNCAPPED), "", FakeBand())))
+        self.assertEqual((sh["CAP_G"], sh["CAP_P"], sh["CAP_O"]), ("unlimited",) * 3)
+        with self.assertRaises(Die) as e:
+            caps.cap_counts(self.mkctx(**dict(self.UNCAPPED, JARVIS_RED_GLOBAL="many")), "", FakeBand("red"))
+        self.assertEqual(str(e.exception), "JARVIS_RED_GLOBAL=many: give a whole number or unlimited")
+
+    def test_claim_uncapped(self):
+        ctx = self.mkctx(**self.UNCAPPED)
+        for i in range(6):
+            self.sess(self.path("home/o%d" % i), "busy", 5, "claude-opus-5-5")
+        for _ in range(3):
+            self.sess(self.root, "busy", 5, "claude-opus-5-5", born_ago=3600)  # older than the spawns: none of theirs
+        old = self.pending("old", int(time.time()) - 181, "/x")
+        for canon in ("opus", "opus", "unknown", "sonnet", "opus"):
+            rc, err, entry = self.claim(canon, ctx=ctx, band="amber")
+            self.assertEqual((rc, err, os.path.isfile(entry)), (0, "", True), canon)
+        self.assertFalse(os.path.exists(old), "an expired entry still goes")
+        c = caps.cap_counts(ctx, "", FakeBand())
+        self.assertEqual((c["N_ALL"], c["N_HERE"], c["N_OPUS"]), (14, 8, 13), "every pending spawn still counts")
+        self.assertEqual(caps.cap_summary(c), "14 machine-wide (8 here · opus 13) — uncapped")
+        self.assertFalse(os.path.exists(os.path.join(self.ctx.state, "audit.log")), "no cap-force")
+
+    def test_zero_is_a_cap(self):
+        rc, err, entry = self.claim("opus", ctx=self.mkctx(**dict(self.UNCAPPED, JARVIS_MAX_OPUS="0")))
+        self.assertEqual((rc, err.splitlines()[0], os.path.exists(entry)), (1, "jarvis: Claude cap reached: Opus, 0 of 0", False))
+        rc, err, entry = self.claim("sonnet", ctx=self.mkctx(**dict(self.UNCAPPED, JARVIS_MAX_OPUS="0")))
+        self.assertEqual((rc, err), (0, ""))
+        rc, err, entry = self.claim("sonnet", ctx=self.mkctx(**dict(self.UNCAPPED, JARVIS_MAX_CLAUDE="0")))
+        self.assertEqual((rc, err.splitlines()[0]), (1, "jarvis: Claude cap reached: this checkout, 1 of 0"))
+        rc, err, entry = self.claim("sonnet", ctx=self.mkctx(**dict(self.UNCAPPED, JARVIS_RED_GLOBAL="0")), band="red")
+        self.assertEqual((rc, err.splitlines()[0]), (1, "jarvis: Claude cap reached: machine-wide, 1 of 0 (band red: caps lowered)"))
+
+    def test_mixed_claim(self):
+        ctx = self.mkctx(**dict(self.UNCAPPED, JARVIS_MAX_OPUS="1"))
+        self.sess(self.path("home/o0"), "busy", 5, "claude-opus-5-5")
+        for i in range(1, 7):
+            self.sess(self.path("home/o%d" % i), "busy", 5, "claude-sonnet-5-5")
+        rc, err, entry = self.claim("opus", ctx=ctx)
+        self.assertEqual((rc, err.splitlines()[0]), (1, "jarvis: Claude cap reached: Opus, 1 of 1"))
+        rc, err, entry = self.claim("sonnet", ctx=ctx)
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(caps.cap_summary(caps.cap_counts(ctx, "", FakeBand())), "8 machine-wide (1 here · opus 1 of 1)")
+
+    def test_invalid_refuses_cleanly(self):
+        ctx = self.mkctx(**dict(self.UNCAPPED, JARVIS_MAX_CLAUDE="three"))
+        entry = self.path("jh/spawning/son.1")
+        with self.assertRaises(Die) as e:
+            caps.cmd_claim(ctx, ["sonnet", "0", self.BRIEF, entry], br=FakeBand())
+        self.assertEqual(str(e.exception), "JARVIS_MAX_CLAUDE=three: give a whole number or unlimited")
+        self.assertFalse(os.path.exists(entry))
+        with self.assertRaises(Die):
+            caps.cmd_claim(ctx, ["sonnet", "1", self.BRIEF, entry], br=FakeBand())  # --force doesn't skip it
+
+    def test_summary_parity(self):
+        n = {"N_ALL": 1, "N_HERE": 0, "N_OPUS": 1}
+        U = "unlimited"
+        cases = [
+            ((U, U, U), "green", "1 machine-wide (0 here · opus 1) — uncapped"),
+            ((U, U, U), "amber", "1 machine-wide (0 here · opus 1) — uncapped"),
+            ((U, U, U), "red", "1 machine-wide (0 here · opus 1) — uncapped"),
+            ((4, 3, 2), "green", "1 of 4 machine-wide (0 of 3 here · opus 1 of 2)"),
+            ((3, 3, 2), "amber", "1 of 3 machine-wide (0 of 3 here · opus 1 of 2) — band amber caps"),
+            ((U, 3, U), "green", "1 machine-wide (0 of 3 here · opus 1)"),
+            ((U, 3, U), "amber", "1 machine-wide (0 of 3 here · opus 1)"),  # only the checkout cap: no band ones set
+            ((U, U, 0), "red", "1 machine-wide (0 here · opus 1 of 0) — band red caps"),
+            ((2, U, U), "amber", "1 of 2 machine-wide (0 here · opus 1) — band amber caps"),
+            ((0, 0, 0), "green", "1 of 0 machine-wide (0 of 0 here · opus 1 of 0)"),
+        ]
+        for (g, p, o), band, want in cases:
+            c = dict(n, CAP_G=g, CAP_P=p, CAP_O=o, CAP_BAND=band)
+            self.assertEqual(caps.cap_summary(c), want, (g, p, o, band))
+            sh = bash_fn("N_ALL=1 N_HERE=0 N_OPUS=1 CAP_G=%s CAP_P=%s CAP_O=%s CAP_BAND=%s; cap_summary" % (g, p, o, band))
+            self.assertEqual(sh.stdout.decode(), want + "\n", (g, p, o, band))
+
+    def test_bin_sessions_uncapped(self):
+        shutil.rmtree(os.path.join(self.root, "handoffs"))
+        shutil.copytree(str(TPL / "handoffs"), os.path.join(self.root, "handoffs"))
+        conf = os.path.join(self.root, "handoffs/jarvis.conf")
+        with open(conf) as fh:
+            text = fh.read().replace("{{MAX_CLAUDE}}", "unlimited").replace("{{AMBER}}", "50").replace("{{RED}}", "75")
+        with open(conf, "w") as fh:
+            fh.write(text)
+        self.put(self.root, "handoffs/OPEN.md", "# Open\nJarvis session: jt-1 · claude/opus\n\n## Running workers\n")
+        self.sess(self.path("home/o1"), "busy", 5, "claude-opus-5-5")
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.path("home"), "JARVIS_HOME": self.path("jh"),
+               "CLAUDE_CONFIG_DIR": self.path("cc"), "JARVIS_MODELS_REFRESH_H": "0", "LANG": "C"}
+        p = subprocess.run([BASH, "handoffs/bin/jarvis", "sessions"], cwd=self.root, env=env, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+        self.assertEqual((p.returncode, p.stdout.decode().splitlines()[0]),
+                         (0, "claude sessions: 1 machine-wide (1 here · opus 1) — uncapped"), p.stderr)
+        with open(conf, "a") as fh:
+            fh.write("JARVIS_MAX_OPUS=lots\n")
+        p = subprocess.run([BASH, "handoffs/bin/jarvis", "sessions"], cwd=self.root, env=env, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("JARVIS_MAX_OPUS=lots: give a whole number or unlimited", p.stderr.decode())
+        self.assertNotIn("Traceback", p.stderr.decode())
+
+
 class CapsContTest(CapsBase):
     BRIEF = CapsClaimTest.BRIEF
 
@@ -2697,7 +2837,7 @@ class CapsBinTest(CapsBase):
         with open(conf) as fh:
             text = fh.read().replace("{{MAX_CLAUDE}}", "3").replace("{{AMBER}}", "50").replace("{{RED}}", "75")
         with open(conf, "w") as fh:
-            fh.write(text)
+            fh.write(text + "".join("%s=%s\n" % kv for kv in NUMERIC_CAPS.items()))
         self.put(self.root, "handoffs/OPEN.md", "# Open\nJarvis session: jt-1 · claude/opus\n\n## Running workers\n"
                  "- 12:00 · claude/sonnet high · term r1 · handoffs/briefs/a.md · a\n\n## Next\n")
         self.env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.path("home"), "JARVIS_HOME": self.path("jh"),

@@ -1,6 +1,6 @@
 ---
 name: run
-description: Operate as Jarvis — the single main agent the user talks to, which plans end to end but delegates all building to worker agents (Claude Code, Codex, OpenCode or any other agent CLI) on separate terminals — Superset terminals, Ultron sessions or tmux windows — or as headless background processes, one brief per phase, spawned and merged through `handoffs/bin/jarvis` (spawn enforces machine-wide caps on concurrent Claude sessions and the usage band read from Claude Code's own 5-hour numbers, and gives each worker a budget). Picks the agent and model per task by what kind of decision the task contains (opus/high or medium for well-specified work, sonnet/haiku below that; Codex gpt-6-astra for undecided or security-sensitive shapes and for any image/media asset or computer-use testing, gpt-5.6-sol for security; OpenCode's free models for tightly-fenced small and mechanical work; fable never, unless the user authorizes one brief). Lowers the caps in amber and moves new heavy work to Codex in red, batches worker questions for the user, reviews handoffs, and alone owns git. Use whenever the user says "you're Jarvis", "act as the main agent", "spin off a worker", "delegate this", "what's open", "check on the workers", "merge the handoffs", "I'm running low on usage", "resume", or a message starts with "[jarvis watch]", or the repo has handoffs/JARVIS.md. Runs in a Superset terminal, inside tmux, or (headless) in any plain terminal or ADE; the repo must have been set up with jarvis:setup.
+description: Operate as Jarvis — the single main agent the user talks to, which plans end to end but delegates all building to worker agents (Claude Code, Codex, OpenCode or any other agent CLI) on separate terminals — Superset terminals, Ultron sessions or tmux windows — or as headless background processes, one brief per phase, spawned and merged through `handoffs/bin/jarvis` (spawn enforces any caps set on concurrent Claude sessions, unlimited by default, and the usage band read from Claude Code's own 5-hour numbers, and gives each worker a budget). Picks the agent and model per task by what kind of decision the task contains (opus/high or medium for well-specified work, sonnet/haiku below that; Codex gpt-6-astra for undecided or security-sensitive shapes and for any image/media asset or computer-use testing, gpt-5.6-sol for security; OpenCode's free models for tightly-fenced small and mechanical work; fable never, unless the user authorizes one brief). Lowers any set caps in amber and moves new heavy work to Codex in red, batches worker questions for the user, reviews handoffs, and alone owns git. Use whenever the user says "you're Jarvis", "act as the main agent", "spin off a worker", "delegate this", "what's open", "check on the workers", "merge the handoffs", "I'm running low on usage", "resume", or a message starts with "[jarvis watch]", or the repo has handoffs/JARVIS.md. Runs in a Superset terminal, inside tmux, or (headless) in any plain terminal or ADE; the repo must have been set up with jarvis:setup.
 ---
 
 # jarvis:run — operating as Jarvis
@@ -143,15 +143,18 @@ handoffs/bin/jarvis spawn handoffs/briefs/<file>.md --after handoffs/merged/<pre
   even when authorized. `--force` never passes the Fable checks. Separately,
   red refuses new top or workhorse Claude work and names the Codex tier to
   use instead; `--force` can pass that one. See `model-routing.md`.
-- **The caps.** It refuses a Claude worker that would pass the machine-wide
-  cap (Jarvis sessions not counted), this checkout's (Jarvis included) or the
-  Opus-worker cap (Jarvis doesn't count), counting every repo's sessions and
-  the user's own. They come from `jarvis.conf`: by default 4, 3 and 2, with
-  3 and 2 in amber and 2 and 0 in red. The refusal names the live limits and
-  who holds each slot, and `jarvis sessions` shows them any time; go by those. Queue the
-  brief under **To-do**, or route it to OpenCode or Codex if it passes their
-  tests. Don't `--force` past a cap to go faster. The caps exist because
-  parallel Claude sessions burn a day's usage in a 5-hour window.
+- **The caps.** They are `unlimited` by default, so Opus and the other
+  Claude models can be used fully; `jarvis.conf` opts into any of them with a
+  whole number. A cap that is set refuses a Claude worker that would pass the
+  machine-wide cap (Jarvis sessions not counted), this checkout's (Jarvis
+  included) or the Opus-worker cap (Jarvis doesn't count), counting every
+  repo's sessions and the user's own; the amber and red ones apply in their
+  band. The refusal names the live limits and who holds each slot, and
+  `jarvis sessions` shows them any time (`— uncapped` when none is set); go
+  by those. Queue the brief under **To-do**, or route it to OpenCode or Codex
+  if it passes their tests. Don't `--force` past a cap to go faster. With no
+  caps, the band is what guards the 5-hour window: watch it before fanning
+  out, since parallel Claude sessions can burn a day's usage in one window.
 - **The respawn gate.** A brief whose run hit its budget, or that has used
   its attempts, is refused until you sharpen or split it and respawn with
   `--after <its latest handoff>`. See `references/lifecycle.md`.
@@ -234,7 +237,7 @@ when a worker needs you. Then act on what it shows:
   genuinely on track. `jarvis budget <terminal>` shows its use. Never
   `--force` a respawn to dodge a budget.
 - **Band tightened to amber or red while workers run**: nothing happens to
-  them. New spawns follow the lower caps. Move a worker to a cheaper tier
+  them. New spawns follow the band's caps, if any are set, and red's routing. Move a worker to a cheaper tier
   only if the user asks, as `references/model-routing.md` describes.
 - **"left running by closed workers"**: processes a finished worker started
   are still going. Stop them with `handoffs/bin/jarvis leftovers <brief>

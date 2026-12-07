@@ -434,7 +434,7 @@ $running"
   UN="$U/new" UDEL="$U/del" UHAND="$U/hand" UNOTE="$U/note"
   trap 'rm -rf "$U"' EXIT
   mkdir -p "$UN" && : > "$UDEL" && : > "$UHAND" && : > "$UNOTE" || die "can't make $U"
-  export P_MAX_CLAUDE=3 P_AMBER=50 P_RED=75
+  export P_MAX_CLAUDE=unlimited P_AMBER=50 P_RED=75
 
   # the template's managed blocks, which steps 2 and 5 put in the repo's files
   for f in AGENTS.md:agents-role AGENTS.md:agents-budget-lock CLAUDE.md:claude-lead-note handoffs/JARVIS.md:jarvis-merge-gate \
@@ -817,7 +817,7 @@ P_JARVIS_ONLY=$only
 P_VERIFY=$verify
 P_SHARED_FILES=$shared
 P_FREE_TIER_NEVER="credentials, production data or proprietary logic: third parties serve those models."
-P_MAX_CLAUDE=3 P_AMBER=50 P_RED=75
+P_MAX_CLAUDE=unlimited P_AMBER=50 P_RED=75
 
 say ""
 say "lead:    $lead"
@@ -883,7 +883,7 @@ left=$(grep -lE '\{\{[A-Z_]+\}\}' CLAUDE.md AGENTS.md handoffs/JARVIS.md handoff
 say ""
 say "Defaults taken (change them in the files named):"
 [ -z "$checks_note" ] || say "- $checks_note"
-say "- 3 Claude sessions at once here, Jarvis included; bands amber 50%, red 75% (handoffs/jarvis.conf)"
+say "- no cap on Claude sessions (JARVIS_MAX_CLAUDE=unlimited; a whole number opts into one); bands amber 50%, red 75% (handoffs/jarvis.conf)"
 say "- JARVIS_HOST=$host pins the host; empty it in handoffs/jarvis.conf to pick it per terminal"
 say "- only Jarvis: $only (handoffs/JARVIS.md, AGENTS.md)"
 say "- verification: $verify (handoffs/JARVIS.md, AGENTS.md)"

@@ -24,6 +24,7 @@ _DIGITS = re.compile(r"[0-9]+")
 _MODEL = re.compile(r"[a-z0-9._:-]+(\[[a-z0-9._:-]*\])?")
 _PROJ = re.compile(r"[^A-Za-z0-9]")
 _CLAUDE_M = re.compile(r".*· claude/([^ ]*)")  # sed's greedy s/.*· claude\/\([^ ]*\).*/\1/
+UNLIMITED = "unlimited"  # CAP_G, CAP_P or CAP_O with no cap set
 FIELDS = ("CAP_BAND", "CAP_G", "CAP_P", "CAP_O", "N_ALL", "N_HERE", "N_OPUS", "N_OPEN", "CAP_LINES", "CAP_IDLE", "CAP_JARVIS")
 
 
@@ -407,13 +408,31 @@ def band(br):
     return b if rc == 0 and b else "amber"
 
 
+def cap_limit(cfg, name):
+    """A cap setting: None when it is unlimited (unlimited, off or empty), else its whole number; 0 is a cap of 0."""
+    v = cfg.raw(name, "").strip().lower()
+    if v in ("unlimited", "off", ""):
+        return None
+    if not _DIGITS.fullmatch(v):
+        raise Die("%s=%s: give a whole number or unlimited" % (name, v))
+    return int(v)
+
+
+def _min_cap(a, b):
+    """The lower of two caps, None (unlimited) being the higher."""
+    if a is None or b is None:
+        return b if a is None else a
+    return min(a, b)
+
+
 def _open_model(line):
     m = _CLAUDE_M.match(line)
     return m.group(1) if m else None
 
 
 def cap_counts(ctx, cont="", br=None):
-    """CAP_BAND, the effective caps CAP_G (machine) CAP_P (this checkout) CAP_O (Opus), the counts
+    """CAP_BAND, the effective caps CAP_G (machine) CAP_P (this checkout) CAP_O (Opus), each a
+    whole number or "unlimited" (the default), the counts
     N_ALL N_HERE N_OPUS, N_OPEN (OPEN.md's, Jarvis included on Claude), CAP_LINES (the sessions
     that count, as rows), CAP_IDLE (the idle ones) and CAP_JARVIS (" <sid> " for each Jarvis
     coordinator session, any repo's). This checkout counts as whichever is higher: OPEN.md's
@@ -423,10 +442,11 @@ def cap_counts(ctx, cont="", br=None):
     cfg = ctx.config
     c = {"CAP_BAND": band(br or bridge.Bridge(ctx))}
     k = {"red": "RED_", "amber": "AMBER_"}.get(c["CAP_BAND"])
-    g, o = cfg.int("JARVIS_MAX_CLAUDE_GLOBAL"), cfg.int("JARVIS_MAX_OPUS")
-    c["CAP_G"] = min(cfg.int("JARVIS_%sGLOBAL" % k), g) if k else g  # a band never raises a cap set lower for green
-    c["CAP_O"] = min(cfg.int("JARVIS_%sOPUS" % k), o) if k else o
-    c["CAP_P"] = cfg.int("JARVIS_MAX_CLAUDE")
+    g, o = cap_limit(cfg, "JARVIS_MAX_CLAUDE_GLOBAL"), cap_limit(cfg, "JARVIS_MAX_OPUS")
+    if k:  # a band never raises a cap set lower for green
+        g, o = _min_cap(cap_limit(cfg, "JARVIS_%sGLOBAL" % k), g), _min_cap(cap_limit(cfg, "JARVIS_%sOPUS" % k), o)
+    p = cap_limit(cfg, "JARVIS_MAX_CLAUDE")
+    c["CAP_G"], c["CAP_O"], c["CAP_P"] = (UNLIMITED if v is None else v for v in (g, o, p))
     rows = claude_active(ctx, include_all=True)
     lines = [r for r in rows if r[4] != "idle"]
     c["CAP_LINES"], c["CAP_IDLE"] = lines, [r for r in rows if r[4] == "idle"]
@@ -471,9 +491,15 @@ def cap_counts(ctx, cont="", br=None):
 
 
 def cap_summary(c):
-    s = "%s of %s machine-wide (%s of %s here · opus %s of %s)" % (c["N_ALL"], c["CAP_G"], c["N_HERE"], c["CAP_P"],
-                                                                 c["N_OPUS"], c["CAP_O"])
-    return s if c["CAP_BAND"] == "green" else s + " — band %s caps" % c["CAP_BAND"]
+    """As lib/core.sh's cap_summary: "n of lim" per capped slot, "n" per unlimited one."""
+    def slot(n, lim):
+        return str(n) if lim == UNLIMITED else "%s of %s" % (n, lim)
+    g, p, o = (c[k] for k in ("CAP_G", "CAP_P", "CAP_O"))
+    s = "%s machine-wide (%s here · opus %s)" % (slot(c["N_ALL"], g), slot(c["N_HERE"], p), slot(c["N_OPUS"], o))
+    if (g, p, o) == (UNLIMITED,) * 3:
+        return s + " — uncapped"
+    banded = c["CAP_BAND"] != "green" and (g != UNLIMITED or o != UNLIMITED)
+    return s + " — band %s caps" % c["CAP_BAND"] if banded else s
 
 
 def cap_holders(rows):
@@ -529,13 +555,15 @@ def cmd_claim(ctx, args, br=None):
     c = cap_counts(ctx, cont, br)
     lines, jv, base = c["CAP_LINES"], c["CAP_JARVIS"], os.path.basename(ctx.open)
     notj = [r for r in lines if (" %s " % r[1]) not in jv]
+    def over(n, lim):  # an unlimited cap never refuses
+        return isinstance(lim, int) and n >= lim
     cap = None
-    if c["N_ALL"] >= c["CAP_G"]:
+    if over(c["N_ALL"], c["CAP_G"]):
         cap, n, lim, who = "machine-wide", c["N_ALL"], c["CAP_G"], cap_holders(notj)
-    elif c["N_HERE"] >= c["CAP_P"]:
+    elif over(c["N_HERE"], c["CAP_P"]):
         cap, n, lim = "this checkout", c["N_HERE"], c["CAP_P"]
         who = cap_holders([r for r in lines if r[2] == ctx.rootp]) + ["  %s: %s" % (base, lead_who(ctx))]
-    elif heavy(canon) and c["N_OPUS"] >= c["CAP_O"]:
+    elif heavy(canon) and over(c["N_OPUS"], c["CAP_O"]):
         cap, n, lim, who = "Opus", c["N_OPUS"], c["CAP_O"], cap_holders([r for r in notj if heavy(r[3])])
     if cap:
         b = c["CAP_BAND"]

@@ -1,13 +1,16 @@
 # shellcheck shell=bash
 # Sourced by bin/jarvis; not run on its own.
 # shellcheck disable=SC2034 # every setting here is read by bin/jarvis or another lib/*.sh
-JARVIS_MAX_CLAUDE=3      # Claude sessions at once in this checkout, Jarvis included (when it runs on Claude); Codex/OpenCode/agy don't count
-JARVIS_MAX_CLAUDE_GLOBAL=4  # active Claude sessions on the whole machine, any repo, the user's own included; Jarvis sessions don't count
-JARVIS_MAX_OPUS=2        # of those, Opus workers (or Fable, or a model that can't be told); Jarvis doesn't count
-JARVIS_AMBER_GLOBAL=3    # the machine-wide cap in the amber band (Jarvis sessions don't count)
-JARVIS_AMBER_OPUS=2      # the Opus cap in amber (Jarvis doesn't count)
-JARVIS_RED_GLOBAL=2      # the machine-wide cap in red
-JARVIS_RED_OPUS=0        # the Opus cap in red: no new Opus work
+# The Claude session caps: unlimited (the default; off or empty too) or a whole number, which
+# opts into that cap (0 included: none at all). The Fable gate and the red band's routing of
+# new Opus and Fable work to Codex (lib/spawn.sh) hold whatever they are.
+JARVIS_MAX_CLAUDE=unlimited         # Claude sessions at once in this checkout, Jarvis included (when it runs on Claude); Codex/OpenCode/agy don't count
+JARVIS_MAX_CLAUDE_GLOBAL=unlimited  # active Claude sessions on the whole machine, any repo, the user's own included; Jarvis sessions don't count
+JARVIS_MAX_OPUS=unlimited           # of those, Opus workers (or Fable, or a model that can't be told); Jarvis doesn't count
+JARVIS_AMBER_GLOBAL=unlimited       # the machine-wide cap in the amber band (Jarvis sessions don't count); a band never raises a lower green cap
+JARVIS_AMBER_OPUS=unlimited         # the Opus cap in amber (Jarvis doesn't count)
+JARVIS_RED_GLOBAL=unlimited         # the machine-wide cap in red
+JARVIS_RED_OPUS=unlimited           # the Opus cap in red (spawn sends new Opus work to Codex in red anyway, unless --force)
 JARVIS_ACTIVE_MIN=10     # a session busy, or updated this many minutes ago, is active; idle ones don't count
 JARVIS_PENDING_SEC=180   # a spawn counts this long, or until its session record appears
 JARVIS_AMBER=50          # 5-hour % that turns the band amber

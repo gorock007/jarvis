@@ -317,16 +317,16 @@ thresholds are in `handoffs/jarvis.conf`.
 
 | Band | Routing and caps |
 | --- | --- |
-| **Green: under `JARVIS_AMBER`% (50 by default), and not on pace to use the window** | The table above, unchanged. Light and trivial work still prefers OpenCode, because free work is free in every band. Caps by default (jarvis.conf): 4 machine-wide (Jarvis sessions not counted), 3 here, 2 Opus workers (section 5). |
-| **Amber: `JARVIS_AMBER`% and over, burning fast, a reading that is missing or stale, or 7-day at 80%+** | Caps drop to the amber values, by default (jarvis.conf) **3 machine-wide and 2 Opus workers** (Jarvis sessions not counted in either). Fable stays unavailable unless authorized, as in every band. Light and trivial tiers are unchanged. agy `gemini-4-neon-high` is an overflow option beside Codex. Jarvis keeps its model. |
-| **Red: `JARVIS_RED`% (75 by default) and over, about to run out, a usage-limit message in a worker, a failed Claude spawn, or 7-day at 95%+** | Caps drop to the red values, by default (jarvis.conf) **2 machine-wide and no new Opus**. New top-tier and workhorse briefs go to **Codex** (`gpt-6-astra` / `gpt-5.6-sol`). Claude Code is kept for Jarvis and for workers already in flight. Fable is refused even when authorized. Anything OpenCode can safely take, it takes. agy `gemini-4-neon-high` is an overflow option beside Codex. Tell the user plainly that you've moved the fleet and why. |
+| **Green: under `JARVIS_AMBER`% (50 by default), and not on pace to use the window** | The table above, unchanged. Light and trivial work still prefers OpenCode, because free work is free in every band. Claude session caps are `unlimited` by default; any set in jarvis.conf apply (section 5). |
+| **Amber: `JARVIS_AMBER`% and over, burning fast, a reading that is missing or stale, or 7-day at 80%+** | Caps drop to the amber values where jarvis.conf sets them (`JARVIS_AMBER_GLOBAL`, `JARVIS_AMBER_OPUS`; `unlimited` by default, Jarvis sessions not counted in either). Fable stays unavailable unless authorized, as in every band. Light and trivial tiers are unchanged. agy `gemini-4-neon-high` is an overflow option beside Codex. Jarvis keeps its model. |
+| **Red: `JARVIS_RED`% (75 by default) and over, about to run out, a usage-limit message in a worker, a failed Claude spawn, or 7-day at 95%+** | Caps drop to the red values where jarvis.conf sets them (`JARVIS_RED_GLOBAL`, `JARVIS_RED_OPUS`; `unlimited` by default). Whatever the caps, new top-tier and workhorse briefs go to **Codex** (`gpt-6-astra` / `gpt-5.6-sol`). Claude Code is kept for Jarvis and for workers already in flight. Fable is refused even when authorized. Anything OpenCode can safely take, it takes. agy `gemini-4-neon-high` is an overflow option beside Codex. Tell the user plainly that you've moved the fleet and why. |
 
 The band fails closed. **No reading, an unreadable one, or one older than
 `JARVIS_STALE_MIN` (30) minutes whose window hasn't reset reads as amber**,
 and the explanation says "unknown" or "stale". A reading whose window has
 since reset counts as green only when it is under 5 hours old. So a repo
 whose statusline isn't wired up, or a machine nobody has used for a day, gets
-the amber caps until a fresh reading arrives. Fix the cause (section below)
+amber (and any amber caps set) until a fresh reading arrives. Fix the cause (section below)
 rather than writing the band in by hand.
 
 **Burn rate.** The band also looks at how fast the 5-hour percentage is
@@ -339,7 +339,7 @@ band` shows it as `burning 18 pts/20 min (100% in 26 min)`.
 
 Never kill a worker mid-edit: its work is uncommitted in the shared
 checkout and would be lost. A band change doesn't touch running workers. If
-the caps are now exceeded, new spawns wait. If the user wants a running
+caps set in jarvis.conf are now exceeded, new spawns wait. If the user wants a running
 worker moved to a cheaper tier (and in the rare case of a running authorized
 `fable` worker):
 
@@ -393,18 +393,26 @@ actual pace.
 
 ## 5. The Claude caps (separate from usage)
 
-`jarvis spawn` refuses a Claude worker that would put the machine past any of
-three caps (`handoffs/jarvis.conf`). The numbers below are the defaults;
-`jarvis sessions` and spawn's refusal show the live ones.
+There are three caps (`handoffs/jarvis.conf`), and every one is `unlimited`
+by default, so Jarvis and its workers can use Opus and the other Claude
+models fully, in one repo or many. A whole number opts into a cap (`0`
+included: none at all; `off` or empty mean unlimited too). Once one is set,
+`jarvis spawn` refuses a Claude worker that would put the machine past it.
+`jarvis sessions` and `jarvis status` show the live counts and limits:
+`n of limit` for a cap that is set, `n` alone for one that isn't, and
+`— uncapped` when none is.
 
 | Cap | Green | Amber | Red | Setting |
 | --- | --- | --- | --- | --- |
-| Active Claude sessions, **machine-wide**, every repo and the user's own included, Jarvis sessions not counted | 4 | 3 | 2 | `JARVIS_MAX_CLAUDE_GLOBAL` |
-| Sessions in **this checkout**, Jarvis included | 3 | 3 | 3 | `JARVIS_MAX_CLAUDE` |
-| **Opus workers**, Jarvis doesn't count (Fable and a model that can't be told count too) | 2 | 2 | 0 | `JARVIS_MAX_OPUS` |
+| Active Claude sessions, **machine-wide**, every repo and the user's own included, Jarvis sessions not counted | unlimited | unlimited | unlimited | `JARVIS_MAX_CLAUDE_GLOBAL` |
+| Sessions in **this checkout**, Jarvis included | unlimited | unlimited | unlimited | `JARVIS_MAX_CLAUDE` |
+| **Opus workers**, Jarvis doesn't count (Fable and a model that can't be told count too) | unlimited | unlimited | unlimited | `JARVIS_MAX_OPUS` |
 
 The amber and red values are `JARVIS_AMBER_GLOBAL`, `JARVIS_AMBER_OPUS`,
-`JARVIS_RED_GLOBAL` and `JARVIS_RED_OPUS`.
+`JARVIS_RED_GLOBAL` and `JARVIS_RED_OPUS`. The caps before December 7, as an
+example of opt-in values: 4 / 3 / 2 machine-wide, 3 per checkout, 2 / 2 / 0
+Opus. The caps never touch the Fable gate, and red sends new top and
+workhorse work to Codex whatever they are.
 
 A session counts while it is busy or was active in the last
 `JARVIS_ACTIVE_MIN` (10) minutes. This checkout's Jarvis and running workers
@@ -421,8 +429,9 @@ session open more than 8 hours, which the user may want to close.
 `jarvis status` shows the same summary in one line. **Jarvis never stops a
 session it didn't spawn**, and never stops one to make room.
 
-The cap is about the 5-hour window, not about any one task. Eleven sessions
-at once is how a window ran out in two and a half hours. At a cap, the
+A cap is about the 5-hour window, not about any one task. Eleven sessions
+at once is how a window ran out in two and a half hours; with no caps set,
+watch the band before fanning out. At a cap, the
 refusal names the cap, its count and limit, and each session that holds a
 slot. The next brief either waits under **To-do**, or goes to the agent
 whose test it passes: OpenCode for fenced light or mechanical work, agy for

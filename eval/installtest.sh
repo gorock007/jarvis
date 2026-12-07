@@ -164,7 +164,8 @@ check "exit 0" $RC
 said "agents: claude codex agy opencode" && said "hosts:  superset ultron rex tmux headless"; check "prints the agents and hosts it found" $?
 conf JARVIS_LEAD_AGENT=claude && grep -q '^JARVIS_LEAD_MODEL=claude-opus-5-5 ' "$R/handoffs/jarvis.conf" && conf JARVIS_HOST=superset; check "jarvis.conf: lead claude/claude-opus-5-5, host superset" $?
 said "claude-opus-5-5 (recommended)"; check "the model is shown as recommended" $?
-conf JARVIS_MAX_CLAUDE=3 && conf JARVIS_AMBER=50 && conf JARVIS_RED=75; check "jarvis.conf: the setup skill's defaults for the caps and bands" $?
+conf JARVIS_MAX_CLAUDE=unlimited && conf JARVIS_AMBER=50 && conf JARVIS_RED=75; check "jarvis.conf: the setup skill's defaults for the caps (unlimited) and bands" $?
+said "- no cap on Claude sessions (JARVIS_MAX_CLAUDE=unlimited; a whole number opts into one)"; check "…and the summary says the caps are off by default" $?
 grep -qF '`npm test`' "$R/CLAUDE.md" && grep -qF '`npm test`' "$R/AGENTS.md"; check "checks inferred from package.json: npm test, in CLAUDE.md and AGENTS.md" $?
 ! grep -rlE '\{\{[A-Z_]+\}\}' "$R" --exclude-dir=.git | grep -q .; check "no {{placeholder}} left anywhere" $?
 grep -q '^# Working in repo [0-9]* as a worker' "$R/AGENTS.md" && grep -q '^# Jarvis in repo [0-9]*$' "$R/handoffs/JARVIS.md"; check "the project name is the folder's" $?

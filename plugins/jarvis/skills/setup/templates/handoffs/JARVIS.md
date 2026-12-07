@@ -81,22 +81,24 @@ on another agent".
   that one brief by typing `handoffs/bin/jarvis fable allow <brief>` in their
   own terminal, once. `spawn` refuses it otherwise, `--force` included. A
   brief that came back with questions doesn't move up a tier.
-- **Caps:** `jarvis.conf` sets them: Claude sessions machine-wide
+- **Caps:** `jarvis.conf` may set them: Claude sessions machine-wide
   (`JARVIS_MAX_CLAUDE_GLOBAL`; every repo, the user's own included, Jarvis
   sessions not counted), in this checkout (`JARVIS_MAX_CLAUDE`, Jarvis
-  included) and Opus workers (`JARVIS_MAX_OPUS`, Jarvis doesn't count); by
-  default 4, 3 and 2. `jarvis sessions` shows the live limits and who holds
-  each slot, and `jarvis spawn` refuses past any of them, naming the cap.
+  included) and Opus workers (`JARVIS_MAX_OPUS`, Jarvis doesn't count). Each
+  is `unlimited` by default; a whole number opts into it. `jarvis sessions`
+  shows the live counts and limits (`— uncapped` when none is set), and
+  `jarvis spawn` refuses past a cap that is set, naming it.
   Go by those, not by numbers written here. Queue the brief under **To-do**
   or route it to OpenCode or Codex, which don't count. `--force` passes the
   caps and is logged: only when the user told you to spend.
 - **Band** comes from the machine-wide statusline reading. It's amber at
   `JARVIS_AMBER`%, when the burn rate is on pace to use the whole 5-hour
   window, or when the reading is missing or stale. It's red at `JARVIS_RED`%
-  or on a limit message. `jarvis spawn` enforces both: amber lowers the caps
-  to `JARVIS_AMBER_GLOBAL` machine-wide and `JARVIS_AMBER_OPUS` Opus, and red
-  to `JARVIS_RED_GLOBAL` and `JARVIS_RED_OPUS` (by default 3 and 2, then 2
-  and 0), with new top and workhorse work going to Codex. `jarvis band` shows
+  or on a limit message. `jarvis spawn` enforces both: amber caps
+  sessions at `JARVIS_AMBER_GLOBAL` machine-wide and `JARVIS_AMBER_OPUS` Opus,
+  and red at `JARVIS_RED_GLOBAL` and `JARVIS_RED_OPUS` (all `unlimited` by
+  default; a band never raises a lower green cap), and red sends new top and
+  workhorse work to Codex whatever the caps. `jarvis band` shows
   the band now.
 - **Overlap:** `jarvis spawn` warns when the new brief's `- May touch:` row
   meets a running worker's, or can't be read (`JARVIS_OVERLAP=refuse` makes
