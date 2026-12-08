@@ -267,8 +267,11 @@ and after an upgrade, and nothing here installs or runs `vision`.
    run `jarvis hook pretool` and add `Bash` to its `matcher`
    (`Agent|Task|Edit|Write|MultiEdit|Bash`), so Vision's guard sees Bash
    calls. Append `|Bash` to a matcher you changed yourself; leave one
-   that already lists `Bash` or matches every tool (`*`) as it is. Every
-   other group and hook stays as it is.
+   that already lists `Bash` or matches every tool (`*`, `.*` or empty)
+   as it is. If that group also holds hooks of your own, leave it
+   untouched and add a separate group instead, matcher `Bash`, holding
+   only the `jarvis hook pretool` hook, so your hooks don't start
+   running on Bash. Every other group and hook stays as it is.
 3. Append the template's commented `JARVIS_VISION*` block to
    `handoffs/jarvis.conf` (`JARVIS_VISION=0`, `JARVIS_VISION_RECALL=1`,
    `JARVIS_VISION_RECALL_TOKENS=350`, `JARVIS_VISION_BIN=`), keeping every

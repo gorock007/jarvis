@@ -68,8 +68,16 @@ when you need to know what a file is for, or what a step must leave behind.
     which Claude session runs in each terminal, and the statusline tap
   - installs the Fable guard (`PreToolUse` on `Agent|Task|Edit|Write|MultiEdit|Bash`,
     `jarvis hook pretool`), which denies a Fable subagent and any edit that
-    lets Fable into a settings allowlist, and, with Vision on, an agent's
-    Bash call that reviews or promotes a Vision rule
+    lets Fable into a settings allowlist. On Bash it is also Vision's guard,
+    which runs whether or not Vision is on: in every session it denies a
+    command that runs `vision review`, `vision promote` or `vision teach
+    --scope personal` (only the user runs those) and any `python -m vision`
+    (agents use the isolated launcher); in a worker's session it also
+    denies `vision approve`, `reject`, `edit`, `correct` and `feedback
+    queue`, which only Jarvis runs. It strips quotes so `bash -c` or a
+    `jarvis send` text can't slip one past it, so quoted text counts too:
+    `git commit -m "… vision promote …"` or `grep -rn "vision promote"` is
+    denied as well
   - installs the worker event hooks (`UserPromptSubmit`, `Stop`,
     `Notification`, `SessionEnd` → `jarvis hook event`), which tell Jarvis a
     worker's state; they act only for a worker (`JARVIS_ROLE=worker` from
