@@ -351,6 +351,7 @@ suite "bin/jarvis git-ignored handoffs, agy and non-Claude leads (eval/selftest-
 suite "bin/jarvis watch fast paths (eval/selftest-fastpath.sh)" selftest-fastpath.sh fastpath     # [35]
 suite "telemetry ledger and producers (eval/telemetrytest.sh)" telemetrytest.sh telemetry          # [35]
 suite "core_py (eval/core_py_test.py)" core_py_test.py core_py                                    # [35]
+suite "vision capture and Bash guard (eval/visiontest.sh)" visiontest.sh vision                   # [30]
 suite "bin/jarvis hook events (eval/selftest-events.sh)" selftest-events.sh events                # [25]
 suite "spawn overlap (eval/selftest-overlap.sh)" selftest-overlap.sh overlap                      # [25]
 suite "watch wake delivery (eval/waketest.sh)" waketest.sh wake                                   # [20]

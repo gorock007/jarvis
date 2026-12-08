@@ -4,7 +4,8 @@
 # and missing ones: the disabled baseline (acceptance test 1), feedback capture from a
 # Claude Jarvis (hook prompt) and an agy Jarvis (hook lead working) with its skips and the
 # idle guard's resend (3), hook isolation when vision is missing, slow or failing (4), the
-# `jarvis vision` pass-through, and the PreToolUse Bash guard on Vision's user-only
+# `jarvis vision` pass-through, where vision is found with JARVIS_VISION_BIN unset (PATH,
+# then ~/.local/bin), and the PreToolUse Bash guard on Vision's user-only
 # commands (7, the hook part), on its Jarvis-only ones in a worker's session and on
 # python -m vision. No model, no network, no real vision.
 #
@@ -133,6 +134,25 @@ VLINE='Vision: this message was queued as feedback — if it states a reusable j
   sp=$(cat "$tmp/slow.pid" 2>/dev/null); [ -z "$sp" ] || ! kill -0 "$sp" 2>/dev/null; check "…and the slow vision is stopped, not left running" $?
   vconf "JARVIS_VISION=1" "JARVIS_VISION_BIN=$st/vision-ok"
 
+  echo "where vision is found (JARVIS_VISION_BIN unset)"
+  vconf "JARVIS_VISION=1"
+  # this PATH with any real vision's folder left out, so only the stubs below are found;
+  # each records which one ran, and the Vision line prints only when the capture returned 0
+  np=$(printf '%s' "$PATH" | tr ':' '\n' | while IFS= read -r d; do [ -x "$d/vision" ] || printf '%s:' "$d"; done); np=${np%:}
+  mkdir -p "$tmp/onpath" "$HOME/.local/bin"
+  printf '#!/bin/sh\necho path >> "%s"\nexec "%s" "$@"\n' "$tmp/found" "$st/vision-ok" > "$tmp/onpath/vision"
+  printf '#!/bin/sh\necho home >> "%s"\nexec "%s" "$@"\n' "$tmp/found" "$st/vision-ok" > "$HOME/.local/bin/vision"
+  chmod +x "$tmp/onpath/vision" "$HOME/.local/bin/vision"
+  out=$(PATH="$tmp/onpath:$np" hp "Prefer small PRs."); [ "$out" = "$VLINE" ] && [ "$(cat "$tmp/found")" = path ] && last_in_is "Prefer small PRs."
+  check "vision on PATH first, before ~/.local/bin/vision" $?
+  rm -f "$tmp/found"
+  out=$(PATH=$np hp "Prefer small PRs."); [ "$out" = "$VLINE" ] && [ "$(cat "$tmp/found")" = home ]; check "…else ~/.local/bin/vision" $?
+  rm -f "$tmp/found" "$HOME/.local/bin/vision"; n=$(calls)
+  out=$(PATH=$np hp "Prefer small PRs."); rc=$?
+  [ "$rc" = 0 ] && [ -z "$out" ] && [ "$(calls)" = "$n" ] && [ ! -e "$tmp/found" ]; check "…neither: nothing runs, no line, exit 0" $?
+  rm -f "$tmp"/calls/*
+  vconf "JARVIS_VISION=1" "JARVIS_VISION_BIN=$st/vision-ok"
+
   echo "the Bash guard (acceptance test 7, hook part), Vision off"
   vconf
   hk() { jq -nc --arg c "$1" '{session_id: "s", tool_name: "Bash", tool_input: {command: $c}}' | $J hook pretool; }
@@ -151,7 +171,7 @@ VLINE='Vision: this message was queued as feedback — if it states a reusable j
   for c in 'vision pending' 'vision recall --task "webhook retries"' 'vision show 3f2a' 'vision status --json' \
     'vision propose --from-feedback abc --statement "always review diffs before merge"' 'vision teach --statement x' \
     'vision teach --statement x --scope project' 'handoffs/bin/jarvis vision pending' 'jarvis send term-2 "run vision pending"' \
-    'cd ~/Developer/Vision && git status' 'grep -rn promote vision/' 'git log --oneline' 'python3 -m unittest discover -s tests'; do
+    'cd ~/src/vision && git status' 'grep -rn promote vision/' 'git log --oneline' 'python3 -m unittest discover -s tests'; do
     out=$(hk "$c"); [ $? = 0 ] && [ -z "$out" ]; check "allows: $c" $?
   done
   # Jarvis-only commands (audit F10): denied in a worker's session, Jarvis's own keeps them;
@@ -159,7 +179,7 @@ VLINE='Vision: this message was queued as feedback — if it states a reusable j
   reason() { jq -e --arg w "$1" '.hookSpecificOutput | .hookEventName == "PreToolUse" and .permissionDecision == "deny" and (.permissionDecisionReason | test($w))' >/dev/null; }
   wk() { SUPERSET_TERMINAL_ID=worker-t hk "$1"; }
   for c in 'vision approve 3f2a --relay y' 'vision reject 3f2a' 'vision edit 3f2a --statement x' 'vision correct 3f2a --statement x' \
-    'vision feedback queue --session-id x' 'printf "Gorock: vendor deps" | vision --json feedback queue --session-id x' 'vision feedback --json queue --session-id x' \
+    'vision feedback queue --session-id x' 'printf "note: vendor deps" | vision --json feedback queue --session-id x' 'vision feedback --json queue --session-id x' \
     'handoffs/bin/jarvis vision approve 3f2a --relay y' '~/.local/bin/vision --repo-root /tmp/x reject 3f2a' "bash -c 'vision approve x'" \
     'git status && VISION Correct 3f2a'; do
     wk "$c" | reason "Only Jarvis runs"; check "a worker is denied: $c" $?
@@ -189,12 +209,12 @@ VLINE='Vision: this message was queued as feedback — if it states a reusable j
   xk 'vision approve x' other-s | reason "Only Jarvis runs"; check "…another session there is denied" $?
   cp "$tmp/OPEN.md.bak" handoffs/OPEN.md; rm -f handoffs/.jarvis/lead.external.json
   for c in 'python3 -m vision status' 'python -m vision --json pending' 'python3 -I -m vision status' 'python3 -Im vision status' \
-    'python3 -mvision.cli status' '/usr/bin/python3.12 -X dev -m vision status' 'cd ~/Developer/Vision && PYTHONPATH=. python3 -B -m vision recall --task x' \
+    'python3 -mvision.cli status' '/usr/bin/python3.12 -X dev -m vision status' 'cd ~/src/vision && PYTHONPATH=. python3 -B -m vision recall --task x' \
     "bash -c 'python3 -m vision status'"; do
     hk "$c" | reason "launcher"; check "denies in Jarvis's session: $c" $?
     wk "$c" | reason "launcher"; check "…and in a worker's" $?
   done
-  for c in 'python3 -m pytest -m vision' 'python3 script.py -m vision' 'python3 -m unittest tests.test_vision' '~/Developer/Vision/bin/vision status'; do
+  for c in 'python3 -m pytest -m vision' 'python3 script.py -m vision' 'python3 -m unittest tests.test_vision' '~/src/vision/bin/vision status'; do
     out=$(wk "$c"); [ $? = 0 ] && [ -z "$out" ]; check "allows: $c" $?
   done
   [ "$(calls)" = 0 ]; check "…the guard never runs vision" $?
