@@ -468,6 +468,76 @@ inst "$F" --upgrade
 oldrepo "$F"; rm "$R/handoffs/bin/jev.sh"; commit "no Jev"; inst "$F" --upgrade
 [ $RC = 0 ] && [ ! -e "$R/handoffs/bin/jev.sh" ] && said "jev.sh isn't there"; check "a repo set up without Jev doesn't get jev.sh" $?
 
+echo "--upgrade from 1.4: Vision's Bash matcher and keys, the repo's own settings kept (AT14)"
+JM='Agent|Task|Edit|Write|MultiEdit'   # 1.4.1's matcher for jarvis hook pretool
+# v141repo <fakes> [matcher]: a fresh install made to look like one set up with jarvis 1.4.1
+# and since used: the pretool group's matcher [matcher] (1.4.1's), between two hooks of the
+# user's own; settings, jarvis.conf values, handoffs, briefs and OPEN.md lines of its own;
+# no Vision keys in jarvis.conf
+v141repo() {
+  newrepo "Makefile=test:"; inst "$1" --yes --host tmux || return 1
+  jq --arg m "${2:-$JM}" '.model = "opus" | .env.MINE = "1" | .permissions.allow += ["Bash(ls)"]
+    | .hooks.PreToolUse = [{matcher: "Bash", hooks: [{type: "command", command: "bash-guard"}]}]
+        + [.hooks.PreToolUse[] | .matcher = $m]
+        + [{matcher: "Write", hooks: [{type: "command", command: "write-guard", timeout: 5}]}]' \
+    "$R/.claude/settings.json" > "$tmp/s.json" && mv "$tmp/s.json" "$R/.claude/settings.json"
+  awk 'BEGIN { RS = ""; ORS = "\n\n" } !/JARVIS_VISION/' "$R/handoffs/jarvis.conf" \
+    | sed -e 's/^JARVIS_MAX_CLAUDE=unlimited/JARVIS_MAX_CLAUDE=3/' -e 's/^JARVIS_AMBER=50/JARVIS_AMBER=45/' \
+          -e 's/^JARVIS_PLUGIN_VERSION=.*/JARVIS_PLUGIN_VERSION=1.4.1/' > "$tmp/c.conf"
+  printf 'JARVIS_LOCK_e2e="host 2"   # our own suite\n' >> "$tmp/c.conf"; mv "$tmp/c.conf" "$R/handoffs/jarvis.conf"
+  printf '# Ship the logo\nstatus: done\n' > "$R/handoffs/2026-12-01-1200-logo.md"
+  printf '# Ship the logo\nworker: claude\n' > "$R/handoffs/briefs/2026-12-01-1100-logo.md"
+  printf '# merged note\n' > "$R/handoffs/merged/2026-11-30-0900-old.md"
+  printf -- '- 2026-12-01 · decide the logo colour\n' >> "$R/handoffs/OPEN.md"
+  commit "set up with jarvis 1.4.1, then used"
+}
+pre() { jq -c '[.hooks.PreToolUse[] | {m: .matcher, c: [.hooks[].command]}]' "$R/.claude/settings.json"; }
+kept() { (cd "$R" && find AGENTS.md CLAUDE.md handoffs/JARVIS.md handoffs/OPEN.md handoffs/briefs handoffs/merged handoffs/log handoffs/*.md -type f 2>/dev/null | LC_ALL=C sort | xargs cksum) }
+FV=$(fakes claude tmux vision)
+v141repo "$FV"; ! grep -q JARVIS_VISION "$R/handoffs/jarvis.conf" && [ "$(jq -r '.hooks.PreToolUse[1].matcher' "$R/.claude/settings.json")" = "$JM" ] && [ -z "$(git_list)" ]
+check "the 1.4.1 fixture: no Vision keys, the old matcher, committed" $?
+s0=$(jq -S 'del(.hooks.PreToolUse)' "$R/.claude/settings.json"); p0=$(pre); k0=$(kept); h0=$(git -C "$R" rev-parse HEAD)
+g0=$(git -C "$R" config --local --list; ls "$R/.git/hooks")
+inst "$FV" --upgrade
+[ $RC = 0 ]; check "--upgrade: exit 0" $?
+[ "$(jq -r '.hooks.PreToolUse[1].matcher' "$R/.claude/settings.json")" = "$JM|Bash" ]; check "(a) the pretool group's matcher widened: $JM|Bash" $?
+[ "$(pre)" = "$(printf '%s\n' "$p0" | jq -c '.[1].m += "|Bash"')" ]; check "(b) the user's Bash and Write groups untouched, the pretool group's hooks too" $?
+[ "$(jq -S 'del(.hooks.PreToolUse)' "$R/.claude/settings.json")" = "$s0" ]; check "(e) every other setting as it was (model, env, permissions, other hooks, statusline)" $?
+conf JARVIS_MAX_CLAUDE=3 && conf JARVIS_AMBER=45 && conf 'JARVIS_LOCK_e2e="host 2"   # our own suite' && conf "JARVIS_PLUGIN_VERSION=$VER"; check "(d) jarvis.conf: its own values kept, the version marker $VER" $?
+rc=0; for k in JARVIS_VISION JARVIS_VISION_RECALL JARVIS_VISION_RECALL_TOKENS JARVIS_VISION_BIN; do
+  [ "$(grep -cE "^# $k=" "$R/handoffs/jarvis.conf")" = 1 ] || { echo "    $k"; rc=1; }
+done; check "(d) …the commented Vision block appended, each key once" $rc
+! grep -qE '^[[:space:]]*(export[[:space:]]+)?JARVIS_VISION[A-Z_]*=' "$R/handoffs/jarvis.conf" \
+  && v=$(cd "$R" && sh -c '. handoffs/jarvis.conf; printf %s "${JARVIS_VISION-unset}"') && [ "$v" = unset ]; check "Vision stays off: no JARVIS_VISION line set, the conf sources without one" $?
+! grep -q '^vision' "$FAKE_LOG" && [ -z "$(find "$R" -name vision -not -path '*/.git/*' -type f)" ]; check "no vision binary called or installed" $?
+[ "$(kept)" = "$k0" ]; check "(e) handoffs, briefs, merged notes, OPEN.md, JARVIS.md, CLAUDE.md, AGENTS.md: byte for byte" $?
+[ "$(git -C "$R" rev-parse HEAD)" = "$h0" ] && [ "$(git -C "$R" config --local --list; ls "$R/.git/hooks")" = "$g0" ]; check "(e) git: nothing committed, no git config or hook changed" $?
+[ "$(changed_list)" = "$(git_list)" ] && changed_list | grep -qx .claude/settings.json && changed_list | grep -qx handoffs/jarvis.conf; check "…the file list exact, settings.json and jarvis.conf in it" $?
+hj='{"session_id":"s1","tool_name":"Agent","tool_input":{"model":"claude-fable-5-1","prompt":"x"}}'
+printf '%s' "$hj" | J hook pretool 2>/dev/null | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null; check "(e) gates: the Fable guard still denies a Fable subagent" $?
+o=$(printf '%s' '{"tool_name":"Bash","tool_input":{"command":"ls"}}' | J hook pretool 2>&1); [ $? = 0 ] && [ -z "$o" ]; check "…and a plain Bash call through the widened matcher passes, silent" $?
+commit "upgraded"; before=$(sums); inst "$FV" --upgrade
+[ $RC = 0 ] && said "changed: nothing" && [ "$(sums)" = "$before" ] && [ -z "$(git_list)" ]; check "(c) a second upgrade changes nothing: no second |Bash, no second Vision block" $?
+
+v141repo "$FV" "$JM|BashOutput"; p0=$(pre); inst "$FV" --upgrade
+[ $RC = 0 ] && [ "$(pre)" = "$(printf '%s\n' "$p0" | jq -c '.[1].m += "|Bash"')" ]; check "(b) a matcher the user customised (…|BashOutput): |Bash appended, BashOutput isn't Bash; the other groups untouched" $?
+v141repo "$FV" "Bash|$JM"; p0=$(pre); inst "$FV" --upgrade
+[ $RC = 0 ] && [ "$(pre)" = "$p0" ] && ! changed_list | grep -qx .claude/settings.json; check "(c) a matcher that already has Bash, in any place: settings.json not changed" $?
+v141repo "$FV" "*"; p0=$(pre); inst "$FV" --upgrade
+[ $RC = 0 ] && [ "$(pre)" = "$p0" ]; check "…nor one that matches every tool (*)" $?
+# the pretool hook sharing a group with a hook of the user's (the merge puts it into a user
+# group with the same matcher): that group keeps its matcher, so the user's hook never starts
+# firing on Bash; the pretool hook alone goes into a Bash group of its own (review of vision-03)
+v141repo "$FV"
+jq '.hooks.PreToolUse[1].hooks = [{type: "command", command: "my-guard"}] + .hooks.PreToolUse[1].hooks' \
+  "$R/.claude/settings.json" > "$tmp/s.json" && mv "$tmp/s.json" "$R/.claude/settings.json" && commit "a hook of our own beside jarvis's"
+p0=$(pre); inst "$FV" --upgrade
+[ $RC = 0 ] && [ "$(pre)" = "$(printf '%s\n' "$p0" | jq -c '. + [{m: "Bash", c: [.[1].c[1]]}]')" ] \
+  && jq -e '.hooks.PreToolUse[-1].hooks == [.hooks.PreToolUse[1].hooks[1]]' "$R/.claude/settings.json" >/dev/null
+check "a group holding the user's hook and the pretool hook: left as it was, a Bash group of the pretool hook alone added" $?
+commit "upgraded"; before=$(sums); inst "$FV" --upgrade
+[ $RC = 0 ] && said "changed: nothing" && [ "$(sums)" = "$before" ]; check "…and a second upgrade adds no second Bash group" $?
+
 echo "--upgrade refusals (nothing written)"
 newrepo "x=1"; before=$(sums); inst "$F" --upgrade
 [ $RC = 1 ] && said "not set up: run without --upgrade" && [ "$(sums)" = "$before" ] && no_stage; check "no handoffs/JARVIS.md: not set up" $?

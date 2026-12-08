@@ -222,6 +222,20 @@ settings_merge() { # .claude/settings.json and the template merged into $merged;
               else ([range(length) as $k | select(.[$k].matcher == $g.matcher) | $k] | first) as $i
                 | if $i == null then . + [$g | .hooks = [$h]] else .[$i].hooks += [$h] end
               end)))
+      # a hook already there kept its matcher above: Vision'"'"'s guard needs jarvis hook pretool
+      # on Bash too. A group whose matcher misses Bash (not one of its alternatives, nor a
+      # match-all) gets |Bash when every hook in it is Jarvis'"'"'s; one holding the user'"'"'s own
+      # hooks is left alone, and a Bash group of the pretool hook alone is added, once
+      | def jh($re): (.command | type) == "string" and (.command | test("(^|/)handoffs/bin/jarvis hook " + $re));
+        def bashless: (.matcher | type) == "string" and (.matcher | IN("", "*", ".*") | not)
+                      and (.matcher | split("|") | index(["Bash"]) == null);
+        .hooks.PreToolUse |= (if type == "array" then
+          map(if any(.hooks[]?; jh("pretool$")) and bashless and all(.hooks[]?; jh(""))
+              then .matcher += "|Bash" else . end)
+          | if any(.[]; any(.hooks[]?; jh("pretool$")) and bashless)
+               and (any(.[]; any(.hooks[]?; jh("pretool$")) and (bashless | not)) | not)
+            then . + [{matcher: "Bash", hooks: [first(.[].hooks[]? | select(jh("pretool$")))]}] else . end
+          else . end)
       | .statusLine = $t.statusLine
       | .enabledPlugins = (.enabledPlugins // {})
     ' .claude/settings.json 2>&1) \

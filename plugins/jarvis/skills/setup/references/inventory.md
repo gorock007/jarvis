@@ -18,7 +18,9 @@ when you need to know what a file is for, or what a step must leave behind.
 - `handoffs/jarvis.conf`: the Claude caps (per checkout, machine-wide, Opus),
   the band thresholds and burn-rate limits, worker budgets, the Fable
   authorization lifetime, the idle limit, and whether merge stops what a
-  worker left running, plus spawn's overlap mode and the `--verify` timeout cap. Most
+  worker left running, plus spawn's overlap mode and the `--verify` timeout cap,
+  and Vision's switches (`JARVIS_VISION=0`, off until the user turns it on;
+  `JARVIS_VISION_RECALL`, `JARVIS_VISION_RECALL_TOKENS`, `JARVIS_VISION_BIN`). Most
   keys are commented defaults.
 - `handoffs/bin/jarvis`: `start`, `lead`, `status`, `log`, `lessons`, `spawn`, `merge`, `close`,
   `doctor`, `leftovers`, `lock`, `resources`, `watch`, `band`, `usage`,
@@ -64,9 +66,10 @@ when you need to know what a file is for, or what a step must leave behind.
     per-commit review, on Sonnet
   - installs the idle-reload guard (`UserPromptSubmit`), which also records
     which Claude session runs in each terminal, and the statusline tap
-  - installs the Fable guard (`PreToolUse` on `Agent|Task|Edit|Write|MultiEdit`,
+  - installs the Fable guard (`PreToolUse` on `Agent|Task|Edit|Write|MultiEdit|Bash`,
     `jarvis hook pretool`), which denies a Fable subagent and any edit that
-    lets Fable into a settings allowlist
+    lets Fable into a settings allowlist, and, with Vision on, an agent's
+    Bash call that reviews or promotes a Vision rule
   - installs the worker event hooks (`UserPromptSubmit`, `Stop`,
     `Notification`, `SessionEnd` → `jarvis hook event`), which tell Jarvis a
     worker's state; they act only for a worker (`JARVIS_ROLE=worker` from
