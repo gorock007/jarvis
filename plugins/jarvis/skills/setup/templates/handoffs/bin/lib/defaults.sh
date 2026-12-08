@@ -93,3 +93,8 @@ JARVIS_AGENT_opencode='opencode ${JARVIS_MODEL:+-m "$JARVIS_MODEL"} --prompt "$J
 # Antigravity CLI: -i keeps the session open (its --prompt is print mode, one turn, then exit)
 # shellcheck disable=SC2016,SC2034
 JARVIS_AGENT_agy='agy --dangerously-skip-permissions ${JARVIS_MODEL:+--model "$JARVIS_MODEL"} ${JARVIS_EFFORT:+--effort "$JARVIS_EFFORT"} -i "$JARVIS_PROMPT"'
+# Vision, the machine-wide project-memory CLI (`jarvis vision`): off by default
+JARVIS_VISION=0               # 1: the user's messages to Jarvis (Claude or agy) are queued as Vision feedback
+JARVIS_VISION_RECALL=1        # with Vision on, recall its rules for a brief (0 = never)
+JARVIS_VISION_RECALL_TOKENS=350  # the most a brief's recalled rules may take
+JARVIS_VISION_BIN=            # the vision binary; empty = vision on PATH, else ~/.local/bin/vision
