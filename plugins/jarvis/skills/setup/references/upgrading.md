@@ -4,10 +4,10 @@ Read this when `install.sh --upgrade` (`SKILL.md`, section 5) printed "do by
 hand" items, or the repo predates jarvis 0.3 (which `--upgrade` refuses). The
 numbered sections here keep their numbers: "section 1–4" means the sections of
 `SKILL.md` ("section 2, heavy suites" is its Interview; "section 3" is Write
-the files; "section 4" is Verify and hand over). Sections 5–13 are below; the
+the files; "section 4" is Verify and hand over). Sections 5–14 are below; the
 `SKILL.md` section 5 is only the entry point, and the first one here (5) is the
 migration from 0.2 or earlier.
-`install.sh --upgrade` does what sections 11 to 13 describe, and finds what to
+`install.sh --upgrade` does what sections 11 to 14 describe, and finds what to
 change by content rather than by version.
 
 ## 5. Upgrading a repo set up with jarvis 0.2 or earlier
@@ -254,3 +254,29 @@ until they are changed to `unlimited`), and `JARVIS_BUDGET_CTX` is now
 3. Set `JARVIS_PLUGIN_VERSION` (section 3).
 
 `install.sh --upgrade` does these steps.
+
+## 14. Upgrading a repo set up with jarvis 1.4
+
+This release adds the hooks for Vision, the machine-local `vision` CLI
+that recalls reviewed rules into briefs. Vision is **off** after setup
+and after an upgrade, and nothing here installs or runs `vision`.
+
+1. Replace `handoffs/bin/lib/` whole, as in section 9 step 1, then copy
+   `handoffs/bin/jarvis`.
+2. In `.claude/settings.json`, find the `PreToolUse` group whose hooks
+   run `jarvis hook pretool` and add `Bash` to its `matcher`
+   (`Agent|Task|Edit|Write|MultiEdit|Bash`), so Vision's guard sees Bash
+   calls. Append `|Bash` to a matcher you changed yourself; leave one
+   that already lists `Bash` or matches every tool (`*`) as it is. Every
+   other group and hook stays as it is.
+3. Append the template's commented `JARVIS_VISION*` block to
+   `handoffs/jarvis.conf` (`JARVIS_VISION=0`, `JARVIS_VISION_RECALL=1`,
+   `JARVIS_VISION_RECALL_TOKENS=350`, `JARVIS_VISION_BIN=`), keeping every
+   value already there.
+4. Set `JARVIS_PLUGIN_VERSION` (section 3).
+
+`install.sh --upgrade` does these steps, and a second run changes nothing.
+To turn Vision on later, put the `vision` CLI on `PATH` (or set
+`JARVIS_VISION_BIN` to its path) and set `JARVIS_VISION=1` in
+`handoffs/jarvis.conf` or `handoffs/jarvis.local.conf`. Setting it back to
+`0` turns it off again.
