@@ -170,6 +170,13 @@ VLINE='Vision: this message was queued as feedback — if it states a reusable j
   out=$(SUPERSET_TERMINAL_ID=worker-t JARVIS_ROLE=worker hk 'vision approve x'); printf '%s' "$out" | reason "Only Jarvis runs"; check "a spawned worker (JARVIS_ROLE=worker) is denied too" $?
   out=$(SUPERSET_TERMINAL_ID= hk 'vision approve x'); printf '%s' "$out" | reason "Only Jarvis runs"; check "…and a session on no terminal (not Jarvis's)" $?
   wk 'vision promote 3f2a' | reason "own terminal"; check "a worker's user-only command keeps the user's reason" $?
+  # punctuation in a teach's statement reads as a break; the --scope personal after it still counts
+  for c in 'vision teach --statement "use foo(x) not bar(x)" --scope personal' 'vision teach --statement "a; b" --scope personal' \
+    'vision teach --statement "x | y && z" --scope=personal' 'vision teach --statement "{a} <b>" --sc personal' \
+    'vision teach --statement "run `make`, not make&" --scope personal' "bash -c 'vision teach --statement \"f(x)\" --scope personal'"; do
+    hk "$c" | reason "own terminal"; check "denies in Jarvis's session: $c" $?
+    wk "$c" | reason "own terminal"; check "…and in a worker's" $?
+  done
   for c in 'vision feedback skip 3' 'vision propose --from-feedback abc --statement x' 'vision pending' 'vision recall --task x' \
     'grep -rn approve vision/' 'python3 -m unittest discover -s tests'; do
     out=$(wk "$c"); [ $? = 0 ] && [ -z "$out" ]; check "a worker is allowed: $c" $?
