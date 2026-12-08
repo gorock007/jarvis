@@ -24,7 +24,7 @@ jobs:
             plugins/jarvis/install.sh
       - name: shellcheck (errors only)
         if: ${{ !cancelled() }}
-        run: shellcheck -S error eval/verifytest.sh eval/installtest.sh eval/headlesstest.sh eval/models/test.sh eval/lessons/test.sh eval/telemetrytest.sh eval/worktreetest.sh
+        run: shellcheck -S error eval/verifytest.sh eval/installtest.sh eval/headlesstest.sh eval/models/test.sh eval/lessons/test.sh eval/telemetrytest.sh eval/worktreetest.sh eval/visiontest.sh
       - name: python helpers compile
         if: ${{ !cancelled() }}
         # -I ignores PYTHONPYCACHEPREFIX; -X pycache_prefix keeps __pycache__ out of the tree
@@ -117,6 +117,10 @@ jobs:
       - name: fabletest
         if: ${{ !cancelled() }}
         run: eval/fabletest.sh
+      # /bin/bash: stock 3.2 on macOS
+      - name: visiontest
+        if: ${{ !cancelled() }}
+        run: /bin/bash eval/visiontest.sh
       - name: usagetest
         if: ${{ !cancelled() }}
         run: eval/usagetest.sh

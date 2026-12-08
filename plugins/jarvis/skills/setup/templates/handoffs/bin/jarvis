@@ -85,6 +85,8 @@
 #   jarvis fable list | revoke <brief.md>
 #                                      authorizations pending, used and expired, and the log tail
 #   jarvis fable backstop [--apply]    whether the user-level availableModels keeps Fable out; --apply writes it
+#   jarvis vision <command…>           the machine-wide vision CLI (project memory) for this checkout;
+#                                      JARVIS_VISION=1 also queues the user's messages to Jarvis
 #   jarvis statusline                 statusline tap: saves the 5-hour reading machine-wide (and
 #                                      its history), then runs yours
 #   jarvis lock <class> [--wait <sec>] [--reuse] -- <command…>
@@ -268,6 +270,11 @@ case "$cmd" in
   models) core_exec models "$@" ;; # lib/jarvis_core/models.py
   statusline) cmd_statusline ;;
   fable) cmd_fable "$@" ;;
+  vision) # the machine-wide vision CLI for this checkout (lib/hooks.sh's vision_bin); fail-open when off
+    JARVIS_M=$(vision_bin) || {
+      echo "jarvis: no vision CLI (JARVIS_VISION_BIN, vision on PATH or ~/.local/bin/vision)" >&2
+      [ "${JARVIS_VISION:-0}" = 1 ] && exit 127; exit 0; }
+    exec "$JARVIS_M" --repo-root "$ROOT" "$@" ;;
   _core) core_exec "$@" ;; # the Python core (lib/jarvis_core/) by its own command name: _core selfcheck
   _bridge) # the Python core's calls back into bash (lib/jarvis_core/bridge.py)
     case "${1:-}" in

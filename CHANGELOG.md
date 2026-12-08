@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Vision runtime integration (opt-in, off by default):** `jarvis vision <command…>` passes through to the machine-wide `vision` CLI (`JARVIS_VISION_BIN`, else `vision` on `PATH`, else `~/.local/bin/vision`) with `--repo-root` set to the checkout; with no binary it prints one stderr line and exits 0, or 127 when `JARVIS_VISION=1`. New keys: `JARVIS_VISION`, `JARVIS_VISION_RECALL`, `JARVIS_VISION_RECALL_TOKENS`, `JARVIS_VISION_BIN`.
+
 ## 1.4.1 — 2026-12-08
 
 - **Native `jarvis:setup` and `"upgrade Jarvis"` in agy:** split `plugins/jarvis/skills/setup/SKILL.md` (39.4 KB → 19.9 KB, well under agy's 24,000-byte skill limit) into `SKILL.md` plus `references/inventory.md` and `references/upgrading.md`, added `"upgrade Jarvis"` triggers and a direct `install.sh --upgrade --yes` flow so both agy and Claude Code sessions can install or upgrade Jarvis on demand, removed the obsolete agy 24 KB caveat from `run/references/hosts.md`, and added a `< 24000`-byte regression guard for both skills in `eval/selftest.sh`.

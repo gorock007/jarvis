@@ -56,6 +56,16 @@ hook_prompt() {
   [ -z "$ts" ] || tm_json "$@" s:transition working s:turn_id "$(printf '%s' "$in" | jq -r '.prompt_id // empty | strings' 2>/dev/null)" | telemetry_emit
 }
 
+# Vision (the machine-wide `vision` CLI; JARVIS_VISION=1 in jarvis.conf): the binary,
+# JARVIS_VISION_BIN, else vision on PATH, else ~/.local/bin/vision. 1 = none there.
+vision_bin() {
+  local b=${JARVIS_VISION_BIN:-}
+  [ -n "$b" ] || b=$(command -v vision 2>/dev/null) || b=$HOME/.local/bin/vision
+  case "$b" in */*) ;; *) b=$(command -v "$b" 2>/dev/null) || return 1 ;; esac
+  [ -f "$b" ] && [ -x "$b" ] || return 1
+  printf '%s' "$b"
+}
+
 # A Claude worker's prompt, as claude.activity (prompt) under its run: never Jarvis's, which
 # hook_prompt checks apart; a headless worker's supervisor reports its own.
 hook_prompt_worker() { # $1 = this terminal, $2 = the session
