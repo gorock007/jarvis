@@ -265,12 +265,12 @@ lead_launch_lines() { # $1 = jarvis (quoted for sh), $2 = generation
 # generation, $3 = jarvis quoted for sh, and prints the launch script's lines for its CLI.
 
 # agy: --add-dir a folder whose .agents/hooks.json agy loads beside the user's (PreInvocation
-# of each model call → working, Stop → stop, its error read for a 429), and --settings
-# trusting the checkout for this session only
+# of each model call → working, its payload read for Vision's capture; Stop → stop, its
+# error read for a 429), and --settings trusting the checkout for this session only
 lead_prepare_agy() {
   local d=$1 c v w s
   mkdir -p "$d/.agents" || return 1
-  w=$(json_str "$(lead_cb working "$3" "$2") </dev/null"); s=$(json_str "$(lead_cb stop "$3" "$2")")
+  w=$(json_str "$(lead_cb working "$3" "$2")"); s=$(json_str "$(lead_cb stop "$3" "$2")")
   { printf '{"jarvis-lead": {\n  "PreInvocation": [{"type": "command", "command": "%s", "timeout": 10}],\n  "Stop": [{"type": "command", "command": "%s", "timeout": 10}]\n}}\n' "$w" "$s" \
       > "$d/.agents/.hooks.$$" && mv "$d/.agents/.hooks.$$" "$d/.agents/hooks.json"; } || { rm -f "$d/.agents/.hooks.$$"; return 1; }
   c=$(json_str "$ROOT"); v=$(json_str "$ROOTP")
