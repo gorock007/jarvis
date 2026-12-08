@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Vision runtime integration (opt-in, off by default):** `jarvis vision <command…>` passes through to the machine-wide `vision` CLI (`JARVIS_VISION_BIN`, else `vision` on `PATH`, else `~/.local/bin/vision`) with `--repo-root` set to the checkout; with no binary it prints one stderr line and exits 0, or 127 when `JARVIS_VISION=1`. New keys: `JARVIS_VISION`, `JARVIS_VISION_RECALL`, `JARVIS_VISION_RECALL_TOKENS`, `JARVIS_VISION_BIN`.
+- **Vision runtime integration (opt-in, off by default):** `jarvis vision <command…>` passes through to the machine-wide `vision` CLI (`JARVIS_VISION_BIN`, else `vision` on `PATH`, else `~/.local/bin/vision`) with `--repo-root` set to the checkout; with no binary it prints one stderr line and exits 0, or 127 when `JARVIS_VISION=1`. With `JARVIS_VISION=1`, each message the user types to Jarvis is queued as Vision feedback (`vision feedback queue`, output discarded, a hard 1 s bound, fail-open). A Claude Jarvis's `UserPromptSubmit` hook does it on any host, and adds one context line once the idle guard lets the prompt through. An agy Jarvis's `PreInvocation` hook now reads its payload and does it on a turn's first model call. Slash commands, `[jarvis watch]` wakes, the agy launch prompt and worker terminals are never queued. New keys: `JARVIS_VISION`, `JARVIS_VISION_RECALL`, `JARVIS_VISION_RECALL_TOKENS`, `JARVIS_VISION_BIN`.
 
 ## 1.4.1 — 2026-12-08
 

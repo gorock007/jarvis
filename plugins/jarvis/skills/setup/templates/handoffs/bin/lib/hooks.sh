@@ -11,13 +11,10 @@
 # session is the one bound in lead.external.json (jarvis start binds the session it runs
 # in), and only that one's prompts count as Jarvis's.
 hook_prompt() {
-  local in sid tp prompt me ms ts
+  local in sid tp prompt me ms ts vq=""
   have jq || exit 0
   in=$(cat)
-  me=""
-  if [ "${JARVIS_ROLE:-}" = worker ] && hl_id "${JARVIS_RUN:-}" && [ -n "${JARVIS_HEADLESS_INVOCATION:-}" ]; then me=$JARVIS_RUN
-  elif [ -n "$HOST" ] && type "${HOST}_self" >/dev/null 2>&1; then me=$("${HOST}_self")
-  fi
+  me=$(hook_self)
   sid=$(printf '%s' "$in" | jq -r '.session_id // empty')
   # every terminal: which Claude sessions ran in it, so `jarvis leftovers` can
   # tell what a worker started even after it ran /clear (tmux pane ids are %N)
@@ -28,12 +25,8 @@ hook_prompt() {
        fi ;;
   esac
   hook_prompt_worker "$me" "$sid"
-  if [ "${JARVIS_ROLE:-}" != worker ] && [ -z "$me" ] && jarvis_external && [ -n "$sid" ] \
-     && [ "$(jq -r '.session_id // empty' "$STATE/lead.external.json" 2>/dev/null)" = "$sid" ]; then
-    me=external
-  else
-    [ -n "$me" ] && [ "$me" = "$(jarvis_terminal)" ] || exit 0
-  fi
+  hook_jarvis "$me" "$sid" || exit 0
+  [ -n "$me" ] || me=external
   tp=$(printf '%s' "$in" | jq -r '.transcript_path // empty')
   prompt=$(printf '%s' "$in" | jq -r '.prompt // empty')
   [ -n "$sid" ] && [ -f "$tp" ] || exit 0
@@ -42,6 +35,9 @@ hook_prompt() {
   jq -n --arg t "$me" --arg s "$sid" --arg p "$tp" --argjson ts "$(now)" \
     '{terminal: $t, session_id: $s, transcript_path: $p, ts: $ts}' > "$STATE/session.json"
   case "$prompt" in /*) exit 0 ;; esac
+  # Vision (JARVIS_VISION=1): the user's message, queued as feedback before the guard, so a
+  # resend the guard lets through is the same message (Vision dedupes it)
+  vision_capture "$sid" "$prompt" && vq=1
 
   # telemetry: Jarvis, verified just above, registered (or found) by its terminal and session,
   # its prompt, and the turn it starts unless the guard below stops the prompt
@@ -54,6 +50,9 @@ hook_prompt() {
   fi
   hook_guard "$tp" "$sid" && return 0
   [ -z "$ts" ] || tm_json "$@" s:transition working s:turn_id "$(printf '%s' "$in" | jq -r '.prompt_id // empty | strings' 2>/dev/null)" | telemetry_emit
+  # only once the guard has let the prompt through: beside its block JSON, this line would
+  # turn that JSON into plain text
+  [ -z "$vq" ] || echo "Vision: this message was queued as feedback — if it states a reusable judgement, propose a rule (jarvis vision pending)."
 }
 
 # Vision (the machine-wide `vision` CLI; JARVIS_VISION=1 in jarvis.conf): the binary,
@@ -64,6 +63,58 @@ vision_bin() {
   case "$b" in */*) ;; *) b=$(command -v "$b" 2>/dev/null) || return 1 ;; esac
   [ -f "$b" ] && [ -x "$b" ] || return 1
   printf '%s' "$b"
+}
+
+# The user's message to Jarvis, piped to `vision feedback queue` with its output dropped and
+# a hard 1 s bound: never a slash command, a [jarvis watch] wake or an empty one. Off, or no
+# binary: nothing runs. 0 = it was handed over and vision exited 0 in time.
+vision_capture() { # $1 = the session id, $2 = the message
+  local b t
+  [ "${JARVIS_VISION:-0}" = 1 ] && [ -n "$1" ] || return 1
+  t=${2#"${2%%[![:space:]]*}"}
+  case "$t" in ""|/*|"[jarvis watch]"*) return 1 ;; esac
+  b=$(vision_bin) || return 1
+  printf '%s' "$2" | {
+    "$b" --repo-root "$ROOT" feedback queue --session-id "$1" <&0 >/dev/null 2>&1 &
+    vp=$! vn=0
+    while kill -0 "$vp" 2>/dev/null; do
+      [ "$vn" -lt 10 ] || { kill -9 "$vp" 2>/dev/null; wait "$vp" 2>/dev/null; exit 124; }
+      sleep 0.1; vn=$((vn + 1))
+    done
+    wait "$vp"
+  }
+}
+
+# An agy Jarvis's PreInvocation payload: a turn's first model call (invocationNum 0) queues
+# the user's message under its conversation, never the launch prompt (or the wake after a
+# clear, which starts the same way). agy adds no context, so there's no line to print.
+hook_lead_vision() { # $1 = the payload
+  local cid text
+  [ "${JARVIS_VISION:-0}" = 1 ] && [ -n "$1" ] && have jq || return 0
+  printf '%s' "$1" | jq -e '(.invocationNum | tostring) == "0"' >/dev/null 2>&1 || return 0
+  cid=$(printf '%s' "$1" | jq -r '.conversationId // empty | strings' 2>/dev/null)
+  case "$cid" in ""|*[!A-Za-z0-9_.:-]*) return 0 ;; esac
+  text=$(printf '%s' "$1" | jq -r '.lastUserInput // empty | strings' 2>/dev/null)
+  case "${text#"${text%%[![:space:]]*}"}" in "$(lead_prefix)"*) return 0 ;; esac
+  vision_capture "$cid" "$text"
+  return 0
+}
+
+# This terminal (a headless worker: its run), or nothing
+hook_self() {
+  if [ "${JARVIS_ROLE:-}" = worker ] && hl_id "${JARVIS_RUN:-}" && [ -n "${JARVIS_HEADLESS_INVOCATION:-}" ]; then printf '%s' "$JARVIS_RUN"
+  elif [ -n "$HOST" ] && type "${HOST}_self" >/dev/null 2>&1; then "${HOST}_self"
+  fi
+}
+
+# Whether a Claude session is Jarvis's own: on Jarvis's terminal, or an external lead's
+# session bound in lead.external.json. Any other session in the checkout is a worker's.
+hook_jarvis() { # $1 = this terminal (hook_self), $2 = the session
+  if [ "${JARVIS_ROLE:-}" != worker ] && [ -z "$1" ] && jarvis_external && [ -n "$2" ] \
+     && [ "$(jq -r '.session_id // empty' "$STATE/lead.external.json" 2>/dev/null)" = "$2" ]; then
+    return 0
+  fi
+  [ -n "$1" ] && [ "$1" = "$(jarvis_terminal)" ]
 }
 
 # A Claude worker's prompt, as claude.activity (prompt) under its run: never Jarvis's, which
@@ -140,7 +191,10 @@ hook_lead() {
   # under the lock: a relaunch since this hook's launch makes it stale
   [ -z "$agent" ] || { [ "$(rec_get "$STATE/lead.launch" agent)" = "$agent" ] && [ "$(rec_get "$STATE/lead.launch" generation)" = "$gen" ]; } || exit 0
   if [ "$kind" = launch ]; then hook_lead_reg "$gen" registry
-  elif [ "$cur" = agy ]; then hook_lead_agy "$kind" "$in" "$gen"
+  elif [ "$cur" = agy ]; then
+    hook_lead_agy "$kind" "$in" "$gen"
+    # Vision's capture after the stamp, the lock released first: up to 1 s, never holding it
+    [ "$kind" != working ] || { trap - EXIT; lead_unlock; hook_lead_vision "$in"; }
   else hook_lead_root "$kind" "$in" "$gen"; fi
   exit 0
 } >/dev/null 2>&1
