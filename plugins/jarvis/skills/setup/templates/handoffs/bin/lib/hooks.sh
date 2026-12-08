@@ -74,7 +74,7 @@ vision_capture() { # $1 = the session id, $2 = the message
   t=${2#"${2%%[![:space:]]*}"}
   case "$t" in ""|/*|"[jarvis watch]"*) return 1 ;; esac
   b=$(vision_bin) || return 1
-  printf '%s' "$2" | {
+  printf '%s' "$2" | (
     "$b" --repo-root "$ROOT" feedback queue --session-id "$1" <&0 >/dev/null 2>&1 &
     vp=$! vn=0
     while kill -0 "$vp" 2>/dev/null; do
@@ -82,7 +82,7 @@ vision_capture() { # $1 = the session id, $2 = the message
       sleep 0.1; vn=$((vn + 1))
     done
     wait "$vp"
-  }
+  )
 }
 
 # An agy Jarvis's PreInvocation payload: a turn's first model call (invocationNum 0) queues
@@ -107,8 +107,11 @@ hook_lead_vision() { # $1 = the payload
 # which loads the current directory's Python files first (agents use the isolated launcher).
 # Lowercased, quotes and backslashes dropped, ; & | ( ) { } < > ` as breaks; each word named
 # vision is read past its global options (and their abbreviations) to its command, and each
-# python word past its options to -m. It errs toward denying: such words inside a quoted
-# text count too. Prints "user|worker|python <the command found>", the user's first, else nothing.
+# python word past its options to -m; a teach is read to the end of the command line, so
+# punctuation in its --statement can't hide a --scope personal after it. It errs toward
+# denying: such words inside a quoted text count too, as does a --scope personal anywhere
+# after a teach, in a later command on the same line included. Prints
+# "user|worker|python <the command found>", the user's first, else nothing.
 vision_denied() { # $1 = the command, $2 = 1 in a worker's session
   printf '%s\n' "$1" | tr '[:upper:]' '[:lower:]' | tr -d "\\\\\"'" | awk -v worker="${2:-0}" '
     function hit(r, m) { if (r > rank) { rank = r; found = m } }
@@ -146,7 +149,7 @@ vision_denied() { # $1 = the command, $2 = 1 in a worker's session
           if (t[k] == "queue") hit(2, "worker vision feedback queue")
         }
         if (t[j] != "teach") continue
-        for (k = j + 1; k <= n && t[k] != ";"; k++)
+        for (k = j + 1; k <= n; k++)
           if (t[k] ~ /^--sc(o(pe?)?)?=personal$/ || (t[k] ~ /^--sc(o(pe?)?)?$/ && t[k + 1] == "personal")) { hit(3, "user vision teach --scope personal"); break }
       }
       if (rank) print found
