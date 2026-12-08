@@ -77,7 +77,8 @@
 #   jarvis usage [--days N | --since DATE] [--all-projects]
 #                                      coordinating vs building, from local transcripts
 #   jarvis hook prompt                 UserPromptSubmit guard (from .claude/settings.json)
-#   jarvis hook pretool                PreToolUse guard: no Fable subagent, no Fable in a settings allowlist
+#   jarvis hook pretool                PreToolUse guard: no Fable subagent, no Fable in a settings allowlist,
+#                                      no agent running vision promote|review|teach --scope personal
 #   jarvis hook lead <kind> <agent> <generation>
 #                                      a non-Claude Jarvis's own hooks (jarvis lead): its idle
 #                                      time, its session, a quota error
@@ -112,16 +113,25 @@ while [ -L "$JARVIS_LIB" ]; do JARVIS_LINK=$(readlink "$JARVIS_LIB"); case "$JAR
 case "$JARVIS_LIB" in */*) JARVIS_LIB=${JARVIS_LIB%/*}/lib ;; *) JARVIS_LIB=lib ;; esac
 case "$JARVIS_LIB" in /*) ;; *) JARVIS_LIB=$PWD/$JARVIS_LIB ;; esac
 
-# PreToolUse runs this on every Agent, Task, Edit and Write call: leave before anything
-# else runs unless the input names fable or a settings*.json file. A settings file goes
-# on to be rebuilt and parsed every time, since its JSON can spell fable in \u escapes
-# or across several edits.
+# PreToolUse runs this on every Agent, Task, Edit, Write and Bash call: leave before anything
+# else runs unless the input names fable, vision (Vision's user-only commands) or a
+# settings*.json file. A settings file goes on to be rebuilt and parsed every time, since
+# its JSON can spell fable in \u escapes or across several edits.
+# Matched on a copy with backslashes and both quotes dropped, as vision_denied reads it, so
+# vi""sion (JSON vi\"\"sion), vis\ion (vis\\ion) and vi''sion don't leave here. bash 3.2's
+# ${var//pat/} is quadratic (seconds at 4 KB), so past 1 KB tr does it.
 if [ "${1:-} ${2:-}" = "hook pretool" ]; then
   JARVIS_HOOK_IN=$(cat)
-  case "$JARVIS_HOOK_IN" in
-    *[Ff][Aa][Bb][Ll][Ee]*|*[Ss][Ee][Tt][Tt][Ii][Nn][Gg][Ss]*.[Jj][Ss][Oo][Nn]*) ;;
+  if [ ${#JARVIS_HOOK_IN} -le 1024 ]; then
+    JARVIS_HOOK_N=${JARVIS_HOOK_IN//\\/}; JARVIS_HOOK_N=${JARVIS_HOOK_N//\"/}; JARVIS_HOOK_N=${JARVIS_HOOK_N//\'/}
+  else
+    JARVIS_HOOK_N=$(printf '%s' "$JARVIS_HOOK_IN" | tr -d "\\\\\"'")
+  fi
+  case "$JARVIS_HOOK_N" in
+    *[Ff][Aa][Bb][Ll][Ee]*|*[Vv][Ii][Ss][Ii][Oo][Nn]*|*[Ss][Ee][Tt][Tt][Ii][Nn][Gg][Ss]*.[Jj][Ss][Oo][Nn]*) ;;
     *) exit 0 ;;
   esac
+  unset JARVIS_HOOK_N
 fi
 
 # the turn hooks of Claude Code, Codex, OpenCode and agy workers: lib/event-hook.sh, before config and host; silent, exit 0

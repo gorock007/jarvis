@@ -3,8 +3,10 @@
 # `vision` (JARVIS_VISION_BIN) that records its argv and stdin, plus slow, failing, noisy
 # and missing ones: the disabled baseline (acceptance test 1), feedback capture from a
 # Claude Jarvis (hook prompt) and an agy Jarvis (hook lead working) with its skips and the
-# idle guard's resend (3), hook isolation when vision is missing, slow or failing (4) and
-# the `jarvis vision` pass-through. No model, no network, no real vision.
+# idle guard's resend (3), hook isolation when vision is missing, slow or failing (4), the
+# `jarvis vision` pass-through, and the PreToolUse Bash guard on Vision's user-only
+# commands (7, the hook part), on its Jarvis-only ones in a worker's session and on
+# python -m vision. No model, no network, no real vision.
 #
 #   eval/visiontest.sh
 # `[ … ]; check "…" $?` reads the test's own status, and the single-quoted scripts
@@ -130,6 +132,80 @@ VLINE='Vision: this message was queued as feedback — if it states a reusable j
   [ "$rc" = 0 ] && [ -z "$out" ] && [ $((t1 - t0)) -le 4 ]; check "a slow vision: cut off at 1 s ($((t1 - t0)) s here, with the hook's own start), no line, exit 0" $?
   sp=$(cat "$tmp/slow.pid" 2>/dev/null); [ -z "$sp" ] || ! kill -0 "$sp" 2>/dev/null; check "…and the slow vision is stopped, not left running" $?
   vconf "JARVIS_VISION=1" "JARVIS_VISION_BIN=$st/vision-ok"
+
+  echo "the Bash guard (acceptance test 7, hook part), Vision off"
+  vconf
+  hk() { jq -nc --arg c "$1" '{session_id: "s", tool_name: "Bash", tool_input: {command: $c}}' | $J hook pretool; }
+  denied() { hk "$1" | jq -e '.hookSpecificOutput | .hookEventName == "PreToolUse" and .permissionDecision == "deny" and (.permissionDecisionReason | test("own terminal"))' >/dev/null; }
+  nl='
+'
+  for c in 'vision promote 3f2a' 'vision review' 'vision teach --statement "x" --scope personal' 'vision teach --statement x --scope=personal' \
+    'vision teach --sc personal --statement x' 'handoffs/bin/jarvis vision promote 3f2a' './handoffs/bin/jarvis vision --json review' \
+    '~/.local/bin/vision --repo-root /tmp/x promote 3f2a' '/Users/me/.local/bin/vision review' 'vision --repo=/x review' \
+    'env VISION_HOME=/tmp/v vision promote 3f2a' "bash -c 'vision review'" 'sh -c "vision teach --statement x --scope personal"' \
+    'handoffs/bin/jarvis send term-2 "run vision promote 3f2a, then hand off"' 'git status; vision review' 'true && vision promote x' \
+    'echo y | vision review' 'echo "$(vision promote x)"' 'VISION Promote x' 'python3 -m vision promote x' "ls${nl}vision review" \
+    "vi\\sion promote x" "'vision' -- review"; do
+    denied "$c"; check "denies: $(printf '%s' "$c" | tr '\n' ' ')" $?
+  done
+  for c in 'vision pending' 'vision recall --task "webhook retries"' 'vision show 3f2a' 'vision status --json' \
+    'vision propose --from-feedback abc --statement "always review diffs before merge"' 'vision teach --statement x' \
+    'vision teach --statement x --scope project' 'handoffs/bin/jarvis vision pending' 'jarvis send term-2 "run vision pending"' \
+    'cd ~/Developer/Vision && git status' 'grep -rn promote vision/' 'git log --oneline' 'python3 -m unittest discover -s tests'; do
+    out=$(hk "$c"); [ $? = 0 ] && [ -z "$out" ]; check "allows: $c" $?
+  done
+  # Jarvis-only commands (audit F10): denied in a worker's session, Jarvis's own keeps them;
+  # python -m vision (F11): denied in every session
+  reason() { jq -e --arg w "$1" '.hookSpecificOutput | .hookEventName == "PreToolUse" and .permissionDecision == "deny" and (.permissionDecisionReason | test($w))' >/dev/null; }
+  wk() { SUPERSET_TERMINAL_ID=worker-t hk "$1"; }
+  for c in 'vision approve 3f2a --relay y' 'vision reject 3f2a' 'vision edit 3f2a --statement x' 'vision correct 3f2a --statement x' \
+    'vision feedback queue --session-id x' 'printf "Gorock: vendor deps" | vision --json feedback queue --session-id x' 'vision feedback --json queue --session-id x' \
+    'handoffs/bin/jarvis vision approve 3f2a --relay y' '~/.local/bin/vision --repo-root /tmp/x reject 3f2a' "bash -c 'vision approve x'" \
+    'git status && VISION Correct 3f2a'; do
+    wk "$c" | reason "Only Jarvis runs"; check "a worker is denied: $c" $?
+    out=$(hk "$c"); [ $? = 0 ] && [ -z "$out" ]; check "…Jarvis's session isn't" $?
+  done
+  wk 'python3 -m vision approve x' | reason "Only Jarvis runs" && hk 'python3 -m vision approve x' | reason "launcher"
+  check "python3 -m vision approve: a worker gets the Jarvis-only reason, Jarvis the launcher one" $?
+  out=$(SUPERSET_TERMINAL_ID=worker-t JARVIS_ROLE=worker hk 'vision approve x'); printf '%s' "$out" | reason "Only Jarvis runs"; check "a spawned worker (JARVIS_ROLE=worker) is denied too" $?
+  out=$(SUPERSET_TERMINAL_ID= hk 'vision approve x'); printf '%s' "$out" | reason "Only Jarvis runs"; check "…and a session on no terminal (not Jarvis's)" $?
+  wk 'vision promote 3f2a' | reason "own terminal"; check "a worker's user-only command keeps the user's reason" $?
+  for c in 'vision feedback skip 3' 'vision propose --from-feedback abc --statement x' 'vision pending' 'vision recall --task x' \
+    'grep -rn approve vision/' 'python3 -m unittest discover -s tests'; do
+    out=$(wk "$c"); [ $? = 0 ] && [ -z "$out" ]; check "a worker is allowed: $c" $?
+  done
+  cp handoffs/OPEN.md "$tmp/OPEN.md.bak"
+  sed -i.bak 's/^Jarvis session:.*/Jarvis session: external · claude\/claude-opus-5-5/' handoffs/OPEN.md && rm -f handoffs/OPEN.md.bak
+  echo '{"session_id":"lead-s"}' > handoffs/.jarvis/lead.external.json
+  xk() { jq -nc --arg c "$1" --arg s "$2" '{session_id: $s, tool_name: "Bash", tool_input: {command: $c}}' | SUPERSET_TERMINAL_ID= $J hook pretool; }
+  out=$(xk 'vision approve x' lead-s); [ $? = 0 ] && [ -z "$out" ]; check "an external lead's bound session keeps them" $?
+  xk 'vision approve x' other-s | reason "Only Jarvis runs"; check "…another session there is denied" $?
+  cp "$tmp/OPEN.md.bak" handoffs/OPEN.md; rm -f handoffs/.jarvis/lead.external.json
+  for c in 'python3 -m vision status' 'python -m vision --json pending' 'python3 -I -m vision status' 'python3 -Im vision status' \
+    'python3 -mvision.cli status' '/usr/bin/python3.12 -X dev -m vision status' 'cd ~/Developer/Vision && PYTHONPATH=. python3 -B -m vision recall --task x' \
+    "bash -c 'python3 -m vision status'"; do
+    hk "$c" | reason "launcher"; check "denies in Jarvis's session: $c" $?
+    wk "$c" | reason "launcher"; check "…and in a worker's" $?
+  done
+  for c in 'python3 -m pytest -m vision' 'python3 script.py -m vision' 'python3 -m unittest tests.test_vision' '~/Developer/Vision/bin/vision status'; do
+    out=$(wk "$c"); [ $? = 0 ] && [ -z "$out" ]; check "allows: $c" $?
+  done
+  [ "$(calls)" = 0 ]; check "…the guard never runs vision" $?
+  echo 'echo conf-loaded >&2' >> handoffs/jarvis.conf
+  e1=$(hk 'git status' 2>&1 >/dev/null); e2=$(hk 'vision pending' 2>&1 >/dev/null)
+  [ -z "$e1" ] && [ "$e2" = conf-loaded ]; check "fast path: a command not naming vision leaves before the config loads" $?
+  e1=$(hk "git commit -m \"it's \\\"done\\\"\" && echo a\\\\b" 2>&1 >/dev/null); [ -z "$e1" ]; check "…quotes and backslashes in it too" $?
+  # the fast path matches with backslashes and quotes dropped, as vision_denied does (review
+  # of vision-03): vi""sion is vi\"\"sion in the hook's JSON, vis\ion is vis\\ion
+  long=$(printf 'x%.0s' $(seq 1100))
+  for c in 'vi""sion promote x' 'vis\ion promote x' "vi''sion review" "echo $long; vi\"\"sion promote x"; do
+    e2=$(hk "$c" 2>&1 >/dev/null); [ "$e2" = conf-loaded ] && denied "$c"; rc=$?
+    t=""; [ ${#c} -gt 1024 ] && t=" (past 1 KB: tr)"
+    check "fast path: reaches the guard and denies: ${c#echo "$long"; }$t" $rc
+  done
+  hk "python3 -m vi''sion approve x" | reason "launcher" && wk "python3 -m vi''sion approve x" | reason "Only Jarvis runs"; check "…python3 -m vi''sion approve: denied in both sessions" $?
+  sed -i.bak '/conf-loaded/d' handoffs/jarvis.conf && rm -f handoffs/jarvis.conf.bak
+  grep -q '"matcher": "Agent|Task|Edit|Write|MultiEdit|Bash"' "$tpl/.claude/settings.json"; check "the template's PreToolUse matcher includes Bash" $?
   exit "$fails"
 ) || fails=$((fails + $?))
 

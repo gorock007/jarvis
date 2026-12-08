@@ -100,6 +100,59 @@ hook_lead_vision() { # $1 = the payload
   return 0
 }
 
+# What a Bash command would run that only the user may: `vision promote`, `vision review`,
+# `vision teach --scope personal`, directly, by path, through jarvis vision, env, bash -c or
+# a jarvis send text; in a worker's session also what only Jarvis may: `vision feedback
+# queue`, `approve`, `reject`, `edit`, `correct`; and in any session `python -m vision…`,
+# which loads the current directory's Python files first (agents use the isolated launcher).
+# Lowercased, quotes and backslashes dropped, ; & | ( ) { } < > ` as breaks; each word named
+# vision is read past its global options (and their abbreviations) to its command, and each
+# python word past its options to -m. It errs toward denying: such words inside a quoted
+# text count too. Prints "user|worker|python <the command found>", the user's first, else nothing.
+vision_denied() { # $1 = the command, $2 = 1 in a worker's session
+  printf '%s\n' "$1" | tr '[:upper:]' '[:lower:]' | tr -d "\\\\\"'" | awk -v worker="${2:-0}" '
+    function hit(r, m) { if (r > rank) { rank = r; found = m } }
+    { s = s " " $0 }
+    END {
+      gsub(/[`;&|(){}<>]/, " ; ", s)
+      n = split(s, t, /[ \t\r]+/)
+      for (i = 1; i <= n; i++) {
+        w = t[i]; sub(/.*\//, "", w)
+        if (w ~ /^python[0-9.]*$/) {
+          for (j = i + 1; j <= n && t[j] ~ /^-./ && t[j] != "--"; j++) {
+            if (t[j] ~ /^--/) { if (t[j] !~ /=/ && t[j + 1] !~ /^-/) j++; continue }
+            o = substr(t[j], 2); mod = ""; ch = ""
+            for (c = 1; c <= length(o); c++) {
+              ch = substr(o, c, 1)
+              if (ch == "c") break
+              if (ch == "m") { mod = substr(o, c + 1); if (mod == "") mod = t[j + 1]; break }
+              if (ch == "w" || ch == "x") { if (c == length(o) && t[j + 1] !~ /^-/) j++; break }
+            }
+            if (ch == "c") break
+            if (ch == "m") { if (mod ~ /^vision(\.|$)/) hit(1, "python " w " -m " mod); break }
+          }
+          continue
+        }
+        if (w != "vision" && w != "vision.cli") continue
+        j = i + 1
+        while (j <= n && t[j] ~ /^--/) {
+          if (t[j] != "--" && t[j] !~ /=/ && length(t[j]) >= 3 && index("--repo-root", t[j]) == 1) j += 2
+          else j++
+        }
+        if (t[j] == "promote" || t[j] == "review") hit(3, "user vision " t[j])
+        if (worker == 1 && (t[j] == "approve" || t[j] == "reject" || t[j] == "edit" || t[j] == "correct")) hit(2, "worker vision " t[j])
+        if (worker == 1 && t[j] == "feedback") {
+          for (k = j + 1; k <= n && t[k] ~ /^-/; k++) ;
+          if (t[k] == "queue") hit(2, "worker vision feedback queue")
+        }
+        if (t[j] != "teach") continue
+        for (k = j + 1; k <= n && t[k] != ";"; k++)
+          if (t[k] ~ /^--sc(o(pe?)?)?=personal$/ || (t[k] ~ /^--sc(o(pe?)?)?$/ && t[k + 1] == "personal")) { hit(3, "user vision teach --scope personal"); break }
+      }
+      if (rank) print found
+    }'
+}
+
 # This terminal (a headless worker: its run), or nothing
 hook_self() {
   if [ "${JARVIS_ROLE:-}" = worker ] && hl_id "${JARVIS_RUN:-}" && [ -n "${JARVIS_HEADLESS_INVOCATION:-}" ]; then printf '%s' "$JARVIS_RUN"
@@ -354,12 +407,14 @@ hook_lead_root() { # $1 = kind, $2 = payload, $3 = generation
   esac
 }
 
-# PreToolUse, every session in the checkout: deny an Agent/Task call whose model is
+# PreToolUse, every session in the checkout: deny a Bash command running one of Vision's
+# user-only commands, Jarvis-only ones in a worker's session (not hook_jarvis), or python -m
+# vision (vision_denied), whether or not JARVIS_VISION is on; deny an Agent/Task call whose model is
 # Fable, and an Edit/Write/MultiEdit after which a settings file lets Fable in: in
 # availableModels (that re-opens it: allowlists merge), modelOverrides, or an alias
 # variable in env. A settings file is rebuilt as the edit would leave it and parsed by
 # jq, which decodes \u escapes, so neither escapes nor a word split across edits get
-# past. The top of this script has already left unless the input names fable or a
+# past. The top of this script has already left unless the input names fable, vision or a
 # settings*.json file. No jq, or input that doesn't parse: allow, and the backstop
 # covers it. Not covered (documented limits; the backstop is what holds there): a Bash
 # command writing the file, or an agent definition's model: fable.
@@ -369,6 +424,20 @@ hook_pretool() {
   have jq || exit 0
   tool=$(printf '%s' "$in" | jq -r '.tool_name // empty' 2>/dev/null) || exit 0
   case "$tool" in
+    Bash)
+      # only the user, in their own terminal, approves Vision's personal rules; only Jarvis
+      # queues feedback and approves, rejects, edits or corrects rules; nobody runs it by -m
+      d=1; hook_jarvis "$(hook_self)" "$(printf '%s' "$in" | jq -r '.session_id // empty | strings' 2>/dev/null)" && d=0
+      m=$(vision_denied "$(printf '%s' "$in" | jq -r '.tool_input.command // empty | strings' 2>/dev/null)" "$d")
+      case "$m" in
+        "user "*) why="Only the user runs \`${m#user }\`, from their own terminal: it approves rules or makes them personal. Put it in your grouped questions for the user instead (jarvis vision pending lists what's waiting)." ;;
+        "worker "*) why="Only Jarvis runs \`${m#worker }\`: a worker doesn't queue feedback or approve, reject, edit or correct Vision's rules. Propose the rule, or put it in your handoff's questions for Jarvis." ;;
+        "python "*) why="Run Vision through \`jarvis vision …\` (or its \`vision\` launcher), not \`${m#python }\`: under -m the current directory's Python files load first." ;;
+        *) exit 0 ;;
+      esac
+      jq -n --arg r "$why" \
+        '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}'
+      exit 0 ;;
     Agent|Task)
       m=$(printf '%s' "$in" | jq -r '.tool_input.model // empty' 2>/dev/null)
       case "$(printf '%s' "$m" | tr '[:upper:]' '[:lower:]')" in

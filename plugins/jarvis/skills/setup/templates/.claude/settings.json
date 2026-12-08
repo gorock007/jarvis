@@ -52,7 +52,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Agent|Task|Edit|Write|MultiEdit",
+        "matcher": "Agent|Task|Edit|Write|MultiEdit|Bash",
         "hooks": [
           {
             "type": "command",
