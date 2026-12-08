@@ -426,7 +426,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do printf '{"tool_name":"Edit","tool_input":{"fil
 el=$(perl -MTime::HiRes=time -e "printf '%d', (time - $start) * 100")
 [ "$el" -lt 300 ]; check "ordinary edits leave at once: 10 in ${el}0 ms (under 3 s), before git or jq" $?
 [ -z "$(hk '{"tool_name":"Edit","tool_input":{"file_path":"x","old_string":"a","new_string":"b"}}')" ]; check "no fable in the input: nothing" $?
-grep -q '"matcher": "Agent|Task|Edit|Write|MultiEdit"' "$tpl/.claude/settings.json" && grep -q 'jarvis hook pretool' "$tpl/.claude/settings.json"; check "the template's settings register it" $?
+grep -q '"matcher": "Agent|Task|Edit|Write|MultiEdit|Bash"' "$tpl/.claude/settings.json" && grep -q 'jarvis hook pretool' "$tpl/.claude/settings.json"; check "the template's settings register it" $?
 
 echo "backstop"
 echo '{"model":"opus","theme":"dark"}' > "$CLAUDE_CONFIG_DIR/settings.json"
