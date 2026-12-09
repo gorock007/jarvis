@@ -176,8 +176,11 @@ A model id ending in `-low`, `-medium`, `-high`, `-xhigh` or `-max`
 weekly, with reset times) without a model call. `jarvis status` and `band`
 refresh it in the background into `~/.jarvis/agy-quota.json` at most every
 `JARVIS_AGY_QUOTA_REFRESH_MIN` minutes (default 15, `0` disables;
-`jarvis band --refresh` refreshes on demand). The cached reading feeds
-advisory warnings on `agy:google:default` and never blocks `worker: agy`.
+`jarvis band --refresh` refreshes on demand). The cached reading (stale after
+60 min) feeds `agy:google:default` in `status`, `band` and `OPEN.md`; amber
+warns on `worker: agy`, and a fresh red reading (5h <= 20% or 7d <= 15%)
+refuses new `worker: agy` spawns unless `--force` (logged in `audit.log`),
+naming Codex as fallback.
 
 **Capacity errors.** agy can get `RESOURCE_EXHAUSTED` (code 429) from
 Google's servers even while `/quota` shows quota left. The worker then sits

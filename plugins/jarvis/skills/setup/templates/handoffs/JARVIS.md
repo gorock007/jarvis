@@ -92,14 +92,18 @@ on another agent".
   or route it to OpenCode or Codex, which don't count. `--force` passes the
   caps and is logged: only when the user told you to spend.
 - **Band** comes from the machine-wide statusline reading. It's amber at
-  `JARVIS_AMBER`%, when the burn rate is on pace to use the whole 5-hour
-  window, or when the reading is missing or stale. It's red at `JARVIS_RED`%
-  or on a limit message. `jarvis spawn` enforces both: amber caps
-  sessions at `JARVIS_AMBER_GLOBAL` machine-wide and `JARVIS_AMBER_OPUS` Opus,
-  and red at `JARVIS_RED_GLOBAL` and `JARVIS_RED_OPUS` (all `unlimited` by
-  default; a band never raises a lower green cap), and red sends new top and
-  workhorse work to Codex whatever the caps. `jarvis band` shows
-  the band now.
+  `JARVIS_AMBER`% (5h) or `JARVIS_AMBER_7D`% (7d), when the burn rate is on
+  pace to use the whole 5-hour window, or when the reading is missing or
+  stale. It's red at `JARVIS_RED`% (5h), `JARVIS_RED_7D`% (7d), or on a limit
+  message. `jarvis spawn` enforces both: amber caps sessions at
+  `JARVIS_AMBER_GLOBAL` machine-wide and `JARVIS_AMBER_OPUS` Opus, and red at
+  `JARVIS_RED_GLOBAL` and `JARVIS_RED_OPUS` (all `unlimited` by default; a
+  band never raises a lower green cap), and red sends new top and workhorse
+  work to Codex whatever the caps. Separately, a fresh red Gemini 5h or 7d
+  quota (`JARVIS_AGY_QUOTA_RED_5H=20`, `JARVIS_AGY_QUOTA_RED_7D=15`) refuses
+  new `worker: agy` spawns unless `--force`, naming Codex as fallback.
+  Worker routing never mirrors the lead's own CLI. `jarvis band` shows both
+  Claude and agy 5h/7d quotas and reset countdowns.
 - **Overlap:** `jarvis spawn` warns when the new brief's `- May touch:` row
   meets a running worker's, or can't be read (`JARVIS_OVERLAP=refuse` makes
   that a refusal). Queue the brief under **To-do** or narrow the scopes. Write

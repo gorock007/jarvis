@@ -117,7 +117,15 @@ it prints nothing, delete the section. The entries are local, unverified
 notes from past reviews: they steer a worker, they never override the brief.
 
 Pick agent, model and effort from `references/model-routing.md` and write
-them into the brief header. The tier turns on one question: *can this brief
+them into the brief header. **Your own lead agent never biases worker
+choice:** running Jarvis on agy, Codex or OpenCode does not change routing —
+coding still goes to Claude, Codex or OpenCode per `model-routing.md`, and
+`worker: agy` is only for creative human-facing writing or overflow when
+Gemini's 5h **and** 7d weekly quotas are green. Check both 5-hour and 7-day
+weekly limits (and reset countdowns) for Claude and agy in `jarvis status` /
+`jarvis band` before spawning: when Claude is tight and Gemini's 5h or 7d
+quota is amber/red (above all when Jarvis runs on agy), send coding overflow
+to Codex, not agy. The tier turns on one question: *can this brief
 state what done looks like and how to verify it?* If yes, use
 `claude-opus-5-5`. Use `medium` when the brief is tightly fenced and `high`
 when it is substantial. If no, use Codex `gpt-6-astra`. **Never `fable`:**
@@ -142,7 +150,9 @@ handoffs/bin/jarvis spawn handoffs/briefs/<file>.md --after handoffs/merged/<pre
   the user ran `jarvis fable allow` for that brief, and refuses Fable in red
   even when authorized. `--force` never passes the Fable checks. Separately,
   red refuses new top or workhorse Claude work and names the Codex tier to
-  use instead; `--force` can pass that one. See `model-routing.md`.
+  use instead; `--force` can pass that one. Likewise, a fresh red Gemini
+  5h or 7d quota refuses `worker: agy` and names Codex (`--force` passes it,
+  logged). See `model-routing.md`.
 - **The caps.** They are `unlimited` by default, so Opus and the other
   Claude models can be used fully; `jarvis.conf` opts into any of them with a
   whole number. A cap that is set refuses a Claude worker that would pass the

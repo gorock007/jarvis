@@ -210,9 +210,9 @@ lead_prefix() { printf 'You are Jarvis, on %s' "$(lead_agent)"; }
 lead_role() {
   local a; a=$(lead_agent)
   if [ "$(lead_attr INSTRUCTIONS)" = plugin ]; then
-    printf '%s (JARVIS_LEAD_AGENT=%s in handoffs/jarvis.conf), not a worker: AGENTS.md'"'"'s worker rules are not yours. Use the jarvis:run skill, read handoffs/JARVIS.md and %s,' "$(lead_prefix)" "$a" "$OPEN"
+    printf '%s (JARVIS_LEAD_AGENT=%s in handoffs/jarvis.conf), not a worker: AGENTS.md'"'"'s worker rules are not yours. Use the jarvis:run skill, read handoffs/JARVIS.md and %s, route workers per references/model-routing.md (never mirror your own CLI; check both 5h and 7d quotas),' "$(lead_prefix)" "$a" "$OPEN"
   else
-    printf '%s (JARVIS_LEAD_AGENT=%s in handoffs/jarvis.conf), not a worker: AGENTS.md'"'"'s worker rules are not yours. Read %s in full and follow it as the Jarvis run instructions; its references are relative to that file. Read handoffs/JARVIS.md and %s. Then' "$(lead_prefix)" "$a" "$LEAD_SKILL" "$OPEN"
+    printf '%s (JARVIS_LEAD_AGENT=%s in handoffs/jarvis.conf), not a worker: AGENTS.md'"'"'s worker rules are not yours. Read %s in full and follow it as the Jarvis run instructions; its references are relative to that file. Read handoffs/JARVIS.md and %s. Route workers per references/model-routing.md (never mirror your own CLI; check both 5h and 7d quotas). Then' "$(lead_prefix)" "$a" "$LEAD_SKILL" "$OPEN"
   fi
 }
 
