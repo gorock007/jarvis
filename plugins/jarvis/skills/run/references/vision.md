@@ -71,8 +71,9 @@ When sending grouped questions, run `pending --max 5` again and add its
 candidates as a short **Vision** block. Do this with the ordinary blocked-worker
 questions; with none blocked, do it when five candidates are waiting or once a
 day. Keep the command's `V1`, `V2`, ... labels and its short “your words”
-excerpt. Append each candidate question, like every other question, to the
-git-ignored questions log before sending the batch.
+excerpt. Before sending the batch, append each candidate to the git-ignored
+questions log as its label and id only (`V1 m-0123456789ab`), never its
+statement or quote: `vision forget` scrubs Vision's sidecars, not this log.
 
 Map each `V` label back to its candidate id. Relay the user's whole answer
 verbatim:
