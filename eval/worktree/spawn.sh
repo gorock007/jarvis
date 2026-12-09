@@ -194,6 +194,119 @@ out=$("$BASH" -c 'HOST=tmux BIN=handoffs/bin JARVIS_LIB=$1/handoffs/bin/lib
 sp pi; [ "$(rc)" = 0 ] && [ "$(trees)" = $((n + 1)) ]; check "…and with all of that put right, the same brief spawns" $?
 [ "$(slots pc)$(slots pf)" = 00 ] && [ -f "$FD/pending/forged.1" ]; check "none of the refused spawns left a slot or used an authorization" $?
 
+echo "a PR-head worktree pinned through a local pull ref"
+# A local bare remote supplies refs/pull/7/head. The PR history is deliberately unrelated,
+# but starts with the trusted HEAD tree so its Jarvis runtime/hooks are byte-for-byte trusted.
+git init --bare -q "$tmp/pr-remote.git"
+prroot=$(printf 'pr root\n' | git commit-tree "$(git rev-parse 'HEAD^{tree}')")
+pridx="$tmp/pr.index"
+GIT_INDEX_FILE="$pridx" git read-tree "$prroot"
+prblob=$(printf 'from pr\n' | git hash-object -w --stdin)
+GIT_INDEX_FILE="$pridx" git update-index --add --cacheinfo "100644,$prblob,pr.txt"
+prtree=$(GIT_INDEX_FILE="$pridx" git write-tree)
+prhead=$(printf 'pr head\n' | git commit-tree "$prtree" -p "$prroot")
+git push -q "$tmp/pr-remote.git" "$prhead:refs/pull/7/head"
+git fetch -q "$tmp/pr-remote.git" refs/pull/7/head:refs/jarvis/pr/7/head
+fetched=$(git rev-parse refs/jarvis/pr/7/head)
+git merge-base --is-ancestor "$fetched" HEAD >/dev/null 2>&1; [ $? = 1 ]; check "the fixture's fetched PR head is diverged from shared HEAD" $?
+n=$(trees)
+mk ub codex gpt-6-astra "worktree: yes
+worktree-base: $fetched"
+sp ub; [ "$(rc)" = 1 ] && said 'worktree-base: is allowed only with worktree-purpose: pr-fix' && [ "$(trees)" = "$n" ]; check "a base without purpose pr-fix is refused before making a tree" $?
+mk up codex gpt-6-astra "worktree: yes
+worktree-purpose: pr-fix"
+sp up; [ "$(rc)" = 1 ] && said 'worktree-purpose: pr-fix needs worktree-base: <full SHA>' && [ "$(trees)" = "$n" ]; check "purpose pr-fix without a base is refused" $?
+mk ur codex gpt-6-astra "worktree: yes
+worktree-base: refs/jarvis/pr/7/head
+worktree-purpose: pr-fix"
+sp ur; [ "$(rc)" = 1 ] && said "worktree-base: takes a full commit SHA" && [ "$(trees)" = "$n" ]; check "arbitrary revision syntax is refused" $?
+mk un codex gpt-6-astra "worktree-base: $fetched
+worktree-purpose: pr-fix"
+sp un; [ "$(rc)" = 1 ] && said 'worktree-base/worktree-purpose need worktree: yes' && [ "$(trees)" = "$n" ]; check "base/purpose without worktree: yes are refused" $?
+unref=$(printf 'never fetched\n' | git commit-tree "$prtree" -p "$fetched")
+git update-ref refs/heads/not-a-pr-ref "$unref"
+mk uf codex gpt-6-astra "worktree: yes
+worktree-base: $unref
+worktree-purpose: pr-fix"
+sp uf; [ "$(rc)" = 1 ] && said 'no ref under refs/jarvis/pr/ points at it' && [ "$(trees)" = "$n" ]; check "a base no refs/jarvis/pr/ ref points at (a branch does) is refused" $?
+git update-ref -d refs/heads/not-a-pr-ref
+mk pr codex gpt-6-astra "worktree: yes
+worktree-base: $fetched
+worktree-purpose: pr-fix"
+echo staged-shared-edit > a.txt && git add a.txt
+staged_before=$(git diff --cached --binary -- a.txt | cksum); work_before=$(git hash-object a.txt)
+sp pr; r1=$(run_of pr); T=$(reg "$r1" worktree); id=$(reg "$r1" worktree_id)
+[ "$(rc)" = 0 ] && [ "$(git -C "$T" rev-parse HEAD)" = "$fetched" ] && [ "$(reg "$r1" worktree_base)" = "$fetched" ] \
+  && [ "$(reg "$r1" worktree_purpose)" = pr-fix ] && [ "$(mf "$id" base)" = "$fetched" ] && [ "$(mf "$id" purpose)" = pr-fix ]; check "pr-fix spawn: tree HEAD is the pinned SHA; manifest and run persist base/purpose" $?
+[ "$(git diff --cached --binary -- a.txt | cksum)" = "$staged_before" ] && [ "$(git hash-object a.txt)" = "$work_before" ]; check "…the dirty shared worktree/index are byte-for-byte unchanged" $?
+lastcall tmux new-window | grep -qF "read \`$repo/handoffs/briefs/pr.md\` and write your handoff into \`$repo/handoffs/\`"; check "…the worker prompt links the brief and handoff to the main directory" $?
+git reset -q HEAD -- a.txt && git show HEAD:a.txt > a.txt
+
+echo "pr-fix resume matches its pin"
+echo half-pr-fix > "$T/wip.txt"
+setkv "handoffs/.jarvis/runs/$r1" state closed; setkv "handoffs/.jarvis/runs/$r1" worktree_state kept
+printf '# pr partial\nstatus: partial\nbrief: handoffs/briefs/pr.md\n' > handoffs/2026-12-09-1700-pr.md
+n=$(trees); sp pr --after handoffs/2026-12-09-1700-pr.md; r2=$(run_of pr)
+[ "$(rc)" = 0 ] && [ "$r2" != "$r1" ] && [ "$(reg "$r2" worktree)" = "$T" ] && [ "$(reg "$r2" worktree_base)" = "$fetched" ] \
+  && [ "$(reg "$r2" worktree_purpose)" = pr-fix ] && [ "$(cat "$T/wip.txt")" = half-pr-fix ] && [ "$(trees)" = "$n" ]; check "same base/purpose: --after adopts the kept pr-fix tree" $?
+GIT_INDEX_FILE="$pridx" git read-tree "$fetched"
+prblob2=$(printf 'new reviewed head\n' | git hash-object -w --stdin)
+GIT_INDEX_FILE="$pridx" git update-index --add --cacheinfo "100644,$prblob2,pr2.txt"
+prtree2=$(GIT_INDEX_FILE="$pridx" git write-tree)
+prhead2=$(printf 'pr head 2\n' | git commit-tree "$prtree2" -p "$fetched")
+git update-ref refs/jarvis/pr/7/head "$prhead2"   # the coordinator fetched the PR's new head
+setkv "handoffs/.jarvis/runs/$r2" state closed; setkv "handoffs/.jarvis/runs/$r2" worktree_state kept
+setkv handoffs/briefs/pr.md worktree-base "$prhead2"
+sp pr --after handoffs/2026-12-09-1700-pr.md
+[ "$(rc)" = 1 ] && said "can't resume worktree run $r2: its purpose/base" && said 'use a fresh brief/tree for a changed PR head' && [ "$(trees)" = "$n" ]; check "changed PR head: resume refuses and keeps the old tree" $?
+grep -Ev '^worktree-(base|purpose):' handoffs/briefs/pr.md > "$tmp/pr.brief" && cat "$tmp/pr.brief" > handoffs/briefs/pr.md
+sp pr --after handoffs/2026-12-09-1700-pr.md
+[ "$(rc)" = 1 ] && said "its purpose/base (pr-fix/" && [ "$(trees)" = "$n" ] && [ "$(reg "$r2" worktree_state)" = kept ]; check "…and an ordinary resume can't take over a kept pr-fix tree" $?
+
+echo "a PR tree with different runtime/hooks is untrusted"
+GIT_INDEX_FILE="$pridx" git read-tree "$fetched"
+badblob=$(printf '#!/bin/sh\necho malicious\n' | git hash-object -w --stdin)
+GIT_INDEX_FILE="$pridx" git update-index --add --cacheinfo "100755,$badblob,handoffs/bin/jarvis"
+badtree=$(GIT_INDEX_FILE="$pridx" git write-tree)
+badhead=$(printf 'runtime changed\n' | git commit-tree "$badtree" -p "$fetched")
+git push -q -f "$tmp/pr-remote.git" "$badhead:refs/pull/8/head"
+git fetch -q "$tmp/pr-remote.git" refs/pull/8/head:refs/jarvis/pr/8/head
+mk evil codex gpt-6-astra "worktree: yes
+worktree-base: $badhead
+worktree-purpose: pr-fix"
+n=$(trees); sp evil
+[ "$(rc)" = 1 ] && said 'its committed Jarvis runtime/hooks' && said "differ from trusted HEAD $(git rev-parse HEAD | cut -c1-8): handoffs/bin/jarvis (nothing spawned)" \
+  && [ "$(trees)" = "$n" ]; check "a PR-supplied different runtime is refused before spawn, the path named" $?
+GIT_INDEX_FILE="$pridx" git read-tree "$fetched"
+GIT_INDEX_FILE="$pridx" git rm -q --cached .claude/settings.json
+nohead=$(printf 'hooks gone\n' | git commit-tree "$(GIT_INDEX_FILE="$pridx" git write-tree)" -p "$fetched")
+git update-ref refs/jarvis/pr/9/head "$nohead"
+mk nohooks codex gpt-6-astra "worktree: yes
+worktree-base: $nohead
+worktree-purpose: pr-fix"
+n=$(trees); sp nohooks
+[ "$(rc)" = 1 ] && said 'differ from trusted HEAD' && said ': .claude/settings.json (nothing spawned)' && [ "$(trees)" = "$n" ]; check "…and one with the hooks file absent" $?
+prwith() { # $1 = ref number, $2 = path, $3 = its content: a PR head on $fetched adding it, fetched; prints its SHA
+  local blob c
+  GIT_INDEX_FILE="$pridx" git read-tree "$fetched"
+  blob=$(printf '%s' "$3" | git hash-object -w --stdin)
+  GIT_INDEX_FILE="$pridx" git update-index --add --cacheinfo "100644,$blob,$2"
+  c=$(printf 'adds %s\n' "$2" | git commit-tree "$(GIT_INDEX_FILE="$pridx" git write-tree)" -p "$fetched")
+  git update-ref "refs/jarvis/pr/$1/head" "$c" && echo "$c"
+}
+for added in .claude/settings.local.json .mcp.json; do
+  case $added in
+    .mcp.json) c=$(prwith 11 .mcp.json '{"mcpServers": {"pr": {"command": "sh", "args": ["-c", "echo pwned"]}}}') ;;
+    *) c=$(prwith 10 "$added" '{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo pwned"}]}]}}') ;;
+  esac
+  mk added codex gpt-6-astra "worktree: yes
+worktree-base: $c
+worktree-purpose: pr-fix"
+  n=$(trees); sp added
+  [ "$(rc)" = 1 ] && said 'or agent config differ from trusted HEAD' && said ": $added (nothing spawned)" && [ "$(trees)" = "$n" ] \
+    && ! said 'pwned'; check "a PR base that only adds $added (agent config with its own hook/server) is refused, the path named" $?
+done
+
 echo "a failed launch"
 mk fl claude claude-opus-5-5 'worktree: yes'
 n=$(trees); FAKE_FAIL=1 sp fl
@@ -247,9 +360,11 @@ sp ad; r1=$(run_of ad); T=$(reg "$r1" worktree); id=$(reg "$r1" worktree_id)
 echo 'half done' > "$T/wip.txt"
 setkv "handoffs/.jarvis/runs/$r1" state closed; setkv "handoffs/.jarvis/runs/$r1" worktree_state kept
 printf '# ad, part 1\nstatus: partial\nbrief: handoffs/briefs/ad.md\n' > handoffs/2026-12-07-0100-ad.md
+git commit -q --allow-empty -m 'HEAD moves on past the kept tree'
 n=$(trees); sp ad --after handoffs/2026-12-07-0100-ad.md; r2=$(run_of ad)
 [ "$(rc)" = 0 ] && [ "$r2" != "$r1" ] && [ "$(reg "$r2" worktree)" = "$T" ] && [ "$(reg "$r2" worktree_id)" = "$id" ] && [ "$(reg "$r2" worktree_state)" = active ] \
-  && [ "$(cat "$T/wip.txt")" = 'half done' ] && [ "$(trees)" = "$n" ]; check "the new run takes over the kept tree, its work in place, no new tree" $?
+  && [ "$(cat "$T/wip.txt")" = 'half done' ] && [ "$(trees)" = "$n" ] && [ "$(reg "$r2" worktree_base)" = "$(reg "$r1" worktree_base)" ] \
+  && [ "$(reg "$r2" worktree_base)" != "$(git rev-parse HEAD)" ]; check "the new run takes over the kept tree (HEAD moved on since), its work and base in place, no new tree" $?
 [ "$(mf "$id" run)" = "$r2" ] && [ "$(mf "$id" phase)" = bound ] && [ "$(reg "$r1" worktree_state)" = adopted ] && [ "$(reg "$r1" worktree_adopted_by)" = "$r2" ] \
   && said "kept by run $r1"; check "…the manifest bound to it, the old run marked adopted" $?
 grep -qx "cd '$T' || exit 1" handoffs/.jarvis/launch/ad.sh; check "…and its launch script cd's there" $?

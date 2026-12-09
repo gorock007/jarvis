@@ -81,6 +81,33 @@ out=$($W remove --root "$repo" --id "$id" --archived); rc=$?
 grep -q "worktree-remove run=term-1 brief=handoffs/briefs/x.md tree=$T result=ok" handoffs/.jarvis/audit.log; check "…audited" $?
 out=$($W remove --root "$repo" --id "$id"); [ "$(printf '%s' "$out" | jv already)" = True ]; check "…a second remove is a no-op" $?
 out=$($W stage --root "$repo"); rc=$?; [ $rc = 2 ] && [ "$(printf '%s' "$out" | jv error)" = "stage needs --id" ] && $W apply --root "$repo" >/dev/null; [ $? = 2 ]; check "stage and apply: exit 2 without --id (eval/worktree/merge.sh tests them)" $?
+echo "pr-fix helper validation and direct-write refusals"
+base=$(git rev-parse HEAD)
+out=$($W create --root "$repo" --brief handoffs/briefs/x.md --base "$base"); rc=$?
+[ $rc = 2 ] && [ "$(printf '%s' "$out" | jv error)" = "create --base is allowed only with --purpose=pr-fix" ]; check "create: a base without purpose pr-fix is refused" $?
+out=$($W create --root "$repo" --brief handoffs/briefs/x.md --base HEAD --purpose pr-fix); rc=$?
+[ $rc = 2 ] && printf '%s' "$out" | jv error | grep -q 'give a full commit SHA'; check "…arbitrary revision syntax is refused" $?
+out=$($W create --root "$repo" --brief handoffs/briefs/x.md --purpose pr-fix); rc=$?
+[ $rc = 2 ] && printf '%s' "$out" | jv error | grep -q 'needs --base FULL_SHA'; check "…purpose pr-fix without a base is refused" $?
+out=$($W create --root "$repo" --brief handoffs/briefs/x.md --base "$base" --purpose pr-fix --spawner 999999)
+pid=$(printf '%s' "$out" | jv id); PT=$(printf '%s' "$out" | jv tree)
+[ "$(git -C "$PT" rev-parse HEAD)" = "$base" ] && [ "$(mf "$pid" base)" = "$base" ] && [ "$(mf "$pid" purpose)" = pr-fix ]; check "…a full base and purpose create the pinned tree and persist both" $?
+out=$($W adopt --root "$repo" --id "$pid" --base "$base" --purpose pr-fix --spawner 999998); rc=$?
+[ $rc = 0 ] && [ "$(printf '%s' "$out" | jv purpose)" = pr-fix ]; check "adopt: matching base and purpose accepted" $?
+out=$($W adopt --root "$repo" --id "$pid" --base 0000000000000000000000000000000000000000 --purpose pr-fix); rc=$?
+[ $rc = 1 ] && printf '%s' "$out" | jv error | grep -q 'use a fresh brief/tree for a changed PR head'; check "…a changed base refused" $?
+echo pr-fix-edit >> "$PT/a.txt"; dfail=0
+for op in stage apply; do
+  if [ "$op" = stage ]; then out=$($W stage --root "$repo" --id "$pid" --path a.txt); else out=$($W apply --root "$repo" --id "$pid" --head "$base"); fi
+  rc=$?
+  if ! { [ $rc = 1 ] && printf '%s' "$out" | jv error | grep -q 'review the handoff/tree diff against its pinned base' \
+    && printf '%s' "$out" | jv error | grep -q 'separate lead-owned checkout of the verified PR branch'; }; then
+    dfail=1
+  fi
+done
+[ $dfail = 0 ]; check "direct stage and apply: pr-fix refused with actionable message" $?
+out=$($W archive --root "$repo" --id "$pid"); pp=$(printf '%s' "$out" | jv patch)
+grep -q '^+pr-fix-edit' "$pp" && $W remove --root "$repo" --id "$pid" --archived --skip-cwd-check >/dev/null && [ -f "$pp" ]; check "archive/remove: the pr-fix patch is retained" $?
 out=$($W create --root "$repo" --brief handoffs/briefs/x.md --seed missing.txt); [ $? = 1 ] && [ -z "$(ls "$key" 2>/dev/null)" ] \
   && [ -z "$(git worktree list --porcelain | grep "^worktree $key")" ]; check "a failed create (a seed that isn't there) leaves no tree, no registration" $?
 $W create --root "$repo" --brief handoffs/briefs/x.md --seed ../escape >/dev/null; [ $? = 2 ]; check "…a seed outside the checkout is refused" $?

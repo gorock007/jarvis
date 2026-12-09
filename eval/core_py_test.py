@@ -1760,6 +1760,68 @@ class TreeRunsTest(RunsBase):
         self.assertEqual(e.exception.msg, "--run term-plain: not a run of %s with a worktree (those: term-one term-two)"
                          % self.B)
 
+    def test_pr_fix(self):
+        """merge refuses a pr-fix handoff: by the brief's header, any pr-fix run's record (its tree gone too) matched by
+        brief or handoff path however spelt, or by slug for a handoff naming no brief, or the manifest; fails closed."""
+        calls = []
+        H = "handoffs/2026-12-09-1800-b.md"
+
+        def manifest(rc, d):
+            def fake(ctx, op, *flags):
+                calls.append((op,) + flags)
+                return rc, d
+            return unittest.mock.patch.object(runs, "wt", fake)
+
+        self.put(self.B, "# b\nworktree: yes\n")
+        self.rec("term-plain", "run: term-plain\nbrief: %s\nstate: closed\nspawned: 10\n" % self.B)
+        self.assertFalse(merge._pr_fix(self.ctx, H, self.B, ""))
+        self.assertFalse(merge._pr_fix(self.ctx, H, "", ""))
+        self.tree("term-one", "active", 100)
+        with manifest(0, {"manifest": {"purpose": ""}}):
+            self.assertFalse(merge._pr_fix(self.ctx, H, self.B, "term-one"))
+        with manifest(0, {"manifest": {"purpose": "pr-fix"}}):   # an older or incomplete run record: the manifest says so
+            self.assertTrue(merge._pr_fix(self.ctx, H, self.B, "term-one"))
+        self.assertEqual(calls[-1], ("describe", "--id", "wid-term-one"))
+        with manifest(1, {"ok": False, "error": "not this user's manifest"}):   # can't be ruled out: refused
+            with self.assertRaises(Die) as e:
+                merge._pr_fix(self.ctx, H, self.B, "term-one")
+        self.assertEqual(e.exception.msg, "worktree wid-term-one of run term-one: its manifest can't be read (not this "
+                                          "user's manifest), so it can't be ruled out as a pr-fix tree: jarvis doctor "
+                                          "shows it (nothing merged)")
+        with manifest(127, {}):
+            with self.assertRaises(Die):
+                merge._pr_fix(self.ctx, H, self.B, "term-one")
+        self.put(self.B, "# b\nworktree: yes\nworktree-base: %s\nworktree-purpose:  pr-fix\n" % ("a" * 40))
+        self.assertTrue(merge._pr_fix(self.ctx, H, self.B, ""))
+        self.put(self.B, "# b\nworktree: yes\n")
+        P = "handoffs/briefs/2026-12-09-1700-pr-seven.md"
+        self.rec("term-gone", "run: term-gone\nbrief: %s\nstate: closed\nspawned: 50\nworktree: /trees/g\n"
+                              "worktree_id: wid-g\nworktree_purpose: pr-fix\nworktree_state: removed\n" % P)
+        n = len(calls)
+        for ho, brief in ((H, P),                                          # its tree removed: still never merged
+                          (H, "./" + P), (H, "`%s`" % P), (H, os.path.join(self.root, P)),   # however spelt
+                          (H, "handoffs/briefs/../briefs/" + P[16:]),
+                          (P, ""),                                          # the handoff given is the brief itself
+                          ("handoffs/2026-12-09-1900-pr-seven.md", "")):    # no brief: named: its slug
+            self.assertTrue(merge._pr_fix(self.ctx, ho, brief, ""), (ho, brief))
+        self.assertFalse(merge._pr_fix(self.ctx, "handoffs/2026-12-09-1900-pr-seven.md", self.B, ""))  # names another
+        self.assertFalse(merge._pr_fix(self.ctx, "handoffs/2026-12-09-1900-pr-eight.md", "", ""))
+        self.assertFalse(merge._pr_fix(self.ctx, H, "handoffs/briefs/other.md", ""))
+        self.assertEqual(len(calls), n)
+        self.assertEqual(merge._slug("handoffs/2026-12-09-1755-pr-head-fixes.md"), "pr-head-fixes")
+        self.assertEqual(merge._slug("handoffs/briefs/plain.md"), "plain")
+
+    def test_pr_fix_refused_before_anything_runs(self):
+        self.put(self.B, "# b\nworktree: yes\nworktree-purpose: pr-fix\n")
+        self.put("handoffs/h.md", "# h\nstatus: done\nbrief: %s\n## Files\n- a.txt\n" % self.B)
+        for flags in ([], ["--check"], ["--force"], ["--check", "--verify"]):
+            out = io.StringIO()
+            with self.assertRaises(Die) as e, contextlib.redirect_stdout(out):
+                merge.cmd_merge(self.ctx, ["handoffs/h.md"] + flags)
+            self.assertEqual(out.getvalue(), "handoffs/h.md · status: done · brief: %s\n" % self.B)   # nothing past it
+            self.assertIn("pr-fix worktrees never merge into the shared checkout", e.exception.msg)
+            self.assertIn("separate lead-owned checkout of the verified PR branch", e.exception.msg)
+
     def test_wt_finish_messages(self):
         self.tree("term-w", "active", 100)
         self.rec("term-none", "run: term-none\nbrief: %s\n" % self.B)

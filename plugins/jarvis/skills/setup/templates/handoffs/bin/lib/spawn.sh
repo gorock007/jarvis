@@ -15,7 +15,7 @@ codex_trust() { # $1 = the folder the worker starts in (default: this checkout)
 }
 
 cmd_spawn() {
-  local brief="" after="" force=0 atts="" worker model effort tier canon prompt name b b_full agy_red ifs wt wtflag=0
+  local brief="" after="" force=0 atts="" worker model effort tier canon prompt name b b_full agy_red ifs wt wtflag=0 wtbase wtpurpose
   while [ $# -gt 0 ]; do
     case "$1" in
       --after) after="${2:-}"; shift 2 ;;
@@ -48,6 +48,18 @@ cmd_spawn() {
   wt=$(field worktree "$brief" | awk '{print $1}')
   case "$wt" in yes|no|"") ;; *) die "brief header worktree: takes yes or no, not '$wt'" ;; esac
   [ $wtflag = 1 ] && wt=yes
+  wtbase=$(field worktree-base "$brief")
+  wtpurpose=$(field worktree-purpose "$brief")
+  case "$wtpurpose" in ""|pr-fix) ;; *) die "brief header worktree-purpose: takes pr-fix, not '$wtpurpose'" ;; esac
+  if [ -n "$wtbase" ] && ! printf '%s\n' "$wtbase" | grep -Eq '^[0-9a-f]{40}([0-9a-f]{24})?$'; then
+    die "brief header worktree-base: takes a full commit SHA, not '$wtbase'"
+  fi
+  [ -z "$wtbase" ] || [ "$wtpurpose" = pr-fix ] \
+    || die "brief header worktree-base: is allowed only with worktree-purpose: pr-fix"
+  [ "$wtpurpose" != pr-fix ] || [ -n "$wtbase" ] \
+    || die "brief header worktree-purpose: pr-fix needs worktree-base: <full SHA>"
+  [ -z "$wtbase$wtpurpose" ] || [ "$wt" = yes ] \
+    || die "brief headers worktree-base/worktree-purpose need worktree: yes"
   if [ "$wt" = yes ]; then wt=new; [ -n "$after" ] && wt=after; else wt=""; fi
   # agy: a model id that ends in its effort (gemini-4-neon-high) is the effort; agy refuses a
   # different --effort beside it, so effort: counts only for an id without one
@@ -107,7 +119,7 @@ cmd_spawn() {
   set -- $atts
   set +f
   IFS=$ifs
-  spawn_leased "$brief" "$worker" "$model" "$effort" "$canon" "$force" "$name" "$prompt" "$wt" "$@"
+  spawn_leased "$brief" "$worker" "$model" "$effort" "$canon" "$force" "$name" "$prompt" "$wt" "$wtbase" "$wtpurpose" "$@"
 }
 
 # The scope check, the launch and the record, one spawn at a time per checkout: under
@@ -216,12 +228,13 @@ spawn_overlap_note() { # $1 = brief, $2 = overlap_running's lines to note, one j
 }
 
 # $9: the worktree mode, empty for the shared checkout; new (a fresh tree) or after (spawn
-# --after: the brief's kept tree when its last run left one, else a fresh one).
-spawn_go() { # $1 brief, $2 worker, $3 model, $4 effort, $5 canon, $6 force, $7 name, $8 prompt, $9 worktree mode, then the attachments
-  local brief=$1 worker=$2 model=$3 effort=$4 canon=$5 force=$6 name=$7 prompt=$8 wt=$9 id old spawned
-  shift 9
+# --after: the brief's kept tree when its last run left one, else a fresh one). $10/$11:
+# its validated pinned base and purpose (empty for an ordinary HEAD worktree).
+spawn_go() { # $1 brief, $2 worker, $3 model, $4 effort, $5 canon, $6 force, $7 name, $8 prompt, $9 worktree mode, $10 base, $11 purpose, then attachments
+  local brief=$1 worker=$2 model=$3 effort=$4 canon=$5 force=$6 name=$7 prompt=$8 wt=$9 wtbase=${10} wtpurpose=${11} id old spawned
+  shift 11
   SPAWN_CWD=""; SPAWN_WT_ID=""; SPAWN_WT_UNDO=""; SPAWN_WT_FROM=""
-  [ -z "$wt" ] || wt_preflight "$brief" "$worker"
+  [ -z "$wt" ] || wt_preflight "$brief" "$worker" "$wtbase" "$wtpurpose"
   spawn_overlap "$brief" "$wt"
   [ "$wt" != new ] || wt_dirty_scope "$brief"
   old=$(runs_of "$brief" running | tr '\n' ' ' | sed 's/ $//')
@@ -297,7 +310,7 @@ spawn_go_headless() { # $1 brief, $2 worker, $3 model, $4 effort, $5 canon, $6 n
       host headless spawned "$spawned" state running headless_invocation "$inv" headless_phase starting \
       headless_exit "" headless_log "$(hl_val "$out" .log)" \
     && { [ -z "${SPAWN_WT_ID:-}" ] || run_set "$id" worktree "$SPAWN_CWD" worktree_id "$SPAWN_WT_ID" \
-           worktree_base "$WT_BASE" worktree_state active; } \
+           worktree_base "$WT_BASE" worktree_purpose "$WT_PURPOSE" worktree_state active; } \
     && { [ -z "$sess" ] || { mkdir -p "$STATE/sessions" && printf '%s\n' "$sess" > "$STATE/sessions/$id"; }; } \
     && { [ -z "${SPAWN_PENDING:-}" ] || printf 'run: %s\ninvocation: %s\n' "$id" "$inv" >> "$SPAWN_PENDING"; } \
     && brief_set_started "$brief" "started: $(date '+%Y-%m-%d %H:%M') · terminal: $id" \
@@ -374,9 +387,13 @@ wt_py_run() { # $1 = subcommand, then its flags: jarvis-worktree.py on this chec
 
 # What a worktree spawn needs, checked before a cap slot, a Fable authorization or a tree
 # is taken: python3, an agent and host that can start there, and a committed install the
-# tree's hooks can run. Sets WT_BASE (HEAD) and WT_SEEDS (the brief's verify-inputs copy
-# and dependency paths, one per line, copied into the tree). Dies.
-wt_preflight() { # $1 = brief, $2 = agent
+# tree's hooks can run. Sets WT_BASE, WT_PURPOSE and WT_SEEDS (the brief's verify-inputs
+# copy and dependency paths, one per line, copied into the tree). A pr-fix base must be a
+# commit some refs/jarvis/pr/ ref points at (the coordinator's verified fetch) and have the
+# exact same committed Jarvis runtime and agent config as trusted HEAD ($BIN/, .claude/,
+# .mcp.json, .codex/, .gemini/, .opencode/, opencode.json; added files count). Dies.
+wt_preflight() { # $1 = brief, $2 = agent, $3 = requested base, $4 = purpose
+  local trusted resolved diffs names
   have python3 || die "worktree: yes needs python3 on PATH (nothing spawned)"
   [ "$2" != opencode ] || die "opencode can't work in a worktree yet: whether it can write its handoff into the main checkout without a permission prompt is unchecked. Spawn it without worktree: yes (nothing spawned)"
   host_worktree "$2" || die "host $HOST can't start a $2 worker in a worktree (nothing spawned)"
@@ -385,7 +402,26 @@ wt_preflight() { # $1 = brief, $2 = agent
     || die "$BIN/ or .claude/settings.json isn't committed as it is here, and the tree would run the committed Jarvis install, which differs: commit it first (nothing spawned)"
   git show "HEAD:$BIN/jarvis" 2>/dev/null | grep -q jarvis-worktree-1 \
     || die "the committed $BIN/jarvis predates worker worktrees (no jarvis-worktree-1 marker), and the tree would run the committed Jarvis install, which differs: commit it first (nothing spawned)"
-  WT_BASE=$(git rev-parse --verify -q 'HEAD^{commit}') || die "no commit to start the worktree from (nothing spawned)"
+  trusted=$(git rev-parse --verify -q 'HEAD^{commit}') || die "no commit to start the worktree from (nothing spawned)"
+  WT_PURPOSE=${4:-}
+  WT_BASE=$trusted
+  if [ "$WT_PURPOSE" = pr-fix ]; then
+    resolved=$(git rev-parse --verify -q "${3}^{commit}") || die "worktree-base ${3}: no such commit (nothing spawned)"
+    [ "$resolved" = "$3" ] || die "worktree-base ${3}: not that exact full commit SHA (nothing spawned)"
+    [ -n "$(git for-each-ref --points-at "$resolved" --format='%(refname)' refs/jarvis/pr/ 2>/dev/null)" ] \
+      || die "worktree-base $(short "$resolved"): no ref under refs/jarvis/pr/ points at it; fetch the PR head into refs/jarvis/pr/<N>/head and check it is the reviewed SHA first (nothing spawned)"
+    WT_BASE=$resolved
+    # every agent's config, not just Jarvis's: a worker in the tree loads them all, and create never seeds over a
+    # path the base tracks, so a PR adding .claude/settings.local.json or .mcp.json would run its own hooks
+    diffs=$(git diff --name-only --no-renames "$trusted" "$WT_BASE" -- "$BIN" .claude .mcp.json .codex .gemini \
+      .opencode opencode.json 2>/dev/null) \
+      || die "worktree-purpose: pr-fix can't compare base $(short "$WT_BASE")'s agent config with trusted HEAD $(short "$trusted") (nothing spawned)"
+    if [ -n "$diffs" ]; then
+      names=$(printf '%s\n' "$diffs" | head -n 8 | paste -sd ' ' -)
+      [ "$(printf '%s\n' "$diffs" | wc -l)" -le 8 ] || names="$names …"
+      die "worktree-purpose: pr-fix refuses base $(short "$WT_BASE"): its committed Jarvis runtime/hooks or agent config differ from trusted HEAD $(short "$trusted"): $names (nothing spawned)"
+    fi
+  fi
   WT_SEEDS=$(python3 -I -B -c '
 import json, re, sys
 lines = open(sys.argv[1], encoding="utf-8").read().split("\n")
@@ -448,12 +484,19 @@ if hits:
 # seeds. Sets SPAWN_CWD, SPAWN_WT_ID, WT_BASE, and SPAWN_WT_FROM (the run that kept it) or
 # SPAWN_WT_UNDO (a tree made here, which spawn_undo removes if the launch fails). Dies.
 wt_make() { # $1 = brief, $2 = worktree mode (new | after)
-  local brief=$1 out last s
+  local brief=$1 out last s oldbase oldpurpose
   if [ "$2" = after ]; then
     last=$(runs_of "$brief" | tail -n 1)
     if [ -n "$last" ] && [ "$(run_get "$last" worktree_state)" = kept ] && [ "$(run_get "$last" state)" != running ] \
       && [ -n "$(run_get "$last" worktree_id)" ]; then
-      out=$(wt_py_run adopt "--id=$(run_get "$last" worktree_id)" "--spawner=$$") \
+      oldbase=$(run_get "$last" worktree_base); oldpurpose=$(run_get "$last" worktree_purpose)
+      # an ordinary tree is adopted whatever HEAD is now (merge catches it up); a pr-fix one only on its pin
+      if [ "$oldpurpose" != "$WT_PURPOSE" ] || { [ "$WT_PURPOSE" = pr-fix ] && [ "$oldbase" != "$WT_BASE" ]; }; then
+        die "can't resume worktree run $last: its purpose/base (${oldpurpose:-ordinary}/$(short "$oldbase")) do not match this spawn (${WT_PURPOSE:-ordinary}/$(short "$WT_BASE")); use a fresh brief/tree for a changed PR head (nothing spawned)"
+      fi
+      set -- "--id=$(run_get "$last" worktree_id)" "--spawner=$$" "--purpose=$WT_PURPOSE"
+      [ "$WT_PURPOSE" != pr-fix ] || set -- "$@" "--base=$WT_BASE"
+      out=$(wt_py_run adopt "$@") \
         || die "can't take over the worktree run $last kept: $(hl_val "$out" .error) (nothing spawned; jarvis doctor shows it)"
       SPAWN_WT_FROM=$last
     fi
@@ -463,7 +506,8 @@ wt_make() { # $1 = brief, $2 = worktree mode (new | after)
     while IFS= read -r s; do [ -z "$s" ] || set -- "$@" "--seed=$s"; done <<SEEDS
 $WT_SEEDS
 SEEDS
-    out=$(wt_py_run create "--brief=$brief" "--base=$WT_BASE" "--spawner=$$" "$@") \
+    [ -z "$WT_PURPOSE" ] || set -- "$@" "--base=$WT_BASE" "--purpose=$WT_PURPOSE"
+    out=$(wt_py_run create "--brief=$brief" "--spawner=$$" "$@") \
       || die "can't make the worktree: $(hl_val "$out" .error) (nothing spawned)"
     SPAWN_WT_UNDO=1
   fi
@@ -484,7 +528,7 @@ spawn_undo() { # the EXIT trap of a worktree spawn not yet launched: the pending
 # manifest bound to it, and the run that kept an adopted tree marked adopted, so only the
 # new run has it active.
 wt_bind() { # $1 = run, $2 = non-empty when its record already has the keys
-  [ -n "${2:-}" ] || run_set "$1" worktree "$SPAWN_CWD" worktree_id "$SPAWN_WT_ID" worktree_base "$WT_BASE" worktree_state active
+  [ -n "${2:-}" ] || run_set "$1" worktree "$SPAWN_CWD" worktree_id "$SPAWN_WT_ID" worktree_base "$WT_BASE" worktree_purpose "$WT_PURPOSE" worktree_state active
   wt_py_run bind "--id=$SPAWN_WT_ID" "--run=$1" >/dev/null 2>&1 \
     || echo "warning: worktree $SPAWN_WT_ID isn't bound to run $1 (jarvis doctor lists it)" >&2
   [ -z "$SPAWN_WT_FROM" ] || run_set "$SPAWN_WT_FROM" worktree_state adopted worktree_adopted_by "$1"

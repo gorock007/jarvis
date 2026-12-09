@@ -77,6 +77,18 @@ newrun() { # $1 = run, $2 = brief name: a tree of HEAD bound to a running run it
     "$1" "$2" "$(date +%s)" "$T" "$ID" "$(git rev-parse HEAD)" > "handoffs/.jarvis/runs/$1"
   echo "$1" >> "$FAKE_TERMS"
 }
+newprrun() { # $1 = run, $2 = brief: a pr-fix tree pinned to current HEAD; sets ID and T
+  local o base
+  base=$(git rev-parse HEAD)
+  o=$($W create --root "$repo" --brief "handoffs/briefs/$2.md" --base "$base" --purpose pr-fix) \
+    || { echo "pr-fix create failed: $o"; return 1; }
+  ID=$(printf '%s' "$o" | jv id); T=$(printf '%s' "$o" | jv tree)
+  $W bind --root "$repo" --id "$ID" --run "$1" >/dev/null
+  mkdir -p handoffs/.jarvis/runs
+  printf 'run: %s\nbrief: handoffs/briefs/%s.md\nagent: claude\nhost: fake\nstate: running\nspawned: %s\nworktree: %s\nworktree_id: %s\nworktree_base: %s\nworktree_purpose: pr-fix\nworktree_state: active\n' \
+    "$1" "$2" "$(date +%s)" "$T" "$ID" "$base" > "handoffs/.jarvis/runs/$1"
+  echo "$1" >> "$FAKE_TERMS"
+}
 ho() { # $1 = handoff name, $2 = brief name, then the listed files
   local n=$1 b=$2
   shift 2
@@ -232,6 +244,59 @@ out=$($J close r-nine-b --drop-worktree 2>&1); rc=$?
 [ $rc = 0 ] && [ ! -e "$Tb" ] && [ "$(rg r-nine-b worktree_state)" = removed ] && [ -f "$pb" ]; check "…once it's gone: archived and removed, the patch kept" $?
 out=$($J close r-nine-b --drop-worktree 2>&1); [ $? = 0 ] && printf '%s' "$out" | grep -q 'already removed'; check "…again: already removed" $?
 out=$($J close r-one --drop-worktree 2>&1); [ $? = 0 ]; check "…a merged run's removed tree: nothing to do" $?
+
+echo "pr-fix never enters the shared checkout"
+noop_brief prfix
+newprrun r-prfix prfix
+echo pr-fix-change > "$T/b.txt"
+ho prfix prfix b.txt
+head0=$(git rev-parse HEAD); sum0=$(cksum < b.txt); prfail=0
+verify_before=$(find handoffs/.jarvis/verify-results -type f 2>/dev/null | wc -l | tr -d ' ')
+for flags in plain check force verify; do
+  case "$flags" in
+    plain) out=$($J merge handoffs/prfix.md 2>&1); rc=$? ;;
+    check) out=$($J merge handoffs/prfix.md --check 2>&1); rc=$? ;;
+    force) out=$($J merge handoffs/prfix.md --force 2>&1); rc=$? ;;
+    verify) out=$($J merge handoffs/prfix.md --check --verify 2>&1); rc=$? ;;
+  esac
+  [ $rc = 1 ] && printf '%s' "$out" | grep -q 'pr-fix worktrees never merge into the shared checkout' \
+    && printf '%s' "$out" | grep -q 'review the handoff/tree diff against its pinned base' \
+    && printf '%s' "$out" | grep -q 'separate lead-owned checkout of the verified PR branch' || prfail=1
+done
+[ $prfail = 0 ] && [ "$(git rev-parse HEAD)" = "$head0" ] && [ "$(cksum < b.txt)" = "$sum0" ] \
+  && [ "$(find handoffs/.jarvis/verify-results -type f 2>/dev/null | wc -l | tr -d ' ')" = "$verify_before" ]; check "merge, --check, --force and --check --verify: pr-fix refused actionably, nothing staged/applied/verified" $?
+out=$($W stage --root "$repo" --id "$ID" --path b.txt); rc=$?
+[ $rc = 1 ] && printf '%s' "$out" | jv error | grep -q 'pr-fix worktrees never stage or apply' \
+  && printf '%s' "$out" | jv error | grep -q 'export/archive the patch'; check "direct helper stage: pr-fix refused" $?
+out=$($W apply --root "$repo" --id "$ID" --head "$head0"); rc=$?
+[ $rc = 1 ] && printf '%s' "$out" | jv error | grep -q 'pr-fix worktrees never stage or apply' \
+  && [ "$(cksum < b.txt)" = "$sum0" ]; check "direct helper apply: pr-fix refused, shared file unchanged" $?
+out=$($W finish --root "$repo" --id "$ID" --how merged --run r-prfix); rc=$?
+[ $rc = 1 ] && printf '%s' "$out" | jv error | grep -q 'pr-fix worktrees never stage or apply' && [ -d "$T" ] \
+  && [ "$(rg r-prfix worktree_state)" = active ]; check "direct helper finish --how merged: pr-fix refused, tree and state untouched" $?
+out=$($W archive --root "$repo" --id "$ID"); pp=$(printf '%s' "$out" | jv patch)
+grep -q '^+pr-fix-change' "$pp"; check "archive: pr-fix edit retained as a patch" $?
+out=$($J close r-prfix 2>&1); rc=$?; cp=$(rg r-prfix worktree_patch)
+[ $rc = 0 ] && [ "$(rg r-prfix state)" = closed ] && [ "$(rg r-prfix worktree_state)" = kept ] && [ "$cp" = "$pp" ] \
+  && [ -d "$T" ] && grep -q '^+pr-fix-change' "$cp"; check "close: pr-fix tree kept and its patch retained" $?
+setkv() { awk -v k="$2" -v v="$3" 'index($0, k ": ") == 1 {print k ": " v; d = 1; next} {print} END {if (!d) print k ": " v}' "$1" > "$1.n" && mv "$1.n" "$1"; }
+setkv handoffs/.jarvis/runs/r-prfix ended "$(( $(date +%s) - 8 * 86400 ))"
+out=$($J doctor --apply 2>&1)
+[ ! -e "$T" ] && [ -f "$pp" ] && grep -q '^+pr-fix-change' "$pp" && [ "$(rg r-prfix worktree_state)" = removed ]; check "doctor --apply: old pr-fix tree removed only after its patch stays archived" $?
+echo shared-edit > b.txt
+out=$($J merge handoffs/prfix.md 2>&1); rc=$?
+[ $rc = 1 ] && printf '%s' "$out" | grep -q 'pr-fix worktrees never merge into the shared checkout' && [ "$(git rev-parse HEAD)" = "$head0" ] \
+  && [ "$(cat b.txt)" = shared-edit ]; check "…and with its tree gone, merge still refuses rather than commit the shared checkout's b.txt" $?
+sed 's|^brief: .*|brief: ./handoffs/briefs/prfix.md|' handoffs/prfix.md > handoffs/prfix-respelt.md
+grep -v '^brief:' handoffs/prfix.md > handoffs/2026-12-09-1800-prfix.md
+prfail=0
+for h in prfix-respelt 2026-12-09-1800-prfix; do
+  out=$($J merge "handoffs/$h.md" 2>&1); rc=$?
+  if ! { [ $rc = 1 ] && printf '%s' "$out" | grep -q 'pr-fix worktrees never merge into the shared checkout'; }; then prfail=1; fi
+done
+[ $prfail = 0 ] && [ "$(git rev-parse HEAD)" = "$head0" ] && [ "$(cat b.txt)" = shared-edit ]; check "…nor through a handoff that spells its brief ./handoffs/… or names none (matched by slug)" $?
+rm -f handoffs/prfix-respelt.md handoffs/2026-12-09-1800-prfix.md
+git show HEAD:b.txt > b.txt
 
 echo "a handoff written inside the tree"
 noop_brief ten

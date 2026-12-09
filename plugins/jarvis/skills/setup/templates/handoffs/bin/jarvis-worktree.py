@@ -2,9 +2,10 @@
 """jarvis-worktree.py: a worker's own git worktree, for a brief spawned with `worktree: yes`.
 bin/jarvis and its libs run it with `python3 -I -B`; nothing else should call it.
 
-  jarvis-worktree.py create   --root <checkout> --brief <brief.md> [--dir DIR] [--base REV]
-                              [--spawner PID] [--seed PATH]...
-  jarvis-worktree.py adopt    --root <checkout> --id ID [--spawner PID]
+  jarvis-worktree.py create   --root <checkout> --brief <brief.md> [--dir DIR]
+                              [--base FULL_SHA --purpose pr-fix] [--spawner PID] [--seed PATH]...
+  jarvis-worktree.py adopt    --root <checkout> --id ID [--spawner PID] [--base FULL_SHA]
+                              [--purpose pr-fix]
   jarvis-worktree.py bind     --root <checkout> --id ID --run RUN
   jarvis-worktree.py describe --root <checkout> --id ID
   jarvis-worktree.py archive  --root <checkout> --id ID [--out FILE] [--exclude PATH]...
@@ -29,9 +30,14 @@ archive (merged: less the listed paths) and remove it once nothing has its cwd t
 removes a tree with no changes and keeps (archived) one with some. It sets the run record's
 worktree_state (removed or kept) and worktree_patch.
 
-Each tree is a detached `git worktree add` of the checkout's HEAD, locked against a stray
-`git worktree prune`, outside the checkout (so the checkout's test runners and tsc never
-crawl it):
+A pr-fix tree (create --purpose=pr-fix --base FULL_SHA, a coordinator-verified PR head) never
+reaches the checkout: stage, apply and finish --how merged refuse it (exit 1); its work leaves
+only as the patch archive, close and doctor keep. adopt given --purpose/--base takes only a
+tree with the same ones. --base without --purpose=pr-fix, or not a full SHA, is refused.
+
+Each tree is a detached `git worktree add` of the checkout's HEAD (a pr-fix tree: its base),
+locked against a stray `git worktree prune`, outside the checkout (so the checkout's test
+runners and tsc never crawl it):
 
   ${JARVIS_WORKTREE_DIR:-$JARVIS_HOME/worktrees}/<repo>-<cksum of the checkout>/<id>/
   <checkout>/handoffs/.jarvis/worktrees/<id>/             0700, kept after the tree goes
@@ -41,8 +47,8 @@ crawl it):
       stage/<HEAD>/   what merge writes: files/, listed, deleted (only the latest kept)
 
 <id> is <brief slug>-<UTC yyyymmddTHHMMSS>-<6 hex>, the name of both folders. The manifest
-is a key: value file: schema jarvis-worktree-1, id, root, common, tree, admin, base, brief,
-run (- until bound), spawner and spawner_start (the PID and start time of the spawn that made
+is a key: value file: schema jarvis-worktree-1, id, root, common, tree, admin, base, purpose,
+brief, run (- until bound), spawner and spawner_start (the PID and start time of the spawn that made
 or adopted it), created (epoch), phase (creating | ready | bound | removing | removed) and
 seeded (tab-separated paths copied in, never the worker's changes). It is trusted only as a
 regular file of this user naming this checkout, its git common dir and a tree whose git
@@ -63,6 +69,9 @@ STATE_DIR = "handoffs/.jarvis"
 PHASES = ("creating", "ready", "bound", "removing", "removed")
 SEED_ALWAYS = (".claude/settings.local.json", "CLAUDE.local.md")
 DAY = 86400
+PR_FIX_REFUSAL = ("pr-fix worktrees never stage or apply into the shared checkout: review the handoff/tree diff "
+                  "against its pinned base, export/archive the patch, and let the lead apply/publish it in a "
+                  "separate lead-owned checkout of the verified PR branch")
 
 
 class Fail(Exception):
@@ -366,14 +375,41 @@ def seeded(m):
     return [s for s in m.get("seeded", "").split("\t") if s]
 
 
+def full_oid(s):
+    return bool(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", s or ""))
+
+
+def purpose_arg(a, allow_unset=False):
+    if allow_unset and a.purpose is None:
+        return None
+    p = a.purpose or ""
+    if p not in ("", "pr-fix"):
+        raise Fail("--purpose %r: give pr-fix" % p, 2)
+    return p
+
+
+def refuse_pr_fix(m):
+    if m.get("purpose", "") == "pr-fix":
+        raise Fail(PR_FIX_REFUSAL, refused=True)
+
+
 # ---------------------------------------------------------------- subcommands
 
 def op_create(co, a):
     if not a.brief:
         raise Fail("create needs --brief", 2)
+    purpose = purpose_arg(a)
+    if a.base and purpose != "pr-fix":
+        raise Fail("create --base is allowed only with --purpose=pr-fix", 2)
+    if purpose == "pr-fix" and not a.base:
+        raise Fail("create --purpose=pr-fix needs --base FULL_SHA", 2)
+    if a.base and not full_oid(a.base):
+        raise Fail("--base %r: give a full commit SHA" % a.base, 2)
     base = out(git(co.root, "rev-parse", "--verify", "--quiet", (a.base or "HEAD") + "^{commit}", ok=(0, 1, 128)))
     if not re.fullmatch(r"[0-9a-f]{40,64}", base):
         raise Fail("no commit %s to start the worktree from" % (a.base or "HEAD"))
+    if a.base and base != a.base:
+        raise Fail("--base %s is not that exact commit" % a.base)
     for s in a.seed:
         if not rel_ok(s):
             raise Fail("--seed %r: give a path relative to the checkout" % s, 2)
@@ -389,7 +425,7 @@ def op_create(co, a):
     tree = os.path.join(os.path.realpath(co.keydir), wid)
     spawner = str(a.spawner or os.getppid())
     m = {"schema": SCHEMA, "id": wid, "root": co.root, "common": co.common, "tree": tree, "admin": "",
-         "base": base, "brief": a.brief, "run": "-", "spawner": spawner, "spawner_start": lstart_of(spawner),
+         "base": base, "purpose": purpose, "brief": a.brief, "run": "-", "spawner": spawner, "spawner_start": lstart_of(spawner),
          "created": int(time.time()), "phase": "creating", "seeded": ""}
     co.save(wid, m)
     try:
@@ -424,7 +460,7 @@ def op_create(co, a):
         if isinstance(e, (Fail, KeyboardInterrupt, SystemExit)):
             raise
         raise Fail("create failed: %s" % e)
-    return {"ok": True, "id": wid, "tree": tree, "base": base, "admin": m["admin"], "state": d,
+    return {"ok": True, "id": wid, "tree": tree, "base": base, "purpose": purpose, "admin": m["admin"], "state": d,
             "seeded": done, "skipped": skipped}
 
 
@@ -442,6 +478,16 @@ def undo_create(co, wid, m):
 
 def op_adopt(co, a):
     m = co.load(a.id)
+    purpose = purpose_arg(a, allow_unset=True)
+    if a.base is not None:
+        if not full_oid(a.base):
+            raise Fail("--base %r: give a full commit SHA" % a.base, 2)
+        if m.get("base", "") != a.base:
+            raise Fail("worktree %s has base %s, not requested %s; use a fresh brief/tree for a changed PR head" %
+                       (a.id, m.get("base", "") or "-", a.base))
+    if purpose is not None and m.get("purpose", "") != purpose:
+        raise Fail("worktree %s has purpose %s, not requested %s; use a fresh brief/tree" %
+                   (a.id, m.get("purpose", "") or "ordinary", purpose or "ordinary"))
     if not os.path.isdir(m["tree"]) or m["phase"] in ("creating", "removing", "removed"):
         raise Fail("worktree %s can't be adopted: its phase is %s%s" % (
             a.id, m["phase"], "" if os.path.isdir(m["tree"]) else " and its tree is gone"))
@@ -452,7 +498,8 @@ def op_adopt(co, a):
     spawner = str(a.spawner or os.getppid())
     m.update(spawner=spawner, spawner_start=lstart_of(spawner), phase="ready")  # run stays the last one until bind
     co.save(a.id, m)
-    return {"ok": True, "id": a.id, "tree": m["tree"], "base": m["base"], "run": m["run"]}
+    return {"ok": True, "id": a.id, "tree": m["tree"], "base": m["base"], "purpose": m.get("purpose", ""),
+            "run": m["run"]}
 
 
 def op_bind(co, a):
@@ -621,6 +668,7 @@ def stage_dir(co, wid, head):
 
 def op_stage(co, a):
     m = co.load(a.id)
+    refuse_pr_fix(m)
     tree, base, root = m["tree"], m["base"], co.root
     paths = listed_paths(a)
     if not os.path.isdir(tree):
@@ -744,6 +792,7 @@ def keep_aside(full, store):
 
 def op_apply(co, a):
     m = co.load(a.id)
+    refuse_pr_fix(m)
     root = co.root
     head = rev(root, "HEAD")
     if not a.head or a.head != head:
@@ -929,6 +978,8 @@ def op_finish(co, a):
     if a.how not in ("merged", "closed", "drop"):
         raise Fail("--how merged|closed|drop", 2)
     m = co.load(a.id)
+    if a.how == "merged":
+        refuse_pr_fix(m)   # never merged, and merged would archive it less the listed paths: the fix itself
     run = a.run or (m["run"] if m["run"] != "-" else "")
     tree = m["tree"]
 
@@ -1129,6 +1180,7 @@ def main():
     ap.add_argument("--id")
     ap.add_argument("--brief")
     ap.add_argument("--base")
+    ap.add_argument("--purpose")
     ap.add_argument("--dir")
     ap.add_argument("--spawner")
     ap.add_argument("--seed", action="append", default=[])
