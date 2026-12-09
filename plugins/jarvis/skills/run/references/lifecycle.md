@@ -554,6 +554,17 @@ The checkout is shared. So a suite that writes shared artifacts (build
 output, a dev database) gets a lock class of its own, even when it's light
 on CPU: two runs at once would corrupt each other's output.
 
+**Machine load.** `jarvis status` adds a line when the 5-minute load average
+passes the core count times `JARVIS_LOAD_WARN` (default `1.0`, `0` = off). It
+names each selftest of this checkout that is running (`eval/selftest*.sh`,
+`eval/*test.sh`, `eval/*_test.py`), its PID and age, and the worker it belongs
+to. The watcher wakes Jarvis once per episode, and again only after load has
+dropped back under. Status also lists `tmux -L jarvis-selftest-*` servers up
+over 60 minutes (killed selftests leave them behind), and the watcher wakes
+once per set of them. `jarvis leftovers --selftest-tmux [--stop]` stops one
+only if no client is attached and every pane is a plain shell, with `tmux -L
+<sock> kill-server`; it lists anything else with the reason and leaves it.
+
 ## jarvis lock
 
 ```bash
@@ -901,6 +912,7 @@ All in `handoffs/jarvis.conf`:
 | `JARVIS_BUDGET_SEC` | `300` | How often the watcher reads a worker's transcript |
 | `JARVIS_BUDGET_GRACE_MIN` | `10` | Minutes between the ask and Escape |
 | `JARVIS_REAP` | `1` | Merge and close stop a closed worker's surviving agent and its leftovers. `0`: they only name them. |
+| `JARVIS_LOAD_WARN` | `1.0` | Status and the watcher warn when the 5-minute load passes this times the core count. `0` = off. |
 | `JARVIS_STOP_GRACE` | `10` | Seconds merge and close wait for a closed terminal and its agent to go |
 | `JARVIS_LOCK_<class>` | `docker="host 1"`, `suite="checkout 1"` | A lock class: `"<host\|checkout> <capacity>"` |
 | `JARVIS_LOCK_WAIT` | `3600` | Seconds a waiter queues before exit 75. `--wait` overrides it. |

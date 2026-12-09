@@ -49,6 +49,7 @@ COMMANDS = {
     "watch": ("watch", "cmd_watch"),
     "budget": ("budget", "cmd_budget"),
     "budget-op": ("budget", "cmd_budget_op"),
+    "machine": ("machine", "cmd_machine"),
 }
 
 

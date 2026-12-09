@@ -26,7 +26,7 @@ import sys
 import time
 import traceback
 
-from jarvis_core import Die, bridge, budget, caps, cksum, fsutil, handoff, logs, openmd, procs, pr_watch, prompt_guard, records, runs, textio, watch_pending
+from jarvis_core import Die, bridge, budget, caps, cksum, fsutil, handoff, logs, machine, openmd, procs, pr_watch, prompt_guard, records, runs, textio, watch_pending
 from jarvis_core.locks import MkdirLock
 
 NON_HANDOFFS = ("OPEN.md", "OPEN.*.md", "OPEN-*.md", "TEMPLATE.md", "JARVIS.md", "LESSONS.md", "NOTES.md")
@@ -1084,6 +1084,8 @@ def watch_tick(ctx, br=None, pat=None, settings=None, pr=None):
     active = set()
     for line in openmd.running_lines(ctx.open):
         watch_worker(t, line, active)
+    for key, kind, text in machine.watch_events(ctx, t.has):  # machine load and leftover selftest tmux servers
+        watch_once(t, key, kind, text)
     # a frozen-screen record whose worker is no longer running is stale (stop_run removes its own)
     try:
         names = os.listdir(state)

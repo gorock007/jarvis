@@ -36,6 +36,7 @@ JARVIS_OPEN_MAX_KB=16    # OPEN.md over this many KB: jarvis status says to move
 JARVIS_IDLE_MIN=55       # minutes idle after which a big context is cheaper to clear than reload
 JARVIS_GUARD_TOKENS=100000
 JARVIS_WATCH_SEC=60
+JARVIS_LOAD_WARN=${JARVIS_LOAD_WARN:-1.0}  # status and the watcher warn when the 5-minute load passes this x the core count; 0 = off
 JARVIS_BATCH_SEC=60      # the watcher holds events this long after the first, then wakes Jarvis once; 0 = at once
 # Opt-in GitHub PR polling in jarvis watch (lib/jarvis_core/pr_watch.py): read-only, cached gh api
 # requests, never a model. Kept from the environment when set there, then jarvis.conf decides.

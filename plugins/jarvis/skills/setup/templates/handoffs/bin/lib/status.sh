@@ -173,6 +173,7 @@ EOF
   models_status_line
   watch_running || echo "watcher: not running — start it: handoffs/bin/jarvis watch --start"
   cmd_leftovers --quiet
+  core_py machine status || :  # machine load over JARVIS_LOAD_WARN, leftover selftest tmux servers: lib/jarvis_core/machine.py
   cmd_doctor --quiet
 }
 

@@ -265,16 +265,24 @@ merge_leftovers() {
 }
 
 cmd_leftovers() {
-  local brief="" stop=0 force=0 mine=0 quiet=0 map hmap hp b r sids procs open="" listed any=0 state term keep
+  local brief="" stop=0 force=0 mine=0 quiet=0 tmux=0 map hmap hp b r sids procs open="" listed any=0 state term keep
   while [ $# -gt 0 ]; do
     case "$1" in
       --stop) stop=1; shift ;;
       --force) force=1; shift ;;
       --mine) mine=1; shift ;;
       --quiet) quiet=1; shift ;;
+      --selftest-tmux) tmux=1; shift ;;
       *) brief="$1"; shift ;;
     esac
   done
+
+  # idle `tmux -L jarvis-selftest-*` servers from killed selftests: lib/jarvis_core/machine.py
+  if [ $tmux = 1 ]; then
+    [ -z "$brief" ] && [ $mine$force$quiet = 000 ] || die "usage: jarvis leftovers --selftest-tmux [--stop]"
+    if [ $stop = 1 ]; then core_py machine tmux --stop; else core_py machine tmux; fi
+    return
+  fi
 
   if [ $mine = 1 ]; then
     # a headless worker: what its supervisor recorded under its CLI (its own run only, and only
@@ -296,7 +304,7 @@ cmd_leftovers() {
   fi
 
   [ $force = 1 ] && [ -z "$brief" ] && die "--force needs a brief: jarvis leftovers <brief> --stop --force"
-  [ -z "$brief" ] || [ -f "$brief" ] || die "usage: jarvis leftovers [<handoffs/briefs/file.md>] [--stop [--force]] | --mine [--stop]"
+  [ -z "$brief" ] || [ -f "$brief" ] || die "usage: jarvis leftovers [<handoffs/briefs/file.md>] [--stop [--force]] | --mine [--stop] | --selftest-tmux [--stop]"
   map=$(worker_sessions "$brief")
   hmap=$(hl_runs_of "$brief")
   [ -n "$map$hmap" ] || { [ $quiet = 1 ] || echo "nothing left running by ${brief:-any worker}"; return 0; }
