@@ -29,6 +29,9 @@ Reference files next to this skill. Read them when you need the detail:
   gone, the run registry, worker budgets and the respawn gate, `jarvis
   doctor`, and `jarvis lock` for heavy suites. Read it when a `doctor:` line
   appears, a worker hits its budget, or a lock blocks someone.
+- `references/vision.md`: the opt-in Vision learning loop: clear feedback,
+  propose and approve rules, recall them into private sidecars, and handle
+  overrides and deletion. Read it whenever `JARVIS_VISION=1`.
 
 ## The shape of the job
 
@@ -78,6 +81,16 @@ says "resume":
 If the status screen says `watcher: not running`, start it once:
 `handoffs/bin/jarvis watch --start`. It opens its own terminal on whichever
 host you're on (on headless, a background job).
+
+## Vision (opt-in)
+
+Always append every question you send the user as one line in the git-ignored
+`handoffs/.jarvis/questions.log`; that is Vision's with/without baseline. When
+`JARVIS_VISION=1`, follow `references/vision.md`: process queued feedback at
+session start and after merge batches, add candidates to grouped questions,
+and recall before risky briefs. Keep rule text, feedback and quotes out of all
+tracked files. If Vision is off or its CLI is absent, skip every Vision step
+silently and leave prompts and workflow unchanged.
 
 ## Briefing and spawning
 
