@@ -3,7 +3,7 @@
 # and of bin/jarvis (spawn cap and band, merge, the idle guard, the watcher,
 # the statusline tap, leftover processes, the tmux host), against a throwaway repo, a fake
 # `superset` and real processes of its own, all stopped before it exits. Most of it runs
-# as child suites (eval/*test.sh, eval/selftest-*.sh, eval/core_py_test.py), each in its
+# as child suites (eval/*test.sh, eval/selftest-*.sh, eval/*_test.py), each in its
 # own process group and temp dir, alongside one another.
 # No API key, no network, no cost — run it after any change to either script.
 #
@@ -73,7 +73,8 @@ unset REX_BLOCK REX_BIN SUPERSET_WORKSPACE_ID SUPERSET_TERMINAL_ID ULTRON_SESSIO
   JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN JARVIS_HOST JARVIS_OWNER JARVIS_OPEN JARVIS_OVERLAP JARVIS_PUSH \
   JARVIS_VERIFY_CONTEXT JARVIS_SPAWN_LEASE JARVIS_SPAWN_RAN JARVIS_HEADLESS_JOB ANTIGRAVITY_AGENT \
   JARVIS_LOCK_DIR JARVIS_LOCKS_HELD JARVIS_LOCK_NOINHERIT \
-  CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT
+  CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT \
+  JARVIS_PR_POLL_MIN JARVIS_GH_BIN JARVIS_PR_REPO JARVIS_PR_WARM_SEC JARVIS_PR_COLD_SEC JARVIS_PR_AMBER_MIN JARVIS_PR_IGNORE_AUTHORS
 export JARVIS_MODELS_REFRESH_H=0 JARVIS_AGY_QUOTA_REFRESH_MIN=0   # jarvis status lists the real agent CLIs' models, and reads agy's quota, in the background otherwise
 fails=0
 ok() { echo "  ok    $1"; }
@@ -299,9 +300,9 @@ reap_children() {
 print_child() {
   local i=$child_next rc=${child_rcs[$child_next]} n
   echo "${child_names[$i]}"
-  if [ "${child_scripts[$i]}" = core_py_test.py ]; then
+  if [ "${child_scripts[$i]%.py}" != "${child_scripts[$i]}" ]; then  # a python unittest suite: its own summary
     tail -n 3 "$tmp/${child_stems[$i]}.out" | sed 's/^/  /'
-    [ "$rc" = 0 ] && grep -qx 'OK' "$tmp/${child_stems[$i]}.out"; check "python3 -I -B eval/core_py_test.py passes" $?
+    [ "$rc" = 0 ] && grep -qx 'OK' "$tmp/${child_stems[$i]}.out"; check "python3 -I -B eval/${child_scripts[$i]} passes" $?
     [ "$rc" = 0 ] || grep -E '^(FAIL|ERROR):' "$tmp/${child_stems[$i]}.out" | sed 's/^/    /'
   else
     cat "$tmp/${child_stems[$i]}.out"
@@ -326,7 +327,7 @@ suite() {
   child_names[$child_total]=$1
   child_scripts[$child_total]=$2
   child_stems[$child_total]=$3
-  if [ "$2" = core_py_test.py ]; then set -- "$@" env CORE_TEST_BASH="$BASH" python3 -I -B "$here/$2"; else set -- "$@" "$BASH" "$here/$2"; fi
+  case "$2" in *.py) set -- "$@" env CORE_TEST_BASH="$BASH" python3 -I -B "$here/$2" ;; *) set -- "$@" "$BASH" "$here/$2" ;; esac
   # a process group of its own (stop_children ends it whole), when perl is there to make one
   if command -v perl >/dev/null 2>&1; then
     ( shift 3; exec perl -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or die "selftest: exec $ARGV[0]: $!\n"' "$@" ) > "$tmp/$3.out" 2>&1 &
@@ -351,6 +352,7 @@ suite "bin/jarvis git-ignored handoffs, agy and non-Claude leads (eval/selftest-
 suite "bin/jarvis watch fast paths (eval/selftest-fastpath.sh)" selftest-fastpath.sh fastpath     # [35]
 suite "telemetry ledger and producers (eval/telemetrytest.sh)" telemetrytest.sh telemetry          # [35]
 suite "core_py (eval/core_py_test.py)" core_py_test.py core_py                                    # [35]
+suite "PR polling (eval/pr_watch_test.py)" pr_watch_test.py pr_watch                               # [30]
 suite "vision capture and Bash guard (eval/visiontest.sh)" visiontest.sh vision                   # [30]
 suite "bin/jarvis hook events (eval/selftest-events.sh)" selftest-events.sh events                # [25]
 suite "spawn overlap (eval/selftest-overlap.sh)" selftest-overlap.sh overlap                      # [25]

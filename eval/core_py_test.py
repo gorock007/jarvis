@@ -3873,6 +3873,29 @@ class WatchPendingTest(WatchBase):
             watch.pending_lock = orig
 
 
+    def test_pr_meta_line_parity(self):
+        """A batch with PR alerts: bash's pending_get and pending_token read its five lines as
+        before (the sixth is invisible to them), and the token is still cksum("opened|events")."""
+        from jarvis_core import watch_pending
+        meta = watch_pending.new_meta(None)
+        watch_pending.add(meta, " stall", " worker w1 stalled;", [], 100)
+        meta["items"] = [{"id": "a" * 64, "seq": 1, "repo": "github.com/o/r", "number": 7, "kind": "pr-comment", "object_id": 9,
+                          "revision": "0123456789abcdef", "first_at": 90, "last_at": 90, "head_sha": "b" * 40, "count": 2}]
+        self.assertTrue(watch_pending.write(self.state, None, meta))
+        text = self.pending()
+        self.assertEqual(text.splitlines()[5][:9], "pr_meta: ")
+        self.assertEqual(len(text.splitlines()), 6)
+        for key in ("opened", "kinds", "events", "nojarvis", "told"):
+            self.assertEqual(watch.pending_get(self.state, key), self.sh('pending_get "$1"', key).stdout.decode().rstrip("\n"), key)
+        self.assertEqual(watch.pending_get(self.state, "events"),
+                         " worker w1 stalled; PR github.com/o/r#7 comments: 2 changes (latest id 9, rev 01234567);")
+        tok = watch.pending_token(self.state)
+        self.assertEqual(tok, self.sh("pending_token").stdout.decode().strip())
+        self.assertEqual(tok, str(cksum.crc("90|" + watch.pending_get(self.state, "events"))))
+        r = self.py_ack(tok)
+        self.assertEqual(r[0], 0)
+        self.assertFalse(os.path.exists(watch.pending_path(self.state)))
+
 class WatchRunningTest(WatchBase):
     def owner(self, pid, start):
         write(os.path.join(self.state, "watch.owner.json"), json.dumps({"job": "w", "pid": pid, "start": start, "generation": "g"}))
@@ -4659,6 +4682,65 @@ class WatchHeadlessTest(TickBase):
         self.assertEqual(watch.hl_msg(None), "the headless helper gave no reason")
         self.assertEqual(watch.hl_msg({"message": "busy"}), "busy")
 
+
+class WatchPrTest(TickBase):
+    """PR alerts in a real tick (pr_watch_test.py covers the poller itself): the batch stays the
+    plain five lines without them, and a running worker holds a PR-only wake until it is through."""
+
+    PR = {"JARVIS_PR_POLL_MIN": "1", "JARVIS_PR_REPO": "github.com/o/r", "JARVIS_GH_BIN": "/nonexistent/gh",
+          "JARVIS_PR_WARM_SEC": "0", "JARVIS_PR_COLD_SEC": "0"}
+
+    def setUp(self):
+        TickBase.setUp(self)
+        from jarvis_core import pr_watch
+        self.prw = pr_watch
+        self.br.answers["band"] = (0, "green\tfine\n", "")
+
+    def outbox(self, n=1):
+        st = self.prw.new_state("github.com/o/r")
+        st["outbox"] = [{"id": ("%x" % i) * 64, "seq": i, "repo": "github.com/o/r", "number": i, "kind": "pr-opened", "object_id": i,
+                         "revision": "0123456789abcdef", "first_at": self.now - 60, "last_at": self.now - 60, "head_sha": "c" * 40,
+                         "count": 1} for i in range(1, n + 1)]
+        self.prw.save_state(self.state, st)
+
+    def test_empty_pr_state_keeps_legacy_bytes(self):
+        self.config(**self.PR)
+        self.prw.save_state(self.state, self.prw.new_state("github.com/o/r"))
+        self.br.screens[self.RUN] = "Working… esc to interrupt"
+        self.config(JARVIS_BATCH_SEC="600", **self.PR)
+        self.handoff(status="blocked", brief="handoffs/briefs/other.md")
+        self.tick()
+        with open(watch.pending_path(self.state)) as fh:
+            text = fh.read()
+        self.assertEqual(len(text.splitlines()), 5, "no PR alert: the plain batch")
+        self.assertNotIn("pr_meta", text)
+
+    def test_active_worker_holds_then_rides_along(self):
+        self.config(**self.PR)
+        self.outbox()
+        self.br.screens[self.RUN] = "Working… esc to interrupt"
+        self.tick()
+        self.assertEqual(self.br.sends("jt"), [], "PR only while a worker runs: held for its wake")
+        self.assertEqual(watch.pending_get(self.state, "kinds"), " pr-opened")
+        self.assertIn("pr-hold", "\n".join(watch_log_lines(self.state)))
+        self.assertFalse([c for c in self.br.calls if c[0] == "band"], "workers decide it first: no band read")
+        self.handoff()
+        self.tick()
+        sends = self.br.sends("jt")
+        self.assertEqual(len(sends), 1)
+        self.assertIn("handoff handoffs/2026-12-06-1000-w.md (done); PR github.com/o/r#1 opened (head cccccccccccc);", sends[0][0])
+        self.assertFalse(self.has_pending())
+
+    def test_worker_through_without_a_wake(self):
+        self.config(**self.PR)
+        self.outbox()
+        self.br.screens[self.RUN] = "Working… esc to interrupt"
+        self.tick()
+        self.assertEqual(self.br.sends("jt"), [])
+        self.record(self.RUN, state="closed")
+        self.tick()
+        self.assertEqual(len(self.br.sends("jt")), 1, "no worker left: the PR alert goes on its own")
+        self.assertIn("PR github.com/o/r#1 opened", self.br.sends("jt")[0][0])
 
 class BudgetTest(WatchBase):
     """budget.py: lib/budget.sh's limits, working time, ask and pause, respawn gate and jarvis budget."""

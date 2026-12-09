@@ -215,9 +215,13 @@ status_headless() { # $1 = run: its invocation, process, resume, log path and la
   headless_read "$r" 40 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 4 | cut -c1-200 | sed 's/^/        /'
 }
 
-status_inbox() { # the watcher's alerts waiting for an external Jarvis, with the token that acknowledges them
+status_inbox() { # the watcher's alerts waiting for Jarvis (any host), with the token that acknowledges them
   local ev
-  { jarvis_external || [ "$HOST" = headless ]; } && [ -f "$PENDING" ] || return 0
+  # the PR poller and its alerts, from local files only (watch --pr-status runs no gh and no network)
+  if [ "${JARVIS_PR_POLL_MIN:-0}" != 0 ] || grep -q '^pr_meta: ' "$PENDING" 2>/dev/null || [ -f "$STATE/pr-state.json" ]; then
+    core_py watch --pr-status 2>/dev/null || true
+  fi
+  [ -f "$PENDING" ] || return 0
   ev=$(pending_get events)
   [ -n "$ev" ] || return 0
   echo "alerts waiting for Jarvis (handled? handoffs/bin/jarvis watch --ack $(pending_token)):"

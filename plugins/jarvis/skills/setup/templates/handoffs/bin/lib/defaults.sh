@@ -37,6 +37,15 @@ JARVIS_IDLE_MIN=55       # minutes idle after which a big context is cheaper to 
 JARVIS_GUARD_TOKENS=100000
 JARVIS_WATCH_SEC=60
 JARVIS_BATCH_SEC=60      # the watcher holds events this long after the first, then wakes Jarvis once; 0 = at once
+# Opt-in GitHub PR polling in jarvis watch (lib/jarvis_core/pr_watch.py): read-only, cached gh api
+# requests, never a model. Kept from the environment when set there, then jarvis.conf decides.
+JARVIS_PR_POLL_MIN=${JARVIS_PR_POLL_MIN:-0}        # minutes between polls, 0-1440; 0 = off (no gh call, no PR state)
+JARVIS_GH_BIN=${JARVIS_GH_BIN:-gh}                 # the gh executable: one name or path, never a command line
+JARVIS_PR_REPO=${JARVIS_PR_REPO-}                  # HOST/OWNER/REPO; empty = origin when it is an ordinary github.com repo
+JARVIS_PR_WARM_SEC=${JARVIS_PR_WARM_SEC:-60}       # PR alerts' batch window while Jarvis is idle under JARVIS_IDLE_MIN
+JARVIS_PR_COLD_SEC=${JARVIS_PR_COLD_SEC:-600}      # …while it is idle longer, or its idle time is unknown
+JARVIS_PR_AMBER_MIN=${JARVIS_PR_AMBER_MIN:-30}     # in amber, PR-only alerts wait at least this long (no worker left to ride on)
+JARVIS_PR_IGNORE_AUTHORS=${JARVIS_PR_IGNORE_AUTHORS-}  # GitHub logins whose comments and reviews never wake Jarvis
 JARVIS_WAKE_VERIFY_SEC="${JARVIS_WAKE_VERIFY_SEC:-3}"  # a wake counts once Jarvis's screen changes within this many seconds; 0 = the send's exit status alone
 JARVIS_STALL_MIN=15      # unchanged this long: nudge once, then wake after another interval
 JARVIS_BUSY_STALL_MIN=45 # mid-turn (last hook event: working) and unchanged this long: wake, no nudge

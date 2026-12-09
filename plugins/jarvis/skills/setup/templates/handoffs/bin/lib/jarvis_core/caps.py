@@ -12,6 +12,7 @@ import math
 import os
 import re
 import shlex
+import subprocess
 import sys
 import time
 
@@ -401,9 +402,16 @@ def jarvis_sids(ctx, proj):
 
 # ---------------------------------------------------------------- the counts
 
-def band(br):
-    """The band's first field through the bridge (band stays in bash); amber when the bridge fails."""
-    rc, out, err = br.run("band")
+def band(br, timeout=None):
+    """The band's first field through the bridge (band stays in bash); amber when the bridge fails
+    or, given a timeout (the watcher's PR gate: 2 s), doesn't answer within it."""
+    if timeout is None:
+        rc, out, err = br.run("band")
+    else:
+        try:
+            rc, out, err = br.run("band", timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return "amber"
     b = (textio.split_lines(out) or [""])[0].split("\t")[0]
     return b if rc == 0 and b else "amber"
 
