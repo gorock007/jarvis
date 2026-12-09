@@ -1,0 +1,956 @@
+"""Offline tests of automatic lead handover's state and policy layer (Phase 2A):
+lib/jarvis_core/lead_state.py (lead-owner.json, its lock, pure transitions, the effective-owner
+resolver, request archives) and lib/jarvis_core/lead_quota.py (settings, normalized quota
+readings, target admission, episodes, cooldown, decide, the bounded reader job).
+
+Fake clocks and temp homes only: no sleep windows, no network, no live quota read, no agent.
+The only processes started are this suite's own short python children (BoundedJob), each
+reaped before its test ends; a fake agy/claude on PATH proves the snapshot job runs neither.
+
+  python3 -I -B eval/lead_handover_test.py -v
+"""
+import copy
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+import unittest.mock
+
+HERE = Path(__file__).resolve().parent
+TPL = HERE.parent / "plugins/jarvis/skills/setup/templates"
+LIB = TPL / "handoffs/bin/lib"
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(LIB))
+
+from jarvis_core import context, lead_quota, lead_state  # noqa: E402
+from jarvis_core.lead_quota import Settings  # noqa: E402
+from jarvis_core.lead_state import Busy, Conflict, StateError  # noqa: E402
+
+BASH = os.environ.get("CORE_TEST_BASH") or shutil.which("bash")
+PY = sys.executable
+NOW = 1_800_000_000
+S = Settings()
+SUP = {"pid": 4242, "start": "Thu_Jan_15_08:00:00_2027", "boot_id": "b" * 32}
+OK = {"limited": False, "damaged": False, "reason": "ok"}
+HANDOVER_KEYS = ("JARVIS_LEAD_HANDOVER_PCT", "JARVIS_LEAD_FAILOVER_AGENT", "JARVIS_LEAD_FAILOVER_MODEL",
+                 "JARVIS_LEAD_FAILOVER_EFFORT", "JARVIS_LEAD_HANDOVER_COOLDOWN_MIN",
+                 "JARVIS_LEAD_HANDOVER_HYSTERESIS_PCT", "JARVIS_LEAD_HANDOVER_GRACE_SEC",
+                 "JARVIS_LEAD_HANDOVER_READY_SEC", "JARVIS_LEAD_HANDOVER_STALE_MIN")
+
+
+class Clock:
+    def __init__(self, t=1000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def usage(used5=10, used7=10, ts=NOW - 60, r5=NOW + 3600, r7=NOW + 86400):
+    d = {"ts": ts}
+    if used5 is not None:
+        d["five_hour"] = {"used_percentage": used5, "resets_at": r5}
+    if used7 is not None:
+        d["seven_day"] = {"used_percentage": used7, "resets_at": r7}
+    return d
+
+
+def cobs(used5=10, used7=10, settings=S, **kw):
+    return lead_quota.claude_observation(usage(used5, used7, **kw), NOW, settings)
+
+
+def agyq(r5=80, r7=80, ts=NOW - 60, resets5=None, resets7=None):
+    """read_agy_quota's shape for a fresh reading."""
+    w = lambda p, r: None if p is None else {"remaining_pct": p, "resets": r}  # noqa: E731
+    return {"ts": ts, "age_min": (NOW - ts) // 60, "stale": not 0 <= NOW - ts <= 3600,
+            "five_hour": w(r5, resets5), "weekly": w(r7, resets7)}
+
+
+def aobs(r5=80, r7=80, band="green", now=NOW, **kw):
+    return lead_quota.agy_observation(agyq(r5, r7, **kw), now, S, (band, False, False) if band else None)
+
+
+def owner(agent="agy", gen=1, model=None, effort=None):
+    model = model or {"agy": "gemini-4-neon-high", "claude": "claude-opus-5-5"}[agent]
+    effort = effort if effort is not None else ("high" if agent == "claude" else "")
+    return lead_state.initial("/repo", "/repo/handoffs/OPEN.md", "tmux", "%1", dict(SUP),
+                              lead_state.owner_tuple(agent, model, effort, gen))
+
+
+def target_claude():
+    return {"agent": "claude", "model": "claude-opus-5-5", "effort": "high"}
+
+
+def make_ctx(root, **config):
+    return context.Context(root, os.path.realpath(root), "handoffs/OPEN.md", "fakeh", "lead", "", os.path.join(root, "jh"),
+                           os.path.join(root, "cc"), BASH, os.path.join(root, "handoffs/bin/jarvis"), root, str(LIB), [],
+                           context.Config(config))
+
+
+class Temp(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="lead-handover-test."))
+        self.root = os.path.join(self.tmp, "repo")
+        self.state = os.path.join(self.root, "handoffs/.jarvis")
+        self.jhome = os.path.join(self.root, "jh")
+        os.makedirs(self.state)
+        os.makedirs(self.jhome)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def write(self, path, text, mode=None):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        if mode is not None:
+            os.chmod(path, mode)
+
+    def owner_file(self):
+        return lead_state.owner_path(self.state)
+
+    def tmp_left(self):
+        return [n for n in os.listdir(self.state) if n.startswith(".tmp.")]
+
+
+# ---------------------------------------------------------------- settings
+
+class SettingsTest(unittest.TestCase):
+    def test_defaults_from_an_empty_config(self):
+        s = Settings.from_raw(context.Config({}).raw)
+        self.assertEqual(s.error, "")
+        self.assertEqual(s.as_dict(), Settings().as_dict())
+        self.assertEqual((s.pct, s.cooldown_min, s.hysteresis, s.grace_sec, s.ready_sec, s.stale_min), (5, 60, 10, 120, 90, 20))
+        self.assertTrue(s.enabled)
+        self.assertEqual(s.floor, 15)
+
+    def test_defaults_sh_and_jarvis_conf(self):
+        defaults = LIB / "defaults.sh"
+        script = '. "$1"; for k in %s; do printf "%%s=%%s\\n" "$k" "${!k}"; done' % " ".join(HANDOVER_KEYS)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("JARVIS_")}
+        out = subprocess.run([BASH, "-c", script, "x", str(defaults)], env=env, stdout=subprocess.PIPE, check=True).stdout.decode()
+        vals = dict(line.split("=", 1) for line in out.splitlines())
+        s = Settings.from_raw(lambda k, d=None: vals.get(k, d))
+        self.assertEqual(s.error, "")
+        self.assertEqual(s.as_dict(), Settings().as_dict(), "defaults.sh and lead_quota agree")
+        env.update(JARVIS_LEAD_HANDOVER_PCT="7", JARVIS_LEAD_FAILOVER_MODEL="x")
+        out = subprocess.run([BASH, "-c", script, "x", str(defaults)], env=env, stdout=subprocess.PIPE, check=True).stdout.decode()
+        self.assertIn("JARVIS_LEAD_HANDOVER_PCT=7\n", out, "an exported value is kept")
+        self.assertIn("JARVIS_LEAD_FAILOVER_MODEL=x\n", out)
+        conf = (TPL / "handoffs/jarvis.conf").read_text()
+        for k in HANDOVER_KEYS:
+            self.assertIn("\n# %s=" % k, conf, "jarvis.conf shows %s, commented" % k)
+            self.assertNotIn("\n%s=" % k, conf)
+
+    def test_invalid_values_turn_automatic_requests_off(self):
+        bad = {"JARVIS_LEAD_HANDOVER_PCT": ["51", "-1", "5.5", "x", "1e1"],
+               "JARVIS_LEAD_HANDOVER_COOLDOWN_MIN": ["0", "10081"], "JARVIS_LEAD_HANDOVER_HYSTERESIS_PCT": ["0", "50"],
+               "JARVIS_LEAD_HANDOVER_GRACE_SEC": ["9", "601"], "JARVIS_LEAD_HANDOVER_READY_SEC": ["9", "601"],
+               "JARVIS_LEAD_HANDOVER_STALE_MIN": ["0", "61"], "JARVIS_LEAD_FAILOVER_AGENT": ["codex", "opencode", "AUTO"]}
+        for k, values in bad.items():
+            for v in values:
+                s = Settings.from_raw(context.Config({k: v}).raw)
+                self.assertIn(k, s.error, (k, v))
+                self.assertFalse(s.enabled)
+                d = lead_quota.decide(owner(), s, cobs(), aobs(), OK, NOW)
+                self.assertEqual(d.action, "none")
+                self.assertTrue(d.reason.startswith("invalid-settings"), d.reason)
+        for edge in ({"JARVIS_LEAD_HANDOVER_PCT": "50", "JARVIS_LEAD_HANDOVER_HYSTERESIS_PCT": "49"},
+                     {"JARVIS_LEAD_HANDOVER_COOLDOWN_MIN": "10080", "JARVIS_LEAD_HANDOVER_STALE_MIN": "60"}):
+            self.assertEqual(Settings.from_raw(context.Config(edge).raw).error, "", edge)
+
+    def test_auto_maps_both_directions_with_pinned_defaults(self):
+        self.assertEqual(S.target_for("agy"), ({"agent": "claude", "model": "claude-opus-5-5", "effort": "high"}, None))
+        self.assertEqual(S.target_for("claude"), ({"agent": "agy", "model": "gemini-4-neon-high", "effort": ""}, None))
+        self.assertEqual(S.target_for("codex"), (None, "unsupported-source: codex"))
+        self.assertEqual(S.target_for("opencode")[1], "unsupported-source: opencode")
+
+    def test_explicit_targets(self):
+        c = Settings.from_raw(context.Config({"JARVIS_LEAD_FAILOVER_AGENT": "claude", "JARVIS_LEAD_FAILOVER_MODEL": "claude-sonnet-5-5",
+                                              "JARVIS_LEAD_FAILOVER_EFFORT": "medium"}).raw)
+        self.assertEqual(c.error, "")
+        self.assertEqual(c.target_for("agy")[0], {"agent": "claude", "model": "claude-sonnet-5-5", "effort": "medium"})
+        self.assertEqual(c.target_for("claude"), (None, "target-is-source"), "an explicit target equal to the source suppresses transfer")
+        a = Settings.from_raw(context.Config({"JARVIS_LEAD_FAILOVER_AGENT": "agy", "JARVIS_LEAD_FAILOVER_MODEL": "gemini-4-neon-low"}).raw)
+        self.assertEqual(a.target_for("claude")[0], {"agent": "agy", "model": "gemini-4-neon-low", "effort": ""})
+        self.assertEqual(a.target_for("agy"), (None, "target-is-source"))
+        none = Settings.from_raw(context.Config({"JARVIS_LEAD_FAILOVER_AGENT": "none"}).raw)
+        self.assertEqual((none.error, none.enabled, none.target_for("agy")), ("", False, (None, "disabled")))
+
+    def test_model_and_effort_validation_and_fable(self):
+        bad = [{"JARVIS_LEAD_FAILOVER_MODEL": "claude-opus-5-5"},                        # model with auto
+               {"JARVIS_LEAD_FAILOVER_EFFORT": "high"},                                  # effort with auto
+               {"JARVIS_LEAD_FAILOVER_AGENT": "none", "JARVIS_LEAD_FAILOVER_MODEL": "x"},
+               {"JARVIS_LEAD_FAILOVER_AGENT": "claude", "JARVIS_LEAD_FAILOVER_MODEL": "claude-fable-5-1"},
+               {"JARVIS_LEAD_FAILOVER_AGENT": "claude", "JARVIS_LEAD_FAILOVER_MODEL": "Claude-FABLE"},
+               {"JARVIS_LEAD_FAILOVER_AGENT": "claude", "JARVIS_LEAD_FAILOVER_MODEL": "gemini-4-neon-high"},
+               {"JARVIS_LEAD_FAILOVER_AGENT": "claude", "JARVIS_LEAD_FAILOVER_EFFORT": "xhigh"},
+               {"JARVIS_LEAD_FAILOVER_AGENT": "claude", "JARVIS_LEAD_FAILOVER_MODEL": "claude opus"},
+               {"JARVIS_LEAD_FAILOVER_AGENT": "agy", "JARVIS_LEAD_FAILOVER_MODEL": "claude-opus-5-5"},
+               {"JARVIS_LEAD_FAILOVER_AGENT": "agy", "JARVIS_LEAD_FAILOVER_EFFORT": "high"},
+               {"JARVIS_LEAD_FAILOVER_AGENT": "agy", "JARVIS_LEAD_FAILOVER_MODEL": "fable-x"}]
+        for cfg in bad:
+            s = Settings.from_raw(context.Config(cfg).raw)
+            self.assertTrue(s.error, cfg)
+            self.assertFalse(s.enabled, cfg)
+        self.assertIn("Fable never runs Jarvis", Settings.from_raw(context.Config(bad[3]).raw).error)
+        for args in (("claude", "claude-fable-5-1"), ("agy", "x-fable"), ("claude", "", "max"), ("agy", "", "low"), ("codex", "gpt-6-astra")):
+            with self.assertRaises(ValueError, msg=args):
+                S.manual_target(*args)
+        self.assertEqual(S.manual_target("claude"), target_claude())
+        self.assertEqual(S.manual_target("agy", "gemini-4-neon-low"), {"agent": "agy", "model": "gemini-4-neon-low", "effort": ""})
+
+    def test_saved_settings_round_trip(self):
+        s = Settings.from_raw(context.Config({"JARVIS_LEAD_HANDOVER_PCT": "8", "JARVIS_LEAD_HANDOVER_GRACE_SEC": "300"}).raw)
+        self.assertEqual(Settings.from_saved(json.loads(json.dumps(s.as_dict()))).as_dict(), s.as_dict())
+
+
+# ---------------------------------------------------------------- observations
+
+class ClaudeObservationTest(Temp):
+    def test_exact_boundary_and_fractions(self):
+        cases = [(95, "low", "low-5h"), (95.0, "low", "low-5h"), (94.99, None, "source-ok"), (95.5, "low", "low-5h"),
+                 (99.999, "low", "low-5h"), (100, "emergency", "zero"), (0, None, "source-ok")]
+        for used, kind, reason in cases:
+            o = cobs(used, 10)
+            self.assertEqual(lead_quota.classify_source(o, S), (kind, reason), used)
+        self.assertEqual(cobs(94.5, 10)["five_hour_remaining"], 5.5, "not rounded")
+        self.assertEqual(lead_quota.classify_source(cobs(10, 95), S), ("low", "low-7d"))
+        self.assertEqual(lead_quota.classify_source(cobs(96, 97), S), ("low", "low-both"))
+        self.assertEqual(lead_quota.classify_source(cobs(97, 100), S), ("emergency", "zero"))
+
+    def test_low_window_with_the_other_missing(self):
+        o = cobs(96, None)
+        self.assertEqual((o["valid_5h"], o["valid_7d"]), (True, False))
+        self.assertEqual(lead_quota.classify_source(o, S), ("low", "low-5h"))
+        o = cobs(None, 96)
+        self.assertEqual(lead_quota.classify_source(o, S), ("low", "low-7d"))
+        o = lead_quota.claude_observation(usage(96, 10, r7="soon"), NOW, S)
+        self.assertEqual(lead_quota.classify_source(o, S), ("low", "low-5h"), "a 7d with no numeric reset is unknown")
+        self.assertFalse(o["valid_7d"])
+        self.assertIn("7d unknown", o["reason"])
+
+    def test_bad_fields_are_never_numbers(self):
+        raw = '{"ts": %d, "five_hour": {"used_percentage": NaN, "resets_at": %d}, "seven_day": {"used_percentage": Infinity, "resets_at": %d}}'
+        o = lead_quota.claude_observation(json.loads(raw % (NOW - 60, NOW + 60, NOW + 60)), NOW, S)
+        self.assertEqual((o["valid_5h"], o["valid_7d"]), (False, False))
+        self.assertEqual(lead_quota.classify_source(o, S)[0], None)
+        for bad in (True, False, "95", -1, 100.01, None, [95]):
+            o = cobs(bad, None)
+            self.assertFalse(o["valid_5h"], bad)
+            self.assertIsNone(lead_quota.classify_source(o, S)[0], bad)
+        for ts in (True, "now", None, float("nan")):
+            o = lead_quota.claude_observation(usage(100, 100, ts=ts), NOW, S)
+            self.assertEqual(o["coverage"], "invalid", ts)
+            self.assertIsNone(lead_quota.classify_source(o, S)[0], "a zero window in a bad reading decides nothing")
+        self.assertEqual(lead_quota.claude_observation(usage(100, 100, ts=NOW + 1), NOW, S)["coverage"], "future")
+        self.assertEqual(lead_quota.claude_observation(usage(100, 100), NOW, S)["coverage"], "fresh")
+
+    def test_staleness_uses_the_tighter_limit(self):
+        self.assertEqual(cobs(96, 10, ts=NOW - 20 * 60)["coverage"], "fresh")
+        self.assertEqual(cobs(96, 10, ts=NOW - 20 * 60 - 1)["coverage"], "stale", "handover stale 20 < JARVIS_STALE_MIN 30")
+        tight = Settings.from_raw(context.Config({"JARVIS_STALE_MIN": "5"}).raw)
+        self.assertEqual(cobs(96, 10, settings=tight, ts=NOW - 6 * 60)["coverage"], "stale", "JARVIS_STALE_MIN 5 wins")
+        o = cobs(100, 100, ts=NOW - 3600)
+        self.assertEqual(lead_quota.classify_source(o, S), (None, "source-unknown: claude reading stale"))
+
+    def test_expired_reset_invalidates_the_window(self):
+        o = cobs(96, 10, r5=NOW)
+        self.assertFalse(o["valid_5h"], "a reset at now has passed: never read as 100% left")
+        self.assertIn("5h reset passed", o["reason"])
+        self.assertIsNone(lead_quota.classify_source(o, S)[0])
+
+    def test_machine_file_precedence(self):
+        local = os.path.join(self.state, "usage.json")
+        machine = os.path.join(self.jhome, "usage.json")
+        self.write(local, json.dumps(usage(96, 10)))
+        self.assertEqual(lead_quota.read_claude_usage(self.jhome, self.state)[0]["five_hour"]["used_percentage"], 96, "machine absent: local")
+        self.write(machine, "")
+        self.assertEqual(lead_quota.read_claude_usage(self.jhome, self.state)[0]["five_hour"]["used_percentage"], 96, "machine empty: local")
+        self.write(machine, "{not json")
+        self.assertEqual(lead_quota.read_claude_usage(self.jhome, self.state), (None, "invalid"), "malformed machine file is not bypassed")
+        self.write(machine, json.dumps(usage(10, 10, ts=NOW - 7200)))
+        d, err = lead_quota.read_claude_usage(self.jhome, self.state)
+        self.assertEqual(lead_quota.claude_observation(d, NOW, S, err)["coverage"], "stale", "a stale machine file is not bypassed")
+        self.write(machine, json.dumps(usage(50, 10)) + " " * (64 * 1024))
+        self.assertEqual(lead_quota.read_claude_usage(self.jhome, self.state), (None, "invalid"), "over 64 KiB")
+        os.unlink(machine)
+        os.symlink(local, machine)
+        self.assertEqual(lead_quota.read_claude_usage(self.jhome, self.state), (None, "invalid"), "a symlink is refused")
+        os.unlink(machine)
+        os.unlink(local)
+        self.assertEqual(lead_quota.read_claude_usage(self.jhome, self.state), (None, "missing"))
+        self.assertEqual(lead_quota.claude_observation(None, NOW, S, "missing")["coverage"], "missing")
+
+
+class AgyObservationTest(Temp):
+    def setUp(self):
+        Temp.setUp(self)
+        self.mod = lead_quota.provider_module(make_ctx(self.root))
+        self.assertIsNotNone(self.mod, "jarvis-provider.py loads")
+
+    def read(self, five, weekly, ts=NOW - 60, r5=None, r7=None):
+        data = {"schema": 1, "ts": ts, "gemini": {"five_hour": None if five is None else {"remaining_pct": five, "resets": r5},
+                                                    "weekly": None if weekly is None else {"remaining_pct": weekly, "resets": r7}}}
+        self.write(os.path.join(self.jhome, "agy-quota.json"), json.dumps(data))
+        q = self.mod.read_agy_quota(self.jhome, NOW * 1000)
+        qb = self.mod.quota_band(q, self.mod.AGY_LIMITS) if q and not q["stale"] else None
+        return lead_quota.agy_observation(q, NOW, S, qb)
+
+    def test_boundary_missing_and_zero(self):
+        self.assertEqual(lead_quota.classify_source(self.read(5, 80), S), ("low", "low-5h"))
+        self.assertEqual(lead_quota.classify_source(self.read(6, 80), S), (None, "source-ok"))
+        self.assertEqual(lead_quota.classify_source(self.read(None, 4), S), ("low", "low-7d"), "the other window missing")
+        self.assertEqual(lead_quota.classify_source(self.read(0, 80), S), ("emergency", "zero"))
+        self.assertEqual(lead_quota.classify_source(self.read(18, 80), S), (None, "source-ok"), "red by agy's cut, above threshold")
+        self.assertEqual(self.read(18, 80)["band"], "red")
+
+    def test_stale_future_and_malformed(self):
+        self.assertEqual(self.read(3, 80, ts=NOW - 20 * 60 - 1)["coverage"], "stale")
+        self.assertEqual(self.read(3, 80, ts=NOW + 5)["coverage"], "future")
+        self.assertEqual(self.read(3, 80, ts=NOW - 20 * 60)["coverage"], "fresh")
+        self.assertEqual(self.read(101, 80)["coverage"], "missing", "read_agy_quota refuses it")
+        self.assertIsNone(lead_quota.classify_source(self.read(3, 80, ts=NOW - 3000), S)[0])
+        o = lead_quota.agy_observation(dict(agyq(), five_hour={"remaining_pct": True, "resets": None}), NOW, S)
+        self.assertFalse(o["valid_5h"], "a bool is not a percentage")
+
+    def test_expired_reset_versus_unknown_reset_string(self):
+        o = self.read(3, 80, r5="2026-01-01T00:00:00Z")
+        self.assertFalse(o["valid_5h"], "an ISO reset in the past invalidates the window")
+        self.assertIsNone(lead_quota.classify_source(o, S)[0])
+        o = self.read(3, 80, r5="2026-01-01T10:00:00+11:00")
+        self.assertFalse(o["valid_5h"])
+        o = self.read(3, 80, r5="2026-12-08 12:12 AEDT")
+        self.assertTrue(o["valid_5h"], "a zone name is ambiguous: informational only")
+        self.assertEqual(lead_quota.classify_source(o, S), ("low", "low-5h"))
+        o = self.read(3, 80, r5="2027-06-01T00:00:00Z")
+        self.assertTrue(o["valid_5h"], "a future reset leaves it valid")
+        self.assertIsNone(lead_quota.parse_reset("2026-12-08 12:12"), "no offset: ambiguous")
+
+
+# ---------------------------------------------------------------- target admission and health
+
+def report(rows=(), machine=None, local=None):
+    return {"providers": list(rows), "coverage": {"machine": machine or {"missing": False, "warnings": [], "truncated_bytes": 0},
+                                                  "local": local or {"pending": 0, "mirror_pending": 0}}}
+
+
+def row(bucket, band="unknown", reason="unobserved", **kw):
+    r = {"bucket": bucket, "band": band, "reason": reason, "coverage_incomplete": False, "last_failure": None,
+         "recovery": "unverified", "expires_at_ms": None, "red_until_ms": None}
+    r.update(kw)
+    return r
+
+
+class TargetTest(Temp):
+    def test_incomplete_target_never_admitted(self):
+        for o in (cobs(10, None), cobs(None, 10), cobs(10, 10, r7=None), cobs(10, 10, r5=NOW - 1), cobs(10, 10, ts=NOW - 7200),
+                  lead_quota.claude_observation(None, NOW, S), aobs(80, None), aobs(None, 80)):
+            why = lead_quota.admit_target(o, OK, S)
+            self.assertTrue(why and why.startswith("target-unknown"), (o, why))
+            d = lead_quota.decide(owner(), S, aobs(3, 80), o, OK, NOW)
+            self.assertEqual(d.action, "hold", o)
+
+    def test_floor_is_threshold_plus_hysteresis_in_both_windows(self):
+        self.assertTrue(lead_quota.admit_target(cobs(85, 10), OK, S).startswith("target-low: 5h 15"))
+        self.assertTrue(lead_quota.admit_target(cobs(10, 85), OK, S).startswith("target-low: 7d"))
+        self.assertIsNone(lead_quota.admit_target(cobs(84.99, 84.99), OK, S))
+        self.assertTrue(lead_quota.admit_target(aobs(15, 80), OK, S).startswith("target-low"))
+        self.assertIsNone(lead_quota.admit_target(aobs(16, 80, band="amber"), OK, S), "amber is fine when fresh and above the floor")
+
+    def test_red_bands_veto(self):
+        self.assertEqual(lead_quota.admit_target(cobs(76, 10), OK, S, band="red"), "target-red",
+                         "Claude's caps band red (75% used) vetoes a target with 24% left")
+        self.assertEqual(lead_quota.admit_target(cobs(40, 10), OK, S, band="red"), "target-red", "red from burn or pace, 60% left")
+        mod = lead_quota.provider_module(make_ctx(self.root))
+        q = agyq(18, 80)
+        o = lead_quota.agy_observation(q, NOW, S, mod.quota_band(q, mod.AGY_LIMITS))
+        self.assertEqual(o["band"], "red", "agy's red_5h cut is 20")
+        self.assertEqual(lead_quota.admit_target(o, OK, S), "target-red")
+        q = agyq(80, 14)
+        self.assertEqual(lead_quota.admit_target(lead_quota.agy_observation(q, NOW, S, mod.quota_band(q, mod.AGY_LIMITS)), OK, S),
+                         "target-low: 7d 14% left, needs over 15%")
+        q = agyq(80, 16)
+        self.assertEqual(mod.quota_band(q, mod.AGY_LIMITS)[0], "amber")
+        self.assertIsNone(lead_quota.admit_target(lead_quota.agy_observation(q, NOW, S, mod.quota_band(q, mod.AGY_LIMITS)), OK, S),
+                          "amber, fresh and above the floor: admitted")
+        strict = {"red_5h": 20, "amber_5h": 50, "red_7d": 30, "amber_7d": 40}
+        self.assertEqual(lead_quota.admit_target(lead_quota.agy_observation(agyq(80, 25), NOW, S, mod.quota_band(agyq(80, 25), strict)), OK, S),
+                         "target-red", "a configured agy cut above the floor vetoes")
+
+    def test_source_red_above_threshold_is_not_a_trigger(self):
+        o = dict(cobs(80, 10), band="red")
+        self.assertEqual(lead_quota.decide(owner("claude"), S, o, aobs(), OK, NOW).reason, "source-ok")
+
+    def test_unobserved_versus_damaged_ledger(self):
+        key = "claude:anthropic:default"
+        h = lead_quota.provider_health(report([row(key)]), "claude", "claude-opus-5-5", NOW)
+        self.assertEqual(h, {"limited": False, "damaged": False, "reason": "ok"}, "an unobserved route is not a veto")
+        self.assertFalse(lead_quota.provider_health(report(), "claude", "claude-opus-5-5", NOW)["damaged"], "no row at all: fine")
+        for bad in (None, "x", report(machine={"missing": True, "warnings": []}), report(machine={"warnings": ["unreadable"], "missing": False}),
+                    report(machine={"truncated_bytes": 9}), report(local={"pending": 2}),
+                    report([row(key, reason="machine telemetry incomplete or unreadable", coverage_incomplete=True)])):
+            h = lead_quota.provider_health(bad, "claude", "claude-opus-5-5", NOW)
+            self.assertTrue(h["damaged"], bad)
+            self.assertEqual(lead_quota.admit_target(cobs(), h, S), "target-telemetry-damaged")
+        d = lead_quota.decide(owner(), S, aobs(3, 80), cobs(), lead_quota.provider_health(None, "claude", "x", NOW), NOW)
+        self.assertEqual((d.action, d.reason), ("hold", "target-telemetry-damaged"))
+
+    def test_model_scoped_red_from_the_real_reducer(self):
+        mod = lead_quota.provider_module(make_ctx(self.root))
+        ev = {"event_id": "e1", "event": "provider.limit", "observed_at_ms": (NOW - 60) * 1000, "agent": "claude",
+              "model": "claude-opus-5-5", "source": "hook", "quality": "observed", "run_id": "r", "invocation": 1,
+              "limit": {"evidence": "structured", "scope_model": "claude-opus-5-5", "status_code": 429, "kind": "rate"}}
+        rows = mod.reduce_providers([ev], NOW * 1000, [{"agent": "claude"}])
+        rep = report(rows)
+        h = lead_quota.provider_health(rep, "claude", "claude-opus-5-5", NOW)
+        self.assertTrue(h["limited"], rows)
+        self.assertIn("claude:anthropic:default:model:claude-opus-5-5", h["reason"])
+        self.assertFalse(lead_quota.provider_health(rep, "claude", "claude-sonnet-5-5", NOW)["limited"], "another model is not vetoed")
+        self.assertEqual(lead_quota.admit_target(cobs(), h, S), "target-limited: " + h["reason"])
+        later = NOW + 20 * 60
+        rows = mod.reduce_providers([ev], later * 1000, [{"agent": "claude"}])
+        self.assertTrue(lead_quota.provider_health(report(rows), "claude", "claude-opus-5-5", later)["limited"],
+                        "a 429 neither recovered nor expired still vetoes")
+        rec = dict(ev, event_id="e2", event="provider.recovered", observed_at_ms=(later - 30) * 1000, limit=None)
+        rows = mod.reduce_providers([ev, rec], later * 1000, [{"agent": "claude"}])
+        self.assertFalse(lead_quota.provider_health(report(rows), "claude", "claude-opus-5-5", later)["limited"], "verified recovery")
+        agy_red = row("agy:google:default", band="red", reason="gemini quota low", source_confidence="quota")
+        self.assertTrue(lead_quota.provider_health(report([agy_red]), "agy", "gemini-4-neon-high", NOW)["limited"])
+
+
+# ---------------------------------------------------------------- decide
+
+class DecideTest(unittest.TestCase):
+    def test_request_both_directions(self):
+        d = lead_quota.decide(owner("agy"), S, aobs(4, 80), cobs(), OK, NOW)
+        self.assertEqual((d.action, d.request_reason, d.emergency, d.target), ("request", "low-5h", False, target_claude()))
+        d = lead_quota.decide(owner("claude"), S, cobs(10, 96), aobs(), OK, NOW)
+        self.assertEqual((d.action, d.request_reason, d.target["agent"]), ("request", "low-7d", "agy"))
+
+    def test_zero_and_bound_limit_are_emergencies(self):
+        d = lead_quota.decide(owner("agy"), S, aobs(0, 80), cobs(), OK, NOW)
+        self.assertEqual((d.action, d.request_reason, d.emergency), ("request", "zero", True))
+        d = lead_quota.decide(owner("agy"), S, aobs(90, 90), cobs(), OK, NOW, limit=True)
+        self.assertEqual((d.action, d.request_reason, d.emergency), ("request", "limit", True), "a bound limit beats a stale high reading")
+        d = lead_quota.decide(owner("agy"), S, lead_quota.observation("agy"), cobs(), OK, NOW, limit=True)
+        self.assertEqual(d.request_reason, "limit", "with no reading at all")
+        d = lead_quota.decide(owner("agy"), S, aobs(0, 80), cobs(10, None), OK, NOW)
+        self.assertEqual(d.action, "hold", "an emergency still needs a healthy target")
+
+    def test_unknown_source_and_disabled(self):
+        self.assertEqual(lead_quota.decide(owner(), S, lead_quota.observation("agy"), cobs(), OK, NOW).action, "none")
+        off = Settings.from_raw(context.Config({"JARVIS_LEAD_HANDOVER_PCT": "0"}).raw)
+        for o, lim in ((aobs(0, 0), False), (aobs(90, 90), True)):
+            d = lead_quota.decide(owner(), off, o, cobs(), OK, NOW, limit=lim)
+            self.assertEqual((d.action, d.reason), ("none", "disabled"), "0 disables emergencies too")
+        none = Settings.from_raw(context.Config({"JARVIS_LEAD_FAILOVER_AGENT": "none"}).raw)
+        self.assertEqual(lead_quota.decide(owner(), none, aobs(0, 0), cobs(), OK, NOW).reason, "disabled")
+        same = Settings.from_raw(context.Config({"JARVIS_LEAD_FAILOVER_AGENT": "agy"}).raw)
+        self.assertEqual(lead_quota.decide(owner("agy"), same, aobs(0, 0), cobs(), OK, NOW).reason, "target-is-source")
+
+    def test_unsupported_source_scope_unowned_and_supervisor(self):
+        doc = owner()
+        doc["active"] = dict(doc["active"], agent="codex")  # never valid on disk; the policy still refuses it
+        self.assertEqual(lead_quota.decide(doc, S, aobs(0, 0), cobs(), OK, NOW).reason, "unsupported-source: codex")
+        self.assertEqual(lead_quota.decide(owner(), S, aobs(0, 0), cobs(), OK, NOW, scope_error="unsupported-owner-scope: x").reason,
+                         "unsupported-owner-scope: x")
+        self.assertEqual(lead_quota.decide(None, S, aobs(0, 0), cobs(), OK, NOW).reason, "unowned")
+        self.assertEqual(lead_quota.decide(owner(), S, aobs(0, 0), cobs(), OK, NOW, supervisor_ok=False).reason, "supervisor-unavailable")
+        doc = owner()
+        doc["supervisor"] = None
+        self.assertEqual(lead_quota.decide(doc, S, aobs(0, 0), cobs(), OK, NOW).reason, "supervisor-unavailable")
+        self.assertEqual(lead_quota.decide(owner(), S, aobs(3, 80), cobs(), OK, NOW, preflight_error="claude not on PATH").reason,
+                         "target-unavailable: claude not on PATH")
+        doc = lead_state.open_request(owner(), target_claude(), "low-5h", False, S.as_dict(), NOW, 120)
+        self.assertEqual(lead_quota.decide(doc, S, aobs(0, 0), cobs(), OK, NOW).reason, "transition-in-progress: preparing")
+
+    def test_bound_limit_needs_this_generation(self):
+        act = owner("agy", gen=3)["active"]
+        self.assertTrue(lead_quota.bound_limit({"agent": "agy", "generation": 3, "terminal": "%1"}, act, "%1"))
+        for rec in ({"agent": "agy", "generation": 2, "terminal": "%1"}, {"agent": "agy", "terminal": "%1"},
+                    {"agent": "agy", "generation": "3", "terminal": "%1"}, {"agent": "claude", "generation": 3, "terminal": "%1"},
+                    {"agent": "agy", "generation": 3, "terminal": "%2"}, None, "lead-limit"):
+            self.assertFalse(lead_quota.bound_limit(rec, act, "%1"), rec)
+        self.assertFalse(lead_quota.bound_limit({"agent": "agy", "generation": 3, "terminal": "%1"}, None, "%1"))
+
+
+# ---------------------------------------------------------------- episodes, cooldown, recovery
+
+class EpisodeTest(Temp):
+    def test_attempt_consumed_on_request_and_survives_config_changes(self):
+        doc = lead_state.open_request(owner(), target_claude(), "low-5h", False, S.as_dict(), NOW, S.grace_sec)
+        ep = doc["episodes"]["agy"]
+        self.assertTrue(ep["attempted"])
+        self.assertEqual(doc["last_attempt_at"], NOW)
+        doc, _ = lead_state.abort_request(doc, doc["request"]["id"], "target went red", NOW + 5)
+        self.assertEqual(doc["phase"], "active")
+        self.assertTrue(doc["episodes"]["agy"]["attempted"], "failure doesn't clear the attempt")
+        later = NOW + 30 * 86400
+        for cfg in ({}, {"JARVIS_LEAD_HANDOVER_PCT": "20"}, {"JARVIS_LEAD_HANDOVER_COOLDOWN_MIN": "1"},
+                    {"JARVIS_LEAD_HANDOVER_HYSTERESIS_PCT": "1"}, {"JARVIS_LEAD_FAILOVER_AGENT": "claude"}):
+            s = Settings.from_raw(context.Config(cfg).raw)
+            d = lead_quota.decide(doc, s, aobs(3, 80), cobs(), OK, later)
+            self.assertEqual(d.action, "hold", cfg)
+            self.assertTrue(d.reason.startswith("episode-attempted"), d.reason)
+        # repeated lows, a cleared limit and unknown readings don't rearm it either
+        for o in (aobs(3, 80), aobs(0, 80), lead_quota.observation("agy"), aobs(None, 60, ts=NOW - 7200)):
+            doc["episodes"]["agy"] = lead_quota.observe_episode(doc["episodes"]["agy"], o, S, later)
+            self.assertTrue(doc["episodes"]["agy"]["attempted"])
+
+    def test_two_distinct_recovery_observations_rearm(self):
+        ep = lead_quota.observe_episode(None, aobs(3, 80), S, NOW)
+        self.assertEqual((ep["attempted"], ep["recovered_observations"], ep["low_since"]), (False, 0, NOW))
+        ep["attempted"] = True
+        t = NOW + 3600
+        good = lambda ts, **kw: aobs(60, 60, ts=ts, now=ts + 1, **kw)  # noqa: E731
+        ep = lead_quota.observe_episode(ep, good(t), S, t + 1)
+        self.assertEqual(ep["recovered_observations"], 1)
+        self.assertIsNotNone(lead_quota.observe_episode(ep, good(t), S, t + 100), "the same reading reread doesn't count")
+        self.assertEqual(lead_quota.observe_episode(ep, good(t), S, t + 100)["recovered_observations"], 1)
+        self.assertEqual(lead_quota.observe_episode(ep, good(t + 59), S, t + 100)["recovered_observations"], 1, "under 60 s apart")
+        self.assertEqual(lead_quota.observe_episode(ep, good(t - 5), S, t + 100)["recovered_observations"], 1, "an older producer timestamp")
+        self.assertEqual(lead_quota.observe_episode(ep, aobs(15, 60, ts=t + 70, now=t + 71), S, t + 100)["recovered_observations"], 1,
+                         "at the floor: neither low nor healthy, unchanged")
+        self.assertEqual(lead_quota.observe_episode(ep, good(t + 70, band="red"), S, t + 100)["recovered_observations"], 1, "red isn't recovery")
+        self.assertIsNone(lead_quota.observe_episode(ep, good(t + 60), S, t + 100), "two distinct observations 60 s apart: rearmed")
+        low = lead_quota.observe_episode(ep, aobs(4, 60, ts=t + 61, now=t + 62), S, t + 100)
+        self.assertEqual((low["recovered_observations"], low["attempted"], low["episode_id"]), (0, True, ep["episode_id"]),
+                         "a low in between starts the count over, same episode")
+        c = lead_quota.observe_episode(None, cobs(10, 10), S, NOW)
+        self.assertIsNone(c, "healthy with no episode: nothing to open")
+        self.assertIsNotNone(lead_quota.observe_episode(None, aobs(90, 90), S, NOW, limit=True), "a bound limit opens one")
+
+    def test_reset_time_passing_is_not_recovery(self):
+        ep = dict(lead_quota.observe_episode(None, cobs(97, 10), S, NOW), attempted=True)
+        o = cobs(97, 10, r5=NOW - 1)  # the 5h reset has passed: invalid, not 100% left
+        self.assertEqual(lead_quota.observe_episode(ep, o, S, NOW), ep)
+
+    def test_cooldown_persisted_across_restarts(self):
+        lead_state.create(self.state, owner())
+        doc = lead_state.load(self.state)
+        doc = lead_state.update(self.state, lambda d: lead_state.open_request(d, target_claude(), "low-5h", False, S.as_dict(), NOW, 120),
+                                revision=doc["revision"])
+        rid = doc["request"]["id"]
+        doc = lead_state.update(self.state, lambda d: lead_state.abort_request(d, rid, "target red", NOW + 10)[0], request_id=rid)
+        # the agy episode recovers and a new low opens a new one: only the cooldown stands now
+        t = NOW + 600
+
+        def rearm_then_low(d):
+            for ts in (t, t + 60):
+                d["episodes"]["agy"] = lead_quota.observe_episode(d["episodes"]["agy"], aobs(60, 60, ts=ts, now=ts), S, ts)
+            assert d["episodes"]["agy"] is None
+            d["episodes"]["agy"] = lead_quota.observe_episode(None, aobs(3, 60, ts=t + 120, now=t + 120), S, t + 120)
+            return d
+        lead_state.update(self.state, rearm_then_low)
+        reloaded = lead_state.load(self.state)  # a restarted watcher
+        self.assertFalse(reloaded["episodes"]["agy"]["attempted"])
+        self.assertEqual(reloaded["last_attempt_at"], NOW)
+        d = lead_quota.decide(reloaded, S, aobs(3, 60), cobs(), OK, NOW + 3599)
+        self.assertEqual(d.action, "hold")
+        self.assertTrue(d.reason.startswith("cooldown: 1 s"), d.reason)
+        self.assertEqual(lead_quota.decide(reloaded, S, aobs(3, 60), cobs(), OK, NOW + 3600).action, "request")
+        doc = lead_state.load(self.state)
+        doc["active"] = dict(doc["active"], agent="claude", model="claude-opus-5-5", effort="high")
+        self.assertEqual(lead_quota.decide(doc, S, cobs(97, 10), aobs(), OK, NOW + 60).action, "hold",
+                         "the cooldown is checkout-wide, both directions")
+
+
+# ---------------------------------------------------------------- owner state files
+
+class StateFileTest(Temp):
+    def test_create_load_and_modes(self):
+        self.assertIsNone(lead_state.load(self.state))
+        lead_state.create(self.state, owner())
+        self.assertEqual(stat.S_IMODE(os.stat(self.owner_file()).st_mode), 0o600)
+        self.assertEqual(lead_state.load(self.state), owner())
+        with self.assertRaises(Conflict):
+            lead_state.create(self.state, owner())
+        self.assertEqual(self.tmp_left(), [])
+
+    def test_untrusted_files_fail_closed_and_are_kept(self):
+        good = lead_state.dumps(owner())
+        cases = {"invalid json": b"{not json", "not an object": b"[]", "schema 2": lead_state.dumps(dict(owner(), schema=2)),
+                 "bad phase": lead_state.dumps(dict(owner(), phase="paused")),
+                 "fable owner": good.replace(b"gemini-4-neon-high", b"claude-fable-5-1"),
+                 "missing field": lead_state.dumps({k: v for k, v in owner().items() if k != "episodes"}),
+                 "active without owner": lead_state.dumps(dict(owner(), active=None)),
+                 "oversize": good + b" " * lead_state.MAX_BYTES, "bad utf-8": b"\xff\xfe"}
+        for name, data in cases.items():
+            with open(self.owner_file(), "wb") as fh:
+                fh.write(data)
+            with self.assertRaises(StateError, msg=name):
+                lead_state.load(self.state)
+            eff = lead_state.effective_owner(self.state, ("claude", "", ""))
+            self.assertEqual((eff["source"], eff["agent"], eff["deliver"]), ("invalid", None, False), name)
+            with self.assertRaises(StateError, msg=name):
+                lead_state.update(self.state, lambda d: d)
+            with open(self.owner_file(), "rb") as fh:
+                self.assertEqual(fh.read(), data, "%s: left as it was" % name)
+        os.unlink(self.owner_file())
+        real = os.path.join(self.tmp, "elsewhere.json")
+        with open(real, "wb") as fh:
+            fh.write(good)
+        os.symlink(real, self.owner_file())
+        with self.assertRaisesRegex(StateError, "symlink"):
+            lead_state.load(self.state)
+        with self.assertRaisesRegex(StateError, "symlink"):
+            lead_state.save(self.state, owner())
+        self.assertTrue(os.path.islink(self.owner_file()))
+        os.unlink(self.owner_file())
+        os.mkdir(self.owner_file())
+        with self.assertRaisesRegex(StateError, "not a regular file"):
+            lead_state.load(self.state)
+        os.rmdir(self.owner_file())
+        with open(self.owner_file(), "wb") as fh:
+            fh.write(good)
+        st = os.stat(self.owner_file())
+        with unittest.mock.patch.object(lead_state.os, "fstat", return_value=os.stat_result(
+                (st.st_mode, st.st_ino, st.st_dev, st.st_nlink, os.getuid() + 1, st.st_gid, st.st_size, 0, 0, 0))):
+            with self.assertRaisesRegex(StateError, "belongs to uid"):
+                lead_state.load(self.state)
+        os.unlink(self.owner_file())
+        os.unlink(os.path.join(self.state, lead_state.LOCK))
+        os.symlink(os.path.join(self.tmp, "lock-elsewhere"), os.path.join(self.state, lead_state.LOCK))
+        with self.assertRaisesRegex(StateError, "symlink"):
+            lead_state.create(self.state, owner())
+
+    def test_atomic_write_fault_injection(self):
+        lead_state.create(self.state, owner())
+        before = open(self.owner_file(), "rb").read()
+        change = lambda d: lead_state.open_request(d, target_claude(), "low-5h", False, S.as_dict(), NOW, 120)  # noqa: E731
+        faults = {"write": unittest.mock.patch.object(lead_state.os, "write", side_effect=OSError(28, "No space left")),
+                  "fsync": unittest.mock.patch.object(lead_state.os, "fsync", side_effect=OSError(5, "EIO")),
+                  "replace": unittest.mock.patch.object(lead_state.os, "replace", side_effect=OSError(18, "EXDEV")),
+                  "interrupt": unittest.mock.patch.object(lead_state.os, "replace", side_effect=KeyboardInterrupt)}
+        for name, patch in faults.items():
+            with patch, self.assertRaises((OSError, KeyboardInterrupt), msg=name):
+                lead_state.update(self.state, change, revision=1)
+            self.assertEqual(open(self.owner_file(), "rb").read(), before, "%s: old state kept" % name)
+            self.assertEqual(self.tmp_left(), [], "%s: no temp file left" % name)
+            self.assertEqual(lead_state.load(self.state)["revision"], 1)
+        with unittest.mock.patch.object(lead_state, "_fsync_dir", side_effect=AssertionError("dir fsync")) as fs:
+            with self.assertRaises(AssertionError):
+                lead_state.update(self.state, change, revision=1)
+            fs.assert_called_once_with(self.state)
+        self.assertEqual(lead_state.load(self.state)["revision"], 2, "the rename landed before the directory fsync")
+
+    def test_save_refuses_an_invalid_or_oversize_doc(self):
+        lead_state.create(self.state, owner())
+        with self.assertRaises(StateError):
+            lead_state.update(self.state, lambda d: dict(d, phase="starting"))
+        with self.assertRaisesRegex(StateError, "over"):
+            lead_state.update(self.state, lambda d: lead_state.open_request(
+                d, target_claude(), "low-5h", False, {"pad": "x" * lead_state.MAX_BYTES}, NOW, 120))
+        self.assertEqual(lead_state.load(self.state), owner())
+
+
+class ConcurrencyTest(Temp):
+    def test_lock_contention_is_busy_not_a_wait(self):
+        lead_state.create(self.state, owner())
+        with lead_state.OwnerLock(self.state):
+            with self.assertRaises(Busy):
+                with lead_state.OwnerLock(self.state):
+                    pass
+            with self.assertRaises(Busy):
+                lead_state.update(self.state, lambda d: d)
+        self.assertEqual(lead_state.update(self.state, lambda d: d)["revision"], 2, "free again once released")
+        lock = os.path.join(self.state, lead_state.LOCK)
+        self.assertEqual(stat.S_IMODE(os.stat(lock).st_mode), 0o600)
+        code = ("import fcntl, os, sys; fd = os.open(sys.argv[1], os.O_RDWR); fcntl.flock(fd, fcntl.LOCK_EX); "
+                "sys.stdout.write('held\\n'); sys.stdout.flush(); sys.stdin.read()")
+        p = subprocess.Popen([PY, "-I", "-B", "-c", code, lock], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            self.assertEqual(p.stdout.readline(), b"held\n")
+            with self.assertRaises(Busy, msg="another process's flock"):
+                lead_state.update(self.state, lambda d: d)
+        finally:
+            p.stdin.close()
+            p.wait(timeout=10)
+            p.stdout.close()
+        lead_state.update(self.state, lambda d: d)
+
+    def test_concurrent_requests_one_wins(self):
+        lead_state.create(self.state, owner())
+        seen_a = lead_state.load(self.state)
+        seen_b = lead_state.load(self.state)  # a second watcher (watch --once) read the same revision
+        req = lambda d: lead_state.open_request(d, target_claude(), "low-5h", False, S.as_dict(), NOW, 120)  # noqa: E731
+        won = lead_state.update(self.state, req, revision=seen_a["revision"])
+        with self.assertRaisesRegex(Conflict, "revision 2, not 1"):
+            lead_state.update(self.state, req, revision=seen_b["revision"])
+        with self.assertRaisesRegex(Conflict, "already in flight"):
+            lead_state.update(self.state, req)
+        self.assertEqual(lead_state.load(self.state)["request"]["id"], won["request"]["id"])
+        rid = won["request"]["id"]
+        with self.assertRaises(Conflict):
+            lead_state.update(self.state, lambda d: d, request_id="0" * 32)
+        with self.assertRaises(Conflict):
+            lead_state.update(self.state, lambda d: d, phase="active")
+        with self.assertRaises(Conflict):
+            lead_state.update(self.state, lambda d: lead_state.mark_ready(d, rid, 1, "a" * 64, "b" * 64, NOW), generation=7)
+        lead_state.update(self.state, lambda d: lead_state.mark_ready(d, rid, 1, "a" * 64, "b" * 64, NOW), generation=1, phase="preparing")
+
+
+# ---------------------------------------------------------------- transitions
+
+class TransitionTest(Temp):
+    def test_graceful_path(self):
+        doc = owner("agy", gen=4)
+        doc = lead_state.open_request(doc, target_claude(), "low-7d", False, S.as_dict(), NOW, 120,
+                                      source_observation=aobs(80, 3), target_observation=cobs())
+        req = doc["request"]
+        rid = req["id"]
+        self.assertRegex(rid, "^[0-9a-f]{32}$")
+        self.assertEqual((doc["phase"], req["deadline_at"], req["source"]["generation"], req["source"]["terminal"]),
+                         ("preparing", NOW + 120, 4, "%1"))
+        doc = lead_state.mark_prepare_sent(doc, rid)
+        with self.assertRaises(Conflict):
+            lead_state.mark_ready(doc, rid, 5, "a" * 64, "b" * 64, NOW + 30)
+        doc = lead_state.mark_ready(doc, rid, 4, "a" * 64, "b" * 64, NOW + 30)
+        self.assertEqual(lead_state.mark_ready(doc, rid, 4, "a" * 64, "b" * 64, NOW + 31), doc, "identical retry: no-op")
+        with self.assertRaises(Conflict):
+            lead_state.mark_ready(doc, rid, 4, "c" * 64, "b" * 64, NOW + 31)
+        with self.assertRaises(Conflict):
+            lead_state.begin_start(doc, rid)
+        doc = lead_state.begin_quiesce(doc, rid)
+        with self.assertRaises(Conflict):
+            lead_state.cancel(doc, rid, NOW)
+        doc = lead_state.begin_start(doc, rid)
+        self.assertEqual((doc["phase"], doc["active"], doc["request"]["launch_generation"], doc["last_generation"]),
+                         ("starting", None, 5, 5))
+        eff = lead_state.effective_owner(self._save(doc), ("agy", "gemini-4-neon-high", ""))
+        self.assertEqual((eff["source"], eff["agent"], eff["deliver"]), ("unavailable", None, False), "never the primary")
+        with self.assertRaises(Conflict):
+            lead_state.accept(doc, rid, 5, "sess", NOW)
+        doc = lead_state.mark_launch_attempted(doc, rid)
+        with self.assertRaises(Conflict):
+            lead_state.mark_launch_attempted(doc, rid)
+        with self.assertRaises(Conflict):
+            lead_state.accept(doc, rid, 4, "sess", NOW)
+        doc, closed = lead_state.accept(doc, rid, 5, "sess-1", NOW + 60)
+        self.assertEqual((doc["phase"], doc["active"]["agent"], doc["active"]["generation"], doc["request"]),
+                         ("active", "claude", 5, None))
+        self.assertEqual((closed["outcome"], closed["accepted_at"]), ("accepted", NOW + 60))
+        self.assertEqual(lead_state.accept(doc, rid, 5, "sess-1", NOW + 61), (doc, None), "idempotent for that generation")
+        with self.assertRaises(Conflict):
+            lead_state.accept(doc, "0" * 32, 5, "s", NOW)
+        eff = lead_state.effective_owner(self._save(doc), ("agy", "gemini-4-neon-high", ""))
+        self.assertEqual((eff["source"], eff["agent"], eff["model"], eff["effort"], eff["deliver"]),
+                         ("runtime", "claude", "claude-opus-5-5", "high", True))
+        self.assertEqual(lead_state.bash_fields(eff), b"claude\0claude-opus-5-5\0high\0")
+
+    def _save(self, doc):
+        with lead_state.OwnerLock(self.state):
+            lead_state.save(self.state, doc)
+        return self.state
+
+    def test_emergency_skips_preparing(self):
+        doc = lead_state.open_request(owner(), target_claude(), "zero", True, S.as_dict(), NOW, 120)
+        self.assertEqual(doc["phase"], "quiescing")
+        rid = doc["request"]["id"]
+        for fn in (lambda: lead_state.mark_prepare_sent(doc, rid), lambda: lead_state.mark_ready(doc, rid, 1, "a" * 64, "a" * 64, NOW),
+                   lambda: lead_state.cancel(doc, rid, NOW)):
+            with self.assertRaises(Conflict):
+                fn()
+        bad = copy.deepcopy(doc)
+        bad["phase"] = "preparing"
+        with self.assertRaisesRegex(StateError, "emergency never prepares"):
+            lead_state.validate(bad)
+        eff = lead_state.effective_owner(self._save(doc), ("claude", "", ""))
+        self.assertEqual((eff["source"], eff["agent"], eff["deliver"]), ("runtime", "agy", False), "deliveries held")
+
+    def test_abort_cancel_fail_and_retry(self):
+        doc = lead_state.open_request(owner(), target_claude(), "low-5h", False, S.as_dict(), NOW, 120)
+        rid = doc["request"]["id"]
+        kept, closed = lead_state.cancel(doc, rid, NOW + 3)
+        self.assertEqual((kept["phase"], kept["active"], closed["error"], closed["outcome"]), ("active", doc["active"], "cancelled", "aborted"))
+        self.assertTrue(kept["episodes"]["agy"]["attempted"], "cancel keeps the attempt consumed")
+        q = lead_state.begin_quiesce(doc, rid)
+        kept, _ = lead_state.abort_request(q, rid, "target red before quiescence", NOW + 4)
+        self.assertEqual(kept["phase"], "active", "the source keeps the lead")
+        failed = lead_state.fail(q, rid, "quiescence unproven")
+        self.assertEqual((failed["phase"], failed["active"], failed["request"]["error"]), ("failed", None, "quiescence unproven"))
+        with self.assertRaises(Conflict):
+            lead_state.begin_start(failed, rid)
+        with self.assertRaises(Conflict):
+            lead_state.abort_request(failed, rid, "x", NOW)
+        s = lead_state.mark_launch_attempted(lead_state.begin_start(q, rid), rid)
+        f2 = lead_state.fail(s, rid, "acceptance timed out")
+        with self.assertRaises(Conflict):
+            lead_state.begin_start(f2, rid)
+        r, closed = lead_state.retry(f2, rid, NOW + 900, 120)
+        nid = r["request"]["id"]
+        self.assertNotEqual(nid, rid)
+        self.assertEqual((closed["outcome"], r["request"]["target"], r["request"]["launch_attempted"], r["request"]["error"]),
+                         ("failed", f2["request"]["target"], False, None))
+        r = lead_state.begin_start(r, nid)
+        self.assertEqual(r["request"]["launch_generation"], 3, "a generation is never reused")
+        with self.assertRaises(Conflict):
+            lead_state.retry(owner(), rid, NOW, 120)
+
+    def test_manual_requests_leave_episodes_alone(self):
+        doc = lead_state.open_request(owner(), target_claude(), "manual", False, S.as_dict(), NOW, 120)
+        self.assertEqual((doc["episodes"]["agy"], doc["last_attempt_at"]), (None, None))
+
+    def test_transitions_never_mutate_their_input(self):
+        doc = owner()
+        snap = copy.deepcopy(doc)
+        new = lead_state.open_request(doc, target_claude(), "low-5h", False, S.as_dict(), NOW, 120)
+        self.assertEqual(doc, snap)
+        snap = copy.deepcopy(new)
+        lead_state.begin_start(lead_state.begin_quiesce(new, new["request"]["id"]), new["request"]["id"])
+        self.assertEqual(new, snap)
+
+
+class EffectiveOwnerTest(Temp):
+    def test_absent_is_legacy_primary(self):
+        eff = lead_state.effective_owner(self.state, ("agy", "gemini-4-neon-high", ""))
+        self.assertEqual((eff["source"], eff["agent"], eff["model"], eff["deliver"]), ("primary", "agy", "gemini-4-neon-high", True))
+        self.assertEqual(lead_state.bash_fields(eff), b"agy\0gemini-4-neon-high\0\0")
+
+    def test_scope(self):
+        os.makedirs(os.path.join(self.root, ".git"))
+        self.assertIsNone(lead_state.supported_scope(make_ctx(self.root)))
+        ctx = make_ctx(self.root)
+        ctx.open = os.path.join(self.root, "handoffs/OPEN.alice.md")
+        self.assertIn("unsupported-owner-scope", lead_state.supported_scope(ctx))
+        ctx = make_ctx(self.root)
+        ctx.team_role = "contributor"
+        self.assertIn("team role contributor", lead_state.supported_scope(ctx))
+        os.rmdir(os.path.join(self.root, ".git"))
+        self.write(os.path.join(self.root, ".git"), "gitdir: /elsewhere\n")
+        self.assertIn("not the main checkout", lead_state.supported_scope(make_ctx(self.root)))
+
+
+class ArchiveTest(Temp):
+    def closed(self, i, rid=None):
+        doc = lead_state.open_request(owner(), target_claude(), "low-5h", False, S.as_dict(), NOW + i, 120, rid=rid)
+        return lead_state.abort_request(doc, doc["request"]["id"], "x", NOW + i)[1]
+
+    def test_retention_keeps_twenty_and_never_the_current_one(self):
+        cur = lead_state.open_request(owner(), target_claude(), "low-5h", True, S.as_dict(), NOW - 10 ** 6, 120)
+        lead_state.create(self.state, cur)
+        cid = cur["request"]["id"]
+        old = dict(cur["request"], closed_at=0, outcome="diagnostic")
+        lead_state.archive(self.state, old, [("screen.txt", b"tail")])
+        stray = os.path.join(lead_state.archive_dir(self.state), "not-an-id")
+        os.makedirs(stray)
+        ids = []
+        for i in range(25):
+            c = self.closed(i)
+            ids.append(c["id"])
+            lead_state.archive(self.state, c, [("handover.md", b"# Lead handover\n")])
+        root = lead_state.archive_dir(self.state)
+        left = sorted(os.listdir(root))
+        self.assertEqual(sorted(set(left) - {cid, "not-an-id"}), sorted(ids[5:]), "the newest 20 closed")
+        self.assertIn(cid, left, "the current transition is never pruned")
+        self.assertTrue(os.path.isdir(stray))
+        self.assertEqual(stat.S_IMODE(os.stat(root).st_mode), 0o700)
+        d = os.path.join(root, ids[-1])
+        self.assertEqual(stat.S_IMODE(os.stat(d).st_mode), 0o700)
+        for name in ("request.json", "handover.md"):
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(d, name)).st_mode), 0o600)
+        self.assertEqual(json.load(open(os.path.join(d, "request.json")))["outcome"], "aborted")
+        self.assertEqual(lead_state.prune(self.state, keep=0, protect=[ids[-1]]), sorted(ids[5:-1], key=ids.index))
+        self.assertEqual(sorted(os.listdir(root)), sorted([cid, "not-an-id", ids[-1]]))
+        with self.assertRaises(StateError):
+            lead_state.archive(self.state, self.closed(99), [("../escape", b"x")])
+
+
+# ---------------------------------------------------------------- bounded job and cache
+
+class BoundedJobTest(Temp):
+    def child(self, code):
+        return [PY, "-I", "-B", "-c", code]
+
+    def test_ok_json(self):
+        job = lead_quota.BoundedJob(self.child("import json; print(json.dumps({'a': 1}))"), timeout=30).start()
+        self.assertEqual(job.wait(), ("ok", {"a": 1}))
+        self.assertIsNotNone(job.proc.returncode)
+
+    def test_timeout_on_a_fake_clock_kills_its_own_session(self):
+        clock = Clock()
+        job = lead_quota.BoundedJob(self.child("import sys; sys.stdin.read() if False else __import__('time').sleep(600)"),
+                                    timeout=2, clock=clock).start()
+        try:
+            self.assertEqual(os.getpgid(job.proc.pid), job.proc.pid, "a session of its own")
+            self.assertEqual(os.getsid(job.proc.pid), job.proc.pid)
+            self.assertIsNone(job.poll())
+            clock.t += 1.9
+            self.assertIsNone(job.poll(), "deadline not reached on the fake clock")
+            clock.t += 0.1
+            self.assertEqual(job.poll(), ("timeout", "no result within 2 s"))
+            self.assertIsNotNone(job.proc.returncode, "reaped")
+        finally:
+            job.stop()
+
+    def test_oversize_error_and_stop(self):
+        job = lead_quota.BoundedJob(self.child("import sys, time; sys.stdout.write('x' * 70000); sys.stdout.flush(); time.sleep(600)"),
+                                    timeout=60, limit=64 * 1024).start()
+        self.assertEqual(job.wait()[0], "oversize")
+        self.assertIsNotNone(job.proc.returncode)
+        self.assertEqual(lead_quota.BoundedJob(self.child("raise SystemExit(3)"), timeout=30).start().wait(), ("error", "exit 3"))
+        self.assertEqual(lead_quota.BoundedJob(self.child("print('not json')"), timeout=30).start().wait(), ("error", "unparseable output"))
+        self.assertEqual(lead_quota.BoundedJob([os.path.join(self.tmp, "no-such-binary")]).start().poll()[0], "error")
+        job = lead_quota.BoundedJob(self.child("import time; time.sleep(600)"), timeout=60).start()
+        job.stop()
+        self.assertEqual(job.result, ("error", "stopped"))
+        self.assertIsNotNone(job.proc.returncode)
+
+    def test_cache(self):
+        clock = Clock()
+        c = lead_quota.Cache(clock=clock)
+        k = (3, lead_quota.quota_stamps(self.jhome, self.state))
+        c.put(k, {"x": 1})
+        clock.t += 14.9
+        self.assertEqual(c.get(k), {"x": 1})
+        self.assertIsNone(c.get((4, k[1])), "owner generation changed")
+        self.write(os.path.join(self.jhome, "agy-quota.json"), "{}")
+        self.assertIsNone(c.get((3, lead_quota.quota_stamps(self.jhome, self.state))), "a quota file changed")
+        clock.t += 0.1
+        self.assertIsNone(c.get(k), "15 s old")
+
+
+class SnapshotJobTest(Temp):
+    def test_snapshot_job_reads_locally_and_runs_no_agent(self):
+        fake = os.path.join(self.tmp, "bin")
+        log = os.path.join(self.tmp, "ran.log")
+        for name in ("agy", "claude", "gh"):
+            self.write(os.path.join(fake, name), "#!/bin/sh\necho %s >> %s\nexit 1\n" % (name, log), 0o755)
+        self.write(os.path.join(self.jhome, "usage.json"), json.dumps(usage(96, 20, ts=NOW - 30)))
+        self.write(os.path.join(self.jhome, "agy-quota.json"),
+                   json.dumps({"schema": 1, "ts": NOW - 30, "gemini": {"five_hour": {"remaining_pct": 70, "resets": None},
+                                                                         "weekly": {"remaining_pct": 60, "resets": None}}}))
+        ctx = make_ctx(self.root)
+        env = {"PATH": fake + os.pathsep + "/usr/bin:/bin", "HOME": self.tmp, "JARVIS_HOME": self.jhome}
+        for k in context.CORE:
+            env["JARVIS_CORE_" + k] = ""
+        env.update(JARVIS_CORE_ROOT=self.root, JARVIS_CORE_ROOTP=self.root, JARVIS_CORE_OPEN="handoffs/OPEN.md",
+                   JARVIS_CORE_JHOME=self.jhome, JARVIS_CORE_LIB=str(LIB), JARVIS_CORE_TEAM_ROLE="lead",
+                   JARVIS_LEAD_HANDOVER_PCT="5")
+        job = lead_quota.BoundedJob(lead_quota.snapshot_argv(NOW), timeout=60, env=env, cwd=self.root).start()
+        status, snap = job.wait()
+        self.assertEqual(status, "ok", snap)
+        self.assertFalse(os.path.exists(log), "no agent or gh ran")
+        c, a = snap["observations"]["claude"], snap["observations"]["agy"]
+        self.assertEqual((c["five_hour_remaining"], c["seven_day_remaining"], c["valid_5h"]), (4, 80, True))
+        self.assertEqual((a["five_hour_remaining"], a["seven_day_remaining"], a["band"]), (70, 60, "green"))
+        self.assertEqual(lead_quota.classify_source(c, S), ("low", "low-5h"))
+        self.assertTrue(snap["health"]["agy"]["damaged"], "no provider ledger yet: unknown, not clean")
+        self.assertEqual(lead_quota.decide(owner("claude"), S, c, a, snap["health"]["agy"], NOW).reason, "target-telemetry-damaged")
+        self.assertEqual(lead_quota.snapshot(ctx, NOW)["observations"], snap["observations"], "in-process and job agree")
+        p = subprocess.run(lead_quota.snapshot_argv(NOW)[:-1], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(p.returncode, 2)
+
+
+class ZZPycacheTest(unittest.TestCase):
+    def test_no_pycache(self):
+        found = [str(p) for p in (HERE.parent / "plugins").rglob("__pycache__")] + [str(p) for p in HERE.rglob("__pycache__")]
+        self.assertEqual(found, [], "nothing above wrote bytecode")
+
+
+if __name__ == "__main__":
+    unittest.main()

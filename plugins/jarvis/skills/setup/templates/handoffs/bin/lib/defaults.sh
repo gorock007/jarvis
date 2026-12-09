@@ -73,6 +73,19 @@ JARVIS_LEAD_AGENT=claude # the agent Jarvis itself runs on: claude, or agy, code
 JARVIS_LEAD_MODEL=""     # a non-Claude Jarvis's model; empty = agy gemini-4-neon-high, codex gpt-6-astra; opencode needs provider/model
 JARVIS_LEAD_EFFORT=""    # a codex Jarvis's effort; empty = high. agy and opencode take none
 JARVIS_LEAD_PERMISSIONS=full  # full: the lead skips its CLI's permission prompts, as workers do; ask: it asks
+# Automatic lead handover between agy and Claude (lib/jarvis_core/lead_quota.py, lead_state.py):
+# a managed lead low on quota hands over to the other agent. Worker quota thresholds are separate.
+# Kept from the environment when set there, then jarvis.conf decides. Invalid values turn
+# automatic requests off (said once) and never stop worker watching.
+JARVIS_LEAD_HANDOVER_PCT=${JARVIS_LEAD_HANDOVER_PCT:-5}                      # % left in either 5h or 7d window that starts a handover, 0-50; 0 = off
+JARVIS_LEAD_FAILOVER_AGENT=${JARVIS_LEAD_FAILOVER_AGENT:-auto}               # auto (the other of agy/claude), claude, agy or none
+JARVIS_LEAD_FAILOVER_MODEL=${JARVIS_LEAD_FAILOVER_MODEL-}                    # explicit agent only; empty = claude-opus-5-5 or gemini-4-neon-high
+JARVIS_LEAD_FAILOVER_EFFORT=${JARVIS_LEAD_FAILOVER_EFFORT-}                  # explicit claude only: low, medium, high; empty = high
+JARVIS_LEAD_HANDOVER_COOLDOWN_MIN=${JARVIS_LEAD_HANDOVER_COOLDOWN_MIN:-60}   # minutes between automatic attempts, either direction, 1-10080
+JARVIS_LEAD_HANDOVER_HYSTERESIS_PCT=${JARVIS_LEAD_HANDOVER_HYSTERESIS_PCT:-10}  # a target needs over PCT + this in both windows, 1-49
+JARVIS_LEAD_HANDOVER_GRACE_SEC=${JARVIS_LEAD_HANDOVER_GRACE_SEC:-120}        # seconds the outgoing lead gets to write its handover, 10-600
+JARVIS_LEAD_HANDOVER_READY_SEC=${JARVIS_LEAD_HANDOVER_READY_SEC:-90}         # seconds the incoming lead gets to accept, 10-600
+JARVIS_LEAD_HANDOVER_STALE_MIN=${JARVIS_LEAD_HANDOVER_STALE_MIN:-20}         # a quota reading older than this never decides a handover, 1-60
 # Models: the tier map (`jarvis models`), one id per tier per CLI. New ids are suggested by
 # `jarvis models check` and mapped only by the user's `jarvis models accept` (jarvis.conf).
 # Pinned ids, not aliases: an alias would switch to a new release unseen.

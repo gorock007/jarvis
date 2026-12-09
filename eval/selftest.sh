@@ -405,6 +405,7 @@ suite "bin/jarvis watch fast paths (eval/selftest-fastpath.sh)" selftest-fastpat
 suite "telemetry ledger and producers (eval/telemetrytest.sh)" telemetrytest.sh telemetry          # [35]
 suite "core_py (eval/core_py_test.py)" core_py_test.py core_py                                    # [35]
 suite "PR polling (eval/pr_watch_test.py)" pr_watch_test.py pr_watch                               # [30]
+suite "lead handover state and quota policy (eval/lead_handover_test.py)" lead_handover_test.py lead_handover  # [2]
 suite "machine load and selftest tmux (eval/machine_test.py)" machine_test.py machine               # [5]
 suite "vision capture and Bash guard (eval/visiontest.sh)" visiontest.sh vision                   # [30]
 suite "bin/jarvis hook events (eval/selftest-events.sh)" selftest-events.sh events                # [25]
