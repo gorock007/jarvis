@@ -10,12 +10,18 @@
 #   eval/selftest.sh                 every section
 #   eval/selftest.sh --list          the section names, one per line; runs nothing
 #   eval/selftest.sh --filter <s>    only sections whose name holds <s> (any case; repeatable)
-#   SELFTEST_JOBS=N eval/selftest.sh  child suites in parallel (default 8; 1 is sequential)
+#   SELFTEST_JOBS=N eval/selftest.sh  child suites in parallel (default half the CPUs,
+#                                    clamped to 2–4; 1 is sequential)
+#   SELFTEST_LOCK_WAIT=S eval/selftest.sh  give up after S seconds if another run holds
+#                                    the machine-wide lease (default: wait for it)
+# Only one selftest runs at a time per machine, from any checkout: a second run prints
+# the holder's PID and waits. Run Homebrew bash and /bin/bash one after another.
 set -u
 # One brace group ending in exit, so bash reads the whole file before running any of it:
 # it reads a script as it goes, and an edit made mid-run (another worker's, in a shared
 # checkout) resumes it at a stale offset, in the caller's directory, outside every `cd`.
 {
+selftest_args=(${1+"$@"})  # kept for the lease below; the loop shifts "$@" away
 list=; filters=
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -42,11 +48,57 @@ if [ -n "$filters" ] && [ -z "$list" ]; then
 $filters
 EOT
 fi
-jobs=${SELFTEST_JOBS:-8}
+if [ -n "${SELFTEST_JOBS:-}" ]; then
+  jobs=$SELFTEST_JOBS
+else
+  cpus=$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+  case "$cpus" in *[!0-9]*|'') cpus=4 ;; esac
+  jobs=$((cpus / 2))
+  [ "$jobs" -ge 2 ] || jobs=2
+  [ "$jobs" -le 4 ] || jobs=4
+fi
 case "$jobs" in
   *[!0-9]*|'') echo "selftest: SELFTEST_JOBS must be a positive integer" >&2; exit 2 ;;
 esac
 [ "$jobs" -gt 0 ] 2>/dev/null || { echo "selftest: SELFTEST_JOBS must be a positive integer" >&2; exit 2; }
+# One selftest at a time per machine: a perl parent takes an flock on the lease file,
+# then runs this script as its child and holds the lock until that child ends. The lock
+# never reaches a descendant's fds, so a daemon a test leaks cannot pin it; the kernel
+# drops it when the holder dies however it dies, so a stale lease is just taken over.
+# A second run says whose turn it is and waits (SELFTEST_LOCK_WAIT=seconds gives up).
+# A run nested under the holder (the --filter checks below) already has the lease: it
+# would otherwise wait on its own grandparent forever.
+lock_held=; lock_p=$PPID
+while [ -n "${SELFTEST_LOCK_HOLDER:-}" ] && [ "${lock_p:-0}" -gt 1 ] 2>/dev/null; do
+  [ "$lock_p" = "$SELFTEST_LOCK_HOLDER" ] && { lock_held=1; break; }
+  lock_p=$(ps -o ppid= -p "$lock_p" 2>/dev/null | tr -d ' ')
+done
+if [ -z "$list" ] && [ -z "$lock_held" ]; then
+  if command -v perl >/dev/null 2>&1; then
+    lock_dir=${TMPDIR:-/tmp}
+    SELFTEST_LOCK_PATH="${lock_dir%/}/jarvis-selftest.lock" exec perl -MFcntl=:DEFAULT,:flock -e '
+      my ($bash, @argv) = @ARGV; my $path = $ENV{SELFTEST_LOCK_PATH}; my $wait = $ENV{SELFTEST_LOCK_WAIT} || 0;
+      sysopen(my $lock, $path, O_RDWR | O_CREAT, 0600) or die "selftest: open $path: $!\n";
+      if (!flock($lock, LOCK_EX | LOCK_NB)) {
+        seek($lock, 0, 0); my $pid = <$lock>; $pid = defined $pid && $pid =~ /(\d+)/ ? $1 : "unknown";
+        print STDERR "selftest: another selftest (PID $pid) holds $path; waiting for it to finish\n";
+        my $t0 = time;
+        until (flock($lock, LOCK_EX | LOCK_NB)) {
+          if ($wait > 0 && time - $t0 >= $wait) { print STDERR "selftest: gave up after ${wait}s waiting for PID $pid\n"; exit 75; }
+          sleep 1;
+        }
+      }
+      truncate($lock, 0); seek($lock, 0, 0); syswrite($lock, "$$\n");
+      $ENV{SELFTEST_LOCK_HOLDER} = $$;
+      my $kid = fork; defined $kid or die "selftest: fork: $!\n";
+      if (!$kid) { close $lock; exec { $bash } $bash, @argv; die "selftest: exec $bash: $!\n"; }
+      $SIG{$_} = sub { kill $_[0], $kid } for qw(INT TERM HUP);
+      waitpid($kid, 0);
+      exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+    ' "$BASH" "$0" ${selftest_args[@]+"${selftest_args[@]}"}
+  fi
+  echo "selftest: no perl, so running without the machine-wide lease" >&2
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 jev="$here/../plugins/jarvis/skills/setup/templates/handoffs/bin/jev.sh"
 brief="$here/briefs/$(ls "$here/briefs" | head -n 1)"
