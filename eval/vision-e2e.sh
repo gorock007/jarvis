@@ -31,11 +31,12 @@ done < <(compgen -e)
 . "$entry_dir/selftest-lib.sh"
 need jq python3 git
 sb_env
-for saved in "${guard_env[@]}"; do export "${saved?}"; done
+# ${a[@]+…}: an empty array is unbound under set -u in bash 3.2 (stock macOS)
+for saved in ${guard_env[@]+"${guard_env[@]}"}; do export "${saved?}"; done
 # Additional guard marker makes the negative tests deterministic even when a
 # human invokes the eval. Printed user commands never inherit this child env.
 export CODEX_VISION_E2E=1 JARVIS_AGY_QUOTA_REFRESH_MIN=0
-unset JARVIS_VISION JARVIS_VISION_BIN
+unset JARVIS_VISION JARVIS_VISION_BIN JARVIS_VISION_RECALL JARVIS_VISION_RECALL_TOKENS
 vbin=${VISION_BIN:-vision}
 if [ "$mode" = finish ]; then
   state=$(cd "$2" && pwd) || exit 2
