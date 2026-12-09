@@ -67,7 +67,9 @@ terminal read per worker. `jarvis merge` replaces the 6–10 turns of checking
 the file list, reading the diff stat, committing, moving the handoff,
 pushing, closing the terminal and editing `OPEN.md`. `jarvis spawn`
 replaces writing the command, parsing its JSON and editing the brief and
-`OPEN.md`. The watcher replaces sleep loops.
+`OPEN.md`. The watcher replaces sleep loops. With `JARVIS_PR_POLL_MIN` set
+it also polls GitHub PRs, with no model and cached requests, and batches PR
+alerts around your cache and the band (`pr-watching.md`).
 
 **Your part:** spend turns on judgement. If you catch yourself doing the same
 three steps again, suggest adding them to the script.

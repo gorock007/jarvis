@@ -205,6 +205,8 @@ message. If you've been idle past `JARVIS_IDLE_MIN`, it `/clear`s you first.
 Codex worker starts, so Codex's first-run "Trust this folder?" prompt doesn't
 hold it. So when there's nothing to decide, update `OPEN.md` and
 stop.
+With `JARVIS_PR_POLL_MIN` set, it also wakes you for GitHub PR activity: on a
+`PR …` alert, follow `references/pr-watching.md`.
 
 **On headless** (`Jarvis session: external`) nothing can type into your
 session: the watcher can't wake or `/clear` you, and keeps its alerts.

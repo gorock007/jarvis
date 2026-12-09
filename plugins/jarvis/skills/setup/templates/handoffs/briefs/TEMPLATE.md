@@ -6,6 +6,12 @@ model: <claude-opus-5-5 | sonnet | haiku | gpt-6-astra | gpt-5.6-sol | gpt-5.6-t
 effort: <low | medium | high | xhigh>
 budget: <optional, overrides jarvis.conf: min=120 usd=25 ctx=350k tests=8 attempts=3>
 started: <YYYY-MM-DD HH:MM> · terminal: <filled in by jarvis spawn>
+  # A fix to a GitHub PR runs in a tree pinned to its verified head (jarvis:run references/pr-watching.md);
+  # jarvis merge refuses these handoffs. Give all three, each at the start of its line, without "  # ":
+  # worktree: yes
+  # worktree-purpose: pr-fix
+  # worktree-base: <full SHA that refs/jarvis/pr/<N>/head points at>
+
 
 ## Goal
 <what done looks like for THIS phase, in one paragraph>
