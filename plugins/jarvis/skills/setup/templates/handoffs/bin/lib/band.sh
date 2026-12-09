@@ -19,17 +19,21 @@ band() {
   [ -s "$f" ] || { printf 'amber\tunknown band, treated as amber: no statusline reading yet — check `/usage`\n'; return; }
   burn=$(usage_burn "$f")
   jq -r --argjson now "$(now)" --argjson amber "$JARVIS_AMBER" --argjson red "$JARVIS_RED" \
+    --argjson amber7 "${JARVIS_AMBER_7D:-80}" --argjson red7 "${JARVIS_RED_7D:-95}" \
     --argjson stale "$JARVIS_STALE_MIN" --argjson bmin "$JARVIS_BURN_MIN" --argjson bamber "$JARVIS_BURN_AMBER" \
     --argjson burn "${burn:-null}" '
     def hm: (. / 60 | floor) as $m | "\($m / 60 | floor)h\($m % 60 | tostring | if length < 2 then "0" + . else . end)m";
+    def dh: if . >= 86400 then "\((. / 86400) | floor)d\((((. % 86400) / 3600) | floor))h" else hm end;
     def worse($a; $b): if $a == "red" or $b == "red" then "red" elif $a == "amber" or $b == "amber" then "amber" else "green" end;
     (.five_hour.used_percentage // null) as $u
     | (.five_hour.resets_at // null) as $r
     | (if (.seven_day.used_percentage | type) == "number" and $now < (.seven_day.resets_at // $now + 1)
        then .seven_day.used_percentage else null end) as $w
+    | (if $w != null and (.seven_day.resets_at | type) == "number" and .seven_day.resets_at > $now
+       then " (resets in \((.seven_day.resets_at - $now) | dh))" else "" end) as $wr
     | (if (.ts | type) == "number" then (($now - .ts) / 60 | floor) else null end) as $age
-    | (if $w == null then "green" elif $w >= 95 then "red" elif $w >= 80 then "amber" else "green" end) as $wb
-    | (if $w then " · 7d \($w | round)%" else "" end) as $wt
+    | (if $w == null then "green" elif $w >= $red7 then "red" elif $w >= $amber7 then "amber" else "green" end) as $wb
+    | (if $w != null then " · 7d \($w | round)%\($wr)" else "" end) as $wt
     | if ($u | type) != "number" or ($r | type) != "number" or $age == null then
         "amber\tunknown band, treated as amber: the reading has no 5-hour window"
       elif $now >= $r then
@@ -131,6 +135,13 @@ provider_availability() {
 
 provider_status() {
   provider_report status "$1" || printf 'claude caps: %s · stale/unknown-activity (provider telemetry unavailable) · %s\n' "${1%%$TAB*}" "${1#*$TAB}"
+}
+
+provider_agy_summary() { # one compact agy quota clause for OPEN.md, or empty when absent/stale
+  local q=""
+  [ "$(lead_agent)" = agy ] && q="--agent=agy"
+  # shellcheck disable=SC2086
+  provider_report agy-summary "$1" $q 2>/dev/null || true
 }
 
 cmd_band() {
