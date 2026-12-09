@@ -841,8 +841,25 @@ watch_lead fixture-terminal
         self.assertEqual((r["band"], r["source_confidence"]), ("amber", "structured"))
         self.assertIn("; gemini quota tightening", r["reason"])
 
+    def test_agy_quota_iso_reset_countdown(self):
+        from datetime import datetime, timezone
+        # ISO UTC reset timestamp gets a relative countdown next to it (3d21h ahead of N).
+        wk_reset = datetime.fromtimestamp((N + (3 * 86400 + 21 * 3600) * 1000) / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        fh_reset = datetime.fromtimestamp((N + (2 * 3600 + 30 * 60) * 1000) / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        (self.home / "agy-quota.json").write_text(json.dumps({"schema": 1, "ts": N//1000, "gemini": {
+            "five_hour": {"remaining_pct": 24, "resets": fh_reset},
+            "weekly": {"remaining_pct": 12, "resets": wk_reset}}}))
+        r = self.agy_row(query={"agent": "agy"})
+        self.assertEqual(r["band"], "red")
+        self.assertIn("resets %s (in 3d21h)" % wk_reset, r["reason"])
+        (self.home / "agy-quota.json").write_text(json.dumps({"schema": 1, "ts": N//1000, "gemini": {
+            "five_hour": {"remaining_pct": 18, "resets": fh_reset},
+            "weekly": {"remaining_pct": 80, "resets": wk_reset}}}))
+        r = self.agy_row(query={"agent": "agy"})
+        self.assertIn("resets %s (in 2h30m)" % fh_reset, r["reason"])
+
     def test_agy_stale_malformed_and_damaged_never_claim_green(self):
-        for age in (6*3600000 + 1, -60000):
+        for age in (60*60000 + 1, -60000):
             self.quota(90, 90, age)
             r = self.agy_row(query={"agent": "agy"})
             self.assertEqual(r["band"], "unknown")
@@ -850,7 +867,7 @@ watch_lead fixture-terminal
             self.assertIsNone(r["quota"]["band"])
             self.quota(5, 5, age)
             self.assertIsNone(self.agy_row())
-        self.quota(90, 90, 6*3600000)
+        self.quota(90, 90, 60*60000)
         self.assertEqual(self.agy_row(query={"agent": "agy"})["band"], "green")
         cache = self.home / "agy-quota.json"
         for bad in ("{", "[]", '{"schema":1,"ts":"x","gemini":{}}', '{"schema":2,"ts":1,"gemini":{"weekly":{"remaining_pct":5}}}',
@@ -881,7 +898,7 @@ watch_lead fixture-terminal
                 "--state", str(self.state), "--now", str(N//1000)]
         before = {str(x): x.read_bytes() for x in self.root.rglob("*") if x.is_file()}
         out = {}
-        for fmt in ("json", "lines", "status", "advice", "availability"):
+        for fmt in ("json", "lines", "status", "advice", "availability", "agy-summary", "agy-gate"):
             out[fmt] = subprocess.check_output(base + ["--format", fmt, "--agent", "agy"], env=env, text=True)
         self.assertEqual(before, {str(x): x.read_bytes() for x in self.root.rglob("*") if x.is_file()})
         self.assertFalse((self.root / "agy-bin/calls").exists())
@@ -929,7 +946,17 @@ printf '{' > "$JARVIS_HOME/usage.json"
 J A band --claude | grep -q '^amber unknown band, treated as amber: unreadable '; check "malformed reading stays legacy amber" $?
 reading 10 7200 0
 jq '.seven_day.used_percentage=96' "$JARVIS_HOME/usage.json" > "$tmp/reading"; mv "$tmp/reading" "$JARVIS_HOME/usage.json"
-J A band --claude | grep -q '^red .*7d 96%'; check "weekly exhaustion remains red" $?
+J A band --claude | grep -q '^red .*7d 96% (resets in '; check "weekly exhaustion remains red and shows reset countdown" $?
+jq '.seven_day.used_percentage=70' "$JARVIS_HOME/usage.json" > "$tmp/reading"; mv "$tmp/reading" "$JARVIS_HOME/usage.json"
+printf 'JARVIS_AMBER_7D=60\nJARVIS_RED_7D=85\n' >> "$tmp/A/handoffs/jarvis.conf"
+J A band --claude | grep -q '^amber .*7d 70% (resets in '; check "configurable JARVIS_AMBER_7D turns 70% amber" $?
+jq '.seven_day.used_percentage=86' "$JARVIS_HOME/usage.json" > "$tmp/reading"; mv "$tmp/reading" "$JARVIS_HOME/usage.json"
+J A band --claude | grep -q '^red .*7d 86% (resets in '; check "configurable JARVIS_RED_7D turns 86% red" $?
+sed -i.bak -E '/^JARVIS_(AMBER|RED)_7D=/d' "$tmp/A/handoffs/jarvis.conf"; rm -f "$tmp/A/handoffs/jarvis.conf.bak"
+jq '.seven_day.used_percentage=70' "$JARVIS_HOME/usage.json" > "$tmp/reading"; mv "$tmp/reading" "$JARVIS_HOME/usage.json"
+J A status >/dev/null
+grep -q '^Usage band: green (Claude: 5h 10% used · 7d 70% (resets in ' "$tmp/A/handoffs/OPEN.md"
+check "OPEN Usage band keeps Claude 7d weekly usage and reset countdown" $?
 reading 10 -600 3600
 jq '.seven_day.used_percentage=96' "$JARVIS_HOME/usage.json" > "$tmp/reading"; mv "$tmp/reading" "$JARVIS_HOME/usage.json"
 J A band --claude | grep -q '^red the 5-hour window has reset.*7d 96%'; check "reset exception retains weekly red" $?
@@ -976,6 +1003,8 @@ check "band --claude stays the legacy line alone and never refreshes" $?
 J A band --refresh extra >/dev/null 2>&1; rc1=$?; J A band --refreshx >/dev/null 2>&1; rc2=$?
 [ "$rc1" = 2 ] && [ "$rc2" = 2 ]; check "band --refresh takes no arguments; unknown flags still exit 2" $?
 J A status | grep -q '^provider agy:google:default: amber'; check "status shows a tight Gemini quota" $?
+grep -q '^Usage band: green (Claude: .* · 7d .*; agy: amber 5h 71% left, 7d 36% left, resets 2026-12-13 08:54 AEDT, ' "$tmp/A/handoffs/OPEN.md"
+check "OPEN Usage band surfaces both Claude 7d and agy 5h/7d quota" $?
 # Background refresh: at most once per interval, and status never waits for it.
 rm -f "$JARVIS_HOME/agy-quota.tried"
 JARVIS_AGY_QUOTA_REFRESH_MIN=15 J A status >/dev/null 2>&1
@@ -1000,7 +1029,19 @@ check "an agy spawn warns once with Gemini 5h/7d remaining and still spawns as a
 jq '.gemini.weekly.remaining_pct = 10' "$JARVIS_HOME/agy-quota.json" > "$tmp/q" && mv "$tmp/q" "$JARVIS_HOME/agy-quota.json"
 mk A agyr agy gemini-4-neon-high
 out=$(spawn A agyr 2>&1); rc=$?
-[ "$rc" = 0 ] && printf '%s' "$out" | grep -q 'agy:google:default: red · gemini quota low'; check "…red too: advisory, never a refusal" $?
+[ "$rc" != 0 ] && printf '%s' "$out" | grep -q 'agy quota is red' && printf '%s' "$out" | grep -q '7d 10% left' && printf '%s' "$out" | grep -q 'Codex'
+check "red Gemini weekly quota refuses worker: agy and names Codex fallback" $?
+jq '.gemini.five_hour.remaining_pct = 15 | .gemini.weekly.remaining_pct = 80' "$JARVIS_HOME/agy-quota.json" > "$tmp/q" && mv "$tmp/q" "$JARVIS_HOME/agy-quota.json"
+out=$(spawn A agyr 2>&1); rc=$?
+[ "$rc" != 0 ] && printf '%s' "$out" | grep -q 'agy quota is red' && printf '%s' "$out" | grep -q '5h 15% left'
+check "…red Gemini 5h quota refuses worker: agy too" $?
+out=$(spawn A agyr --force 2>&1); rc=$?
+[ "$rc" = 0 ] && grep -q 'agy-quota-force' "$tmp/A/handoffs/.jarvis/audit.log"
+check "…--force overrides red Gemini quota and logs to audit.log" $?
+jq --argjson old "$(( $(date +%s) - 4000 ))" '.ts = $old' "$JARVIS_HOME/agy-quota.json" > "$tmp/q" && mv "$tmp/q" "$JARVIS_HOME/agy-quota.json"
+mk A agys agy gemini-4-neon-high
+out=$(spawn A agys 2>&1); rc=$?
+[ "$rc" = 0 ]; check "…stale (>60 min) red Gemini quota fails open (does not refuse)" $?
 [ "$(agycalls)" = 3 ]; check "spawn never runs agy" $?
 rm -f "$JARVIS_HOME"/agy-quota.* "$tmp/agy/calls"
 reset

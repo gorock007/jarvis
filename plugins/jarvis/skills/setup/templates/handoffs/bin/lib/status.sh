@@ -86,7 +86,7 @@ provider_start_binding() {
 }
 
 cmd_status() {
-  local b line id brief ho ids="" n=0 changed claimed unclaimed sz
+  local b line id brief ho ids="" n=0 changed claimed unclaimed sz b_band b_reason b_5h b_7d b_agy
   [ -f "$OPEN" ] || [ -z "$TEAM_CONF" ] || die "no $OPEN — run jarvis start, which makes it"
   [ -f "$OPEN" ] || die "no $OPEN — run jarvis:setup first"
   [ -z "$TEAM_CONF" ] || team_line
@@ -96,7 +96,14 @@ cmd_status() {
   provider_agy_refresh_bg
   provider_status "$b"
   case "$(printf '%s' "$b" | cut -f1)" in
-    green|amber|red) open_set "Usage band" "$(printf '%s' "$b" | cut -f1) (Claude: $(printf '%s' "$b" | cut -f2 | cut -d, -f1), $(date +%H:%M))" ;;
+    green|amber|red)
+      b_band=$(printf '%s' "$b" | cut -f1)
+      b_reason=$(printf '%s' "$b" | cut -f2)
+      b_5h=$(printf '%s' "$b_reason" | cut -d, -f1)
+      b_7d=$(printf '%s' "$b_reason" | sed -nE 's/.*( · 7d [0-9]+%( \(resets in [^)]+\))?).*/\1/p')
+      case "$b_5h" in *" · 7d "*) b_7d="" ;; esac
+      b_agy=$(provider_agy_summary "$b")
+      open_set "Usage band" "$b_band (Claude: ${b_5h}${b_7d}${b_agy:+; $b_agy}, $(date +%H:%M))" ;;
   esac
 
   # every active Claude session on the machine, from Claude Code's session records

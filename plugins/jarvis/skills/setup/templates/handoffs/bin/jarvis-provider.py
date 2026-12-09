@@ -25,7 +25,7 @@ sys.dont_write_bytecode = True
 DEFAULTS = {"claude": "anthropic", "codex": "openai", "agy": "google"}
 DAY7 = 7 * 86400000
 AGY_KEY = "agy:google:default"
-AGY_FRESH = 6 * 3600000
+AGY_FRESH = 60 * 60000
 AGY_LIMITS = {"amber_5h": 50, "red_5h": 20, "amber_7d": 40, "red_7d": 15}
 SEVERITY = {"red": 3, "amber": 2, "green": 1, "unknown": 0}
 # `agy -p /quota` rows: "Gemini Models  Five Hour Limit Remaining  71%  2026-12-08 12:12 AEDT"
@@ -384,12 +384,32 @@ def quota_band(q, limits):
     return "green", False, False
 
 
-def quota_summary(q, tight5=False, tight7=False):
+def reset_countdown(resets, now_ms):
+    """Relative countdown like 'in 3d21h' or 'in 2h30m' for ISO UTC/offset timestamps; None otherwise."""
+    if not resets or now_ms is None:
+        return None
+    s = resets.strip()
+    try:
+        dt = datetime.fromisoformat(s[:-1] + "+00:00" if s.endswith("Z") else s)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return None
+    sec = int((dt.timestamp() * 1000 - now_ms) // 1000)
+    if sec <= 0:
+        return None
+    if sec >= 86400:
+        return "in %dd%dh" % (sec // 86400, (sec % 86400) // 3600)
+    return "in %dh%02dm" % (sec // 3600, (sec % 3600) // 60)
+
+
+def quota_summary(q, tight5=False, tight7=False, now_ms=None):
     parts = ["%s %d%% left" % (label, q[key]["remaining_pct"]) for label, key in (("5h", "five_hour"), ("7d", "weekly")) if q[key]]
     # The reset of the window that is tight, the weekly one first: it is the longer wait.
     w = q["weekly"] if tight7 else q["five_hour"] if tight5 else None
     if w and w["resets"]:
-        parts.append("resets " + w["resets"])
+        rel = reset_countdown(w["resets"], now_ms)
+        parts.append("resets " + w["resets"] + (" (%s)" % rel if rel else ""))
     return ", ".join(parts)
 
 
@@ -413,7 +433,7 @@ def merge_agy_quota(providers, q, limits, now, routes, damaged, cooldown, quota_
         return providers
     qband, tight5, tight7 = qb
     text = "gemini quota %s (%s)" % ({"red": "low", "amber": "tightening", "green": "healthy"}[qband],
-                                     quota_summary(q, tight5, tight7))
+                                     quota_summary(q, tight5, tight7, now))
     drives = row["band"] != "red" and (SEVERITY[qband] > SEVERITY[row["band"]] or row["band"] in ("unknown", "green"))
     if damaged and qband != "red":
         drives = False
@@ -469,7 +489,7 @@ def main():
     p.add_argument("--cooldown", default="15")
     p.add_argument("--quota-cooldown", default="60")
     p.add_argument("--decay", default="30")
-    p.add_argument("--format", choices=("json", "lines", "status", "advice", "availability"), default="json")
+    p.add_argument("--format", choices=("json", "lines", "status", "advice", "availability", "agy-summary", "agy-gate"), default="json")
     p.add_argument("--agent")
     p.add_argument("--model")
     for key in AGY_LIMITS:
@@ -484,13 +504,31 @@ def main():
         p.error("--agent is required for route advice")
     now = int((time.time() if a.now is None else a.now) * 1000)
     query = {"agent": a.agent, "model": a.model} if a.agent else None
+    limits = {k: percent(getattr(a, "agy_" + k), v, "JARVIS_AGY_QUOTA_" + k.upper()) for k, v in AGY_LIMITS.items()}
     d = report(a.root, a.home, a.state, now, a.band, a.reason, a.stale,
                minutes(a.cooldown, 15, "JARVIS_PROVIDER_COOLDOWN_MIN"),
                minutes(a.quota_cooldown, 60, "JARVIS_PROVIDER_QUOTA_COOLDOWN_MIN"),
-               minutes(a.decay, 30, "JARVIS_PROVIDER_DECAY_MIN"), query,
-               {k: percent(getattr(a, "agy_" + k), v, "JARVIS_AGY_QUOTA_" + k.upper()) for k, v in AGY_LIMITS.items()})
+               minutes(a.decay, 30, "JARVIS_PROVIDER_DECAY_MIN"), query, limits)
     if a.format == "json":
         print(json.dumps(d, ensure_ascii=False, allow_nan=False))
+        return
+    if a.format == "agy-summary":
+        row = next((r for r in d["providers"] if r["bucket"] == AGY_KEY), None)
+        q = (row or {}).get("quota")
+        if q and not q.get("stale") and q.get("band"):
+            qb = quota_band(q, limits)
+            if qb:
+                qband, tight5, tight7 = qb
+                print("agy: %s %s" % (qband, quota_summary(q, tight5, tight7, now)))
+        return
+    if a.format == "agy-gate":
+        row = next((r for r in d["providers"] if r["bucket"] == AGY_KEY), None)
+        q = (row or {}).get("quota")
+        if q and not q.get("stale") and q.get("band") == "red":
+            qb = quota_band(q, limits)
+            if qb:
+                _, tight5, tight7 = qb
+                print(quota_summary(q, tight5, tight7, now))
         return
     if a.format == "status":
         tap = d["claude_tap"]

@@ -15,7 +15,7 @@ codex_trust() { # $1 = the folder the worker starts in (default: this checkout)
 }
 
 cmd_spawn() {
-  local brief="" after="" force=0 atts="" worker model effort tier canon prompt name b ifs wt wtflag=0
+  local brief="" after="" force=0 atts="" worker model effort tier canon prompt name b b_full agy_red ifs wt wtflag=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --after) after="${2:-}"; shift 2 ;;
@@ -59,7 +59,8 @@ cmd_spawn() {
   fable_preflight "$brief" -
   case "$canon" in fable) tier=top ;; opus) tier=workhorse ;; *) tier=other ;; esac
 
-  b=$(band | cut -f1)
+  b_full=$(band)
+  b=${b_full%%$TAB*}
   # Fable: never without the user's authorization for this brief, --force or not; never
   # in the red band even with it; amber allows an authorized one
   if [ "$canon" = fable ]; then
@@ -74,6 +75,17 @@ cmd_spawn() {
 
   if [ "$worker" = claude ] && [ $force = 0 ]; then
     [ "$b" = red ] && [ "$tier" != other ] && die "band is red: new $tier-tier work requires another route. Edit the header, or --force. $(provider_availability "$worker" "$model"). $(provider_availability codex gpt-6-astra)"
+  fi
+
+  if [ "$worker" = agy ]; then
+    agy_red=$(provider_agy_red "$b_full")
+    if [ -n "$agy_red" ]; then
+      if [ $force = 0 ]; then
+        die "agy quota is red ($agy_red): route this brief to Codex (gpt-6-astra / gpt-5.6-sol) or Claude instead, or --force if it truly needs Gemini. $(provider_availability codex gpt-6-astra)"
+      fi
+      audit agy-quota-force - "$brief" "agent=agy" passed
+      echo "jarvis: --force: past red Gemini quota ($agy_red); logged in $STATE/audit.log" >&2
+    fi
   fi
 
   # a brief that blew its budget or used its attempts waits until Jarvis has read why
