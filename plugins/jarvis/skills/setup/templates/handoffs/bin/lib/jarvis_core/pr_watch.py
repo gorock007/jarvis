@@ -443,8 +443,50 @@ def valid_state(s):
     for k in ("next_poll_at", "failures", "next_seq", "last_success_at"):
         if type(s.get(k)) is not int:
             return False
-    return isinstance(s.get("repo"), str) and all(valid_item(i) for i in s["outbox"]) \
-        and (s.get("scan") is None or isinstance(s.get("scan"), dict))
+    for k in ("retry_at", "last_error_at"):  # older 2A files lack them; load_state defaults them
+        if k in s and type(s[k]) is not int:
+            return False
+    a = s.get("actor", False)
+    if a is not None and not (isinstance(a, dict) and type(a.get("id")) is int and isinstance(a.get("login"), str)
+                              and type(a.get("checked_at")) is int):
+        return False
+    return isinstance(s.get("repo"), str) and type(s.get("seeded")) is bool \
+        and all(valid_item(i) for i in s["outbox"]) and (s.get("scan") is None or _valid_scan(s["scan"]))
+
+
+_OBS_FIELDS = {"updated_at": str, "head_sha": str, "material_hash": str, "draft": bool}
+_PART_FIELDS = ("id", "updated_at", "fingerprint", "author_id")
+
+
+def _valid_obs(o):
+    return isinstance(o, dict) and all(type(o.get(k)) is t for k, t in _OBS_FIELDS.items())
+
+
+def _valid_queue(q):
+    return isinstance(q, list) and all(isinstance(e, dict) and type(e.get("number")) is int and _valid_obs(e.get("obs"))
+                                       for e in q)
+
+
+def _valid_scan(sc):
+    """The fields poll_slice, _list_done and _finish_detail index, with their types."""
+    if not isinstance(sc, dict) or sc.get("phase") not in ("list", "detail") \
+            or not (sc.get("list_next") is None or isinstance(sc.get("list_next"), str)):
+        return False
+    ln, base = sc.get("list_numbers"), sc.get("baseline_numbers")
+    if not isinstance(ln, dict) or not all(_valid_obs(o) for o in ln.values()):
+        return False
+    if base is not None and not (isinstance(base, list) and all(type(n) is int for n in base)):
+        return False
+    if not _valid_queue(sc.get("detail_queue")) or ("failed" in sc and not _valid_queue(sc["failed"])):
+        return False
+    cur = sc.get("current_detail")
+    if cur is None:
+        return True
+    if not _valid_queue([cur]) or type(cur.get("family")) is not int or not isinstance(cur.get("next"), str):
+        return False
+    part = cur.get("partial")
+    return isinstance(part, dict) and all(isinstance(part.get(f), list) and all(
+        isinstance(o, dict) and all(k in o for k in _PART_FIELDS) for o in part[f]) for f in FAMILIES)
 
 
 def load_state(state, log=None):

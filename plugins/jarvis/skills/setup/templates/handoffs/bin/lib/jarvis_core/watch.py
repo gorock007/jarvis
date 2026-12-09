@@ -44,6 +44,7 @@ _BRIEF_LEAD = re.compile(r"^[^A-Za-z0-9_/]*")
 _NAME_CHAR = re.compile(r"[A-Za-z0-9_.-]")
 _EVENT = re.compile(r'^[{]"t":([0-9]+),"kind":"([a-z]+)","run":"([^"]*)"')
 _DIGITS = re.compile(r"[0-9]+")
+_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")  # in an event line, a CR or LF typed into Jarvis's terminal submits it early
 
 
 def is_handoff_name(name):
@@ -447,7 +448,8 @@ class Tick:
         self.seen.add(key)
 
     def event(self, text, kind):
-        self.events += " %s;" % text
+        """One event line: control characters in it (a CR or LF from a file name or status) become a space."""
+        self.events += " %s;" % _CTRL.sub(" ", text)
         self.kinds += " " + kind
 
     def log(self, what, kinds):
@@ -1195,15 +1197,12 @@ def _external(t):
 
 def _pr_collect(t, pr, p):
     """Under watch.pending.lock: a finished poll slice merged into pr-state.json, then the outbox
-    records the batch doesn't hold yet. [] with no PR state at all (polling never on), or when
-    the batch's PR metadata is unreadable (held for a manual ack)."""
-    state = t.ctx.state
-    if pr is None and not os.path.isfile(pr_watch.state_path(state)):
-        return []
-    if p is not None and p.bad:
+    records the batch doesn't hold yet. [] with polling off (queued records wait in pr-state.json,
+    which isn't read), or when the batch's PR metadata is unreadable (held for a manual ack)."""
+    if pr is None or (p is not None and p.bad):
         return []
     have = p.meta["items"] if p is not None and p.meta else []
-    st = pr.collect(have) if pr is not None else pr_watch.load_state(state)
+    st = pr.collect(have)
     return pr_watch.drain_outbox(st, have) if st else []
 
 

@@ -212,6 +212,10 @@ class Temp(unittest.TestCase):
         os.makedirs(os.path.join(self.root, "jh"))
         self.gh = FakeGH(os.path.join(self.tmp, "gh"))
         self.now = 1_800_000_000
+        # this machine's real load and leftover selftest servers stay out of the tick
+        quiet = unittest.mock.patch.object(watch.machine, "watch_events", return_value=[])
+        quiet.start()
+        self.addCleanup(quiet.stop)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -443,6 +447,42 @@ class SliceTest(SliceBase):
         self.assertGreater(len(seen), 3, "the seed took several slices, each resuming at its cursor")
         self.assertEqual(sorted(self.st["prs"]), ["1", "2", "3", "4"])
         self.assertEqual(self.gh.eps().count(LIST), 1, "the list wasn't restarted")
+
+    def test_incomplete_state_is_kept_aside(self):
+        self.gh.repo([pull(n) for n in range(1, 4)], comments={2: [comment(5)]})
+        with unittest.mock.patch.object(pr_watch, "SLICE_REQUESTS", 3):
+            for _ in range(8):
+                self.slice()
+                if (self.st["scan"] or {}).get("current_detail") and self.st["scan"]["current_detail"]["partial"]["issue_comments"]:
+                    break
+        good = self.st
+        self.assertIsNotNone(good["scan"]["current_detail"], "a slice that stopped mid-PR")
+        old = copy.deepcopy(good)
+        del old["retry_at"], old["last_error_at"]
+        self.assertTrue(pr_watch.valid_state(old), "older 2A files lack retry_at and last_error_at")
+
+        def bad(f):
+            s = copy.deepcopy(good)
+            f(s)
+            return s
+        cur = lambda s: s["scan"]["current_detail"]  # noqa: E731
+        broken = [bad(lambda s: s.pop("seeded")), bad(lambda s: s.update(seeded="yes")), bad(lambda s: s.pop("actor")),
+                  bad(lambda s: s.update(actor="me")), bad(lambda s: s["actor"].pop("checked_at")),
+                  bad(lambda s: s["actor"].update(id="7")), bad(lambda s: s.update(retry_at="soon")),
+                  bad(lambda s: s.update(last_error_at=None)), bad(lambda s: s["scan"].update(phase="done")),
+                  bad(lambda s: s["scan"].pop("list_numbers")), bad(lambda s: s["scan"].update(list_next=3)),
+                  bad(lambda s: s["scan"].update(baseline_numbers=["1"])), bad(lambda s: s["scan"].pop("detail_queue")),
+                  bad(lambda s: s["scan"].update(failed=[{"number": 1}])),
+                  bad(lambda s: next(iter(s["scan"]["list_numbers"].values())).pop("head_sha")),
+                  bad(lambda s: cur(s).pop("family")), bad(lambda s: cur(s).update(next=None)), bad(lambda s: cur(s).pop("obs")),
+                  bad(lambda s: cur(s)["partial"].pop("reviews")),
+                  bad(lambda s: cur(s)["partial"]["issue_comments"][0].pop("fingerprint"))]
+        for s in broken:
+            self.assertFalse(pr_watch.valid_state(s))
+        write(pr_watch.state_path(self.state), json.dumps(broken[0]))
+        st = pr_watch.load_state(self.state)
+        self.assertEqual((st["seeded"], st["scan"]), (False, None), "reseeded")
+        self.assertTrue([n for n in os.listdir(self.state) if n.startswith("pr-state.json.corrupt-")], "kept aside")
 
     def test_new_pr_during_seed_wakes(self):
         self.gh.repo([pull(1), pull(2)])
@@ -945,6 +985,20 @@ class Bridge:
         return [c[3:] for c in self.calls if c[:2] == ("host", "send")]
 
 
+class IdlePr:
+    """A poller with polling on and no slice: collect is the saved state, nothing is started."""
+    sync, enabled = False, True
+
+    def __init__(self, state):
+        self.state = state
+
+    def collect(self, queued):
+        return pr_watch.load_state(self.state)
+
+    def submit(self):
+        pass
+
+
 class LoopBase(Temp):
     CFG = {"JARVIS_PR_POLL_MIN": "1", "JARVIS_PR_REPO": CANON, "JARVIS_PR_WARM_SEC": "0", "JARVIS_PR_COLD_SEC": "0"}
 
@@ -972,9 +1026,12 @@ class LoopBase(Temp):
         self.loops.append(lp)
         return lp
 
-    def tick(self, pr=None, ctx=None):
+    def tick(self, pr="idle", ctx=None):
+        """One tick; pr "idle" is polling on with no slice due (the saved state drains as is), None polling off."""
         out, err = io.StringIO(), io.StringIO()
         ctx = ctx or self.ctx
+        if pr == "idle":
+            pr = IdlePr(ctx.state)
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             watch.watch_tick(ctx, self.br, self.pat, watch.Settings(ctx), pr)
         self.err = err.getvalue()
@@ -1102,7 +1159,10 @@ class LoopTest(LoopBase):
     def test_polling_off_holds_and_ack_retires(self):
         self.seed_outbox(2)
         ctx = make_ctx(self.root, JARVIS_PR_POLL_MIN="0")
-        self.tick(ctx=ctx)
+        self.open_md(workers=["- 2026-12-09 10:00 · claude/opus · term w1 · handoffs/briefs/w.md · w"])
+        self.tick()  # queued while polling was on (held: a worker is active), then polling goes off
+        self.open_md()
+        self.tick(pr=None, ctx=ctx)
         self.assertEqual(self.br.sends(), [])
         p = self.pending()
         self.assertEqual((len(p.meta["items"]), p.meta["hold"]), (2, "polling-off"))
@@ -1204,6 +1264,49 @@ class LoopTest(LoopBase):
         with contextlib.redirect_stdout(io.StringIO()):
             watch.watch_pending_ack(self.ctx, watch.pending_token(self.state))
         self.assertIsNone(self.pending())
+
+    def test_ack_of_bad_meta_brings_the_outbox_back_once(self):
+        self.seed_outbox()
+        watch.pending_put(self.state, "1", " pr-comment", " x;", "", "", "{broken")
+        self.tick()
+        self.assertEqual(self.br.sends(), [], "held for the ack")
+        with contextlib.redirect_stdout(io.StringIO()):
+            watch.watch_pending_ack(self.ctx, watch.pending_token(self.state))
+        self.assertEqual(len(self.outbox()), 1, "an ack of unreadable metadata retires no record")
+        self.tick()
+        self.assertEqual(len(self.br.sends()), 1)
+        self.assertIn("PR github.com/o/r#1 comments", self.br.sends()[0][0], "the record drains once more (at least once)")
+        self.assertEqual(self.outbox(), [])
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.br.sends()), 1, "and only once")
+
+    def test_event_lines_are_flattened(self):
+        self.seed_outbox()
+        write(os.path.join(self.root, "handoffs/2026-12-09-1000-a.md"), "# a\nstatus: blocked\x1b[2J\r\nbrief: handoffs/briefs/a.md\n")
+        self.tick()
+        sends = [s[0] for s in self.br.sends()]
+        self.assertEqual(len(sends), 1)
+        self.assertTrue(sends[0].startswith("[jarvis watch] handoff handoffs/2026-12-09-1000-a.md (blocked [2J ); PR github.com/o/r#1"),
+                        sends[0])
+        self.assertFalse(any(ord(c) < 32 or 127 <= ord(c) < 160 for c in sends[0]), repr(sends[0]))
+        meta = watch_pending.new_meta(None)
+        meta["urgent"] = {"opened": 1, "kinds": " blocked stall", "events": " one;\n two;"}
+        watch.pending_put(self.state, "1", " blocked stall", " one; two;", "", "", meta)
+        self.br.band = "red"  # urgent only: the aggregate as it was written
+        self.tick()
+        self.assertEqual(self.br.sends()[1][0], "[jarvis watch] one;\n two;", "the newlines between events stay")
+
+    def test_polling_off_reads_no_pr_state(self):
+        self.seed_outbox()
+        ctx = make_ctx(self.root, JARVIS_PR_POLL_MIN="0")
+        with unittest.mock.patch.object(pr_watch, "load_state", side_effect=AssertionError("read with polling off")):
+            self.tick(pr=None, ctx=ctx)
+        self.assertIsNone(self.pending(), "queued records wait in pr-state.json")
+        self.assertEqual((self.br.sends(), len(self.outbox())), ([], 1))
+        write(pr_watch.state_path(self.state), "{garbage")
+        self.tick(pr=None, ctx=ctx)
+        self.assertFalse([n for n in os.listdir(self.state) if ".corrupt-" in n], "nothing renamed aside while off")
 
     def test_corrupt_state_and_save_failure(self):
         write(pr_watch.state_path(self.state), "{garbage")

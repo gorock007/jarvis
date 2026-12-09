@@ -37,6 +37,9 @@ sys.path.insert(0, str(LIB))
 
 from jarvis_core import Die, bridge, budget, caps, cksum, context, fsutil, gitio, handoff, locks, logs, merge, models, openmd, procs, prompt_guard, records, runs, textio, watch  # noqa: E402
 
+# this machine's real load and leftover selftest servers stay out of the watcher's ticks (eval/machine_test.py covers them)
+watch.machine.watch_events = lambda *a, **k: []
+
 BASH = os.environ.get("CORE_TEST_BASH") or shutil.which("bash")
 PY = sys.executable
 STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
@@ -4163,11 +4166,11 @@ class TickBase(WatchBase):
         self.br.budget_screens.append((run, screen))
         return self.br.budget.get(run, "")
 
-    def tick(self):
+    def tick(self, pr=None):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
                 unittest.mock.patch.object(budget, "budget_tick", budget.budget_tick if self.real_budget else self.fake_budget):
-            self.assertEqual(watch.watch_tick(self.ctx, self.br, self.pat), 0)
+            self.assertEqual(watch.watch_tick(self.ctx, self.br, self.pat, pr=pr), 0)
         self.err = err.getvalue()
         self.assertFalse([c for c in self.br.calls if c[0] == "budget-tick"], "budget never goes over the bridge")
         return out.getvalue()
@@ -4764,6 +4767,20 @@ class WatchPrTest(TickBase):
                          "revision": "0123456789abcdef", "first_at": self.now - 60, "last_at": self.now - 60, "head_sha": "c" * 40,
                          "count": 1} for i in range(1, n + 1)]
         self.prw.save_state(self.state, st)
+
+    def tick(self):
+        """Polling on with no slice due: the saved state drains as it is (with polling off nothing is read)."""
+        prw, state = self.prw, self.state
+
+        class Idle:
+            sync, enabled = False, True
+
+            def collect(self, queued):
+                return prw.load_state(state)
+
+            def submit(self):
+                pass
+        return TickBase.tick(self, Idle())
 
     def test_empty_pr_state_keeps_legacy_bytes(self):
         self.config(**self.PR)
@@ -5380,8 +5397,11 @@ class WatchBinTest(Temp):
     """jarvis watch through bin/jarvis, core_exec and the _bridge rows, in a throwaway repo with a fake host."""
 
     MULTI = BinJarvisTest.MULTI
-    setUp = BinJarvisTest.setUp
     jarvis = BinJarvisTest.jarvis
+
+    def setUp(self):
+        BinJarvisTest.setUp(self)
+        self.env["JARVIS_LOAD_WARN"] = "0"  # this machine's real load stays out of the tick
 
     def test_bridge_rows(self):
         p = self.jarvis("_bridge", "watch-patterns")
