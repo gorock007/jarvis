@@ -144,6 +144,10 @@ provider_agy_summary() { # one compact agy quota clause for OPEN.md, or empty wh
   provider_report agy-summary "$1" $q 2>/dev/null || true
 }
 
+provider_agy_red() { # prints Gemini quota summary when fresh and red, else empty; never runs agy
+  provider_report agy-gate "$1" --agent=agy 2>/dev/null || true
+}
+
 cmd_band() {
   local legacy
   case "$#:${1:-}" in 0:|1:--claude|1:--json|1:--refresh) ;; *) echo 'usage: jarvis band [--claude | --json | --refresh]' >&2; return 2 ;; esac

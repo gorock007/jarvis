@@ -898,7 +898,7 @@ watch_lead fixture-terminal
                 "--state", str(self.state), "--now", str(N//1000)]
         before = {str(x): x.read_bytes() for x in self.root.rglob("*") if x.is_file()}
         out = {}
-        for fmt in ("json", "lines", "status", "advice", "availability"):
+        for fmt in ("json", "lines", "status", "advice", "availability", "agy-summary", "agy-gate"):
             out[fmt] = subprocess.check_output(base + ["--format", fmt, "--agent", "agy"], env=env, text=True)
         self.assertEqual(before, {str(x): x.read_bytes() for x in self.root.rglob("*") if x.is_file()})
         self.assertFalse((self.root / "agy-bin/calls").exists())
@@ -1029,7 +1029,19 @@ check "an agy spawn warns once with Gemini 5h/7d remaining and still spawns as a
 jq '.gemini.weekly.remaining_pct = 10' "$JARVIS_HOME/agy-quota.json" > "$tmp/q" && mv "$tmp/q" "$JARVIS_HOME/agy-quota.json"
 mk A agyr agy gemini-4-neon-high
 out=$(spawn A agyr 2>&1); rc=$?
-[ "$rc" = 0 ] && printf '%s' "$out" | grep -q 'agy:google:default: red · gemini quota low'; check "…red too: advisory, never a refusal" $?
+[ "$rc" != 0 ] && printf '%s' "$out" | grep -q 'agy quota is red' && printf '%s' "$out" | grep -q '7d 10% left' && printf '%s' "$out" | grep -q 'Codex'
+check "red Gemini weekly quota refuses worker: agy and names Codex fallback" $?
+jq '.gemini.five_hour.remaining_pct = 15 | .gemini.weekly.remaining_pct = 80' "$JARVIS_HOME/agy-quota.json" > "$tmp/q" && mv "$tmp/q" "$JARVIS_HOME/agy-quota.json"
+out=$(spawn A agyr 2>&1); rc=$?
+[ "$rc" != 0 ] && printf '%s' "$out" | grep -q 'agy quota is red' && printf '%s' "$out" | grep -q '5h 15% left'
+check "…red Gemini 5h quota refuses worker: agy too" $?
+out=$(spawn A agyr --force 2>&1); rc=$?
+[ "$rc" = 0 ] && grep -q 'agy-quota-force' "$tmp/A/handoffs/.jarvis/audit.log"
+check "…--force overrides red Gemini quota and logs to audit.log" $?
+jq --argjson old "$(( $(date +%s) - 4000 ))" '.ts = $old' "$JARVIS_HOME/agy-quota.json" > "$tmp/q" && mv "$tmp/q" "$JARVIS_HOME/agy-quota.json"
+mk A agys agy gemini-4-neon-high
+out=$(spawn A agys 2>&1); rc=$?
+[ "$rc" = 0 ]; check "…stale (>60 min) red Gemini quota fails open (does not refuse)" $?
 [ "$(agycalls)" = 3 ]; check "spawn never runs agy" $?
 rm -f "$JARVIS_HOME"/agy-quota.* "$tmp/agy/calls"
 reset

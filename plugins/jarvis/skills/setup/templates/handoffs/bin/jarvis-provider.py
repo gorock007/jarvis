@@ -489,7 +489,7 @@ def main():
     p.add_argument("--cooldown", default="15")
     p.add_argument("--quota-cooldown", default="60")
     p.add_argument("--decay", default="30")
-    p.add_argument("--format", choices=("json", "lines", "status", "advice", "availability", "agy-summary"), default="json")
+    p.add_argument("--format", choices=("json", "lines", "status", "advice", "availability", "agy-summary", "agy-gate"), default="json")
     p.add_argument("--agent")
     p.add_argument("--model")
     for key in AGY_LIMITS:
@@ -520,6 +520,15 @@ def main():
             if qb:
                 qband, tight5, tight7 = qb
                 print("agy: %s %s" % (qband, quota_summary(q, tight5, tight7, now)))
+        return
+    if a.format == "agy-gate":
+        row = next((r for r in d["providers"] if r["bucket"] == AGY_KEY), None)
+        q = (row or {}).get("quota")
+        if q and not q.get("stale") and q.get("band") == "red":
+            qb = quota_band(q, limits)
+            if qb:
+                _, tight5, tight7 = qb
+                print(quota_summary(q, tight5, tight7, now))
         return
     if a.format == "status":
         tap = d["claude_tap"]
