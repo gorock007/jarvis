@@ -16,11 +16,11 @@ import subprocess
 import sys
 import time
 
-from jarvis_core import Die, bridge, fsutil, logs, openmd, procs, records, runs, textio
+from jarvis_core import Die, bridge, context, fsutil, logs, openmd, procs, records, runs, textio
 
 H = "handoffs"
 STATE = H + "/.jarvis"  # as messages name it
-LEADS = ("agy", "codex", "opencode")
+LEADS = context.LEADS
 _DIGITS = re.compile(r"[0-9]+")
 _MODEL = re.compile(r"[a-z0-9._:-]+(\[[a-z0-9._:-]*\])?")
 _PROJ = re.compile(r"[^A-Za-z0-9]")
@@ -87,8 +87,27 @@ def canon_or_unknown(model):
 
 
 def lead_agent(ctx):
-    a = ctx.config.raw("JARVIS_LEAD_AGENT", "") or "claude"
-    return a if a in LEADS else "claude"
+    """The agent running Jarvis now. A managed lead's lead-owner.json rules when it has an
+    owner: the active one; while a handover starts, its target (that CLI is starting);
+    "none" after a failed one (no lead runs). Otherwise, an unreadable state file included,
+    jarvis.conf's JARVIS_LEAD_AGENT (claude for unset, empty or unknown)."""
+    eff = context.effective_lead(ctx)
+    if eff["source"] == "runtime":
+        return eff["agent"]
+    if eff["source"] == "unavailable":
+        return (eff.get("target") or "none") if eff["phase"] == "starting" else "none"
+    return eff["primary"][0]
+
+
+def lead_model(ctx):
+    """The model running Jarvis now (as lead_agent): the owner's, the starting target's, else
+    JARVIS_LEAD_MODEL ("" for the agent's default)."""
+    eff = context.effective_lead(ctx)
+    if eff["source"] == "runtime":
+        return eff["model"]
+    if eff["source"] == "unavailable":
+        return ""
+    return eff["primary"][1]
 
 
 def lead_is_claude(ctx):
@@ -107,6 +126,8 @@ def claude_sessions(ctx):
 def lead_who(ctx):
     if lead_is_claude(ctx):
         return "Jarvis + %d running Claude worker(s)" % (claude_sessions(ctx) - 1)
+    if lead_agent(ctx) == "none":
+        return "%d running Claude worker(s) (no Jarvis runs: its handover failed)" % claude_sessions(ctx)
     return "%d running Claude worker(s) (Jarvis runs on %s)" % (claude_sessions(ctx), lead_agent(ctx))
 
 

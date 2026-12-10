@@ -1,23 +1,33 @@
-"""Offline tests of automatic lead handover's state and policy layer (Phase 2A):
+"""Offline tests of automatic lead handover's state and policy layer (Phase 2A) and its
+supervisor (2B-1: lib/jarvis_core/lead_supervisor.py, through fake CLIs in test-owned PTYs):
 lib/jarvis_core/lead_state.py (lead-owner.json, its lock, pure transitions, the effective-owner
 resolver, request archives) and lib/jarvis_core/lead_quota.py (settings, normalized quota
 readings, target admission, episodes, cooldown, decide, the bounded reader job).
 
-Fake clocks and temp homes only: no sleep windows, no network, no live quota read, no agent.
-The only processes started are this suite's own short python children (BoundedJob), each
-reaped before its test ends; a fake agy/claude on PATH proves the snapshot job runs neither.
+Fake clocks and temp homes only for the policy: no sleep windows, no network, no live quota
+read, no agent. The processes started are this suite's own: short python children
+(BoundedJob; a fake agy/claude on PATH proves the snapshot job runs neither), and for the
+supervisor, supervisors run through __main__.py on PTYs the test opens, the fake CLIs and
+prepare commands they start, their sleep tools, and sleep processes standing in for
+workers. tearDown stops each by PID, re-verified by start time; nothing else is signalled.
 
   python3 -I -B eval/lead_handover_test.py -v
 """
 import copy
+import fcntl
 import json
 import os
 from pathlib import Path
+import select
 import shutil
+import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
+import time
 import unittest
 import unittest.mock
 
@@ -27,7 +37,7 @@ LIB = TPL / "handoffs/bin/lib"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(LIB))
 
-from jarvis_core import context, lead_quota, lead_state  # noqa: E402
+from jarvis_core import context, lead_quota, lead_state, lead_supervisor  # noqa: E402
 from jarvis_core.lead_quota import Settings  # noqa: E402
 from jarvis_core.lead_state import Busy, Conflict, StateError  # noqa: E402
 
@@ -620,7 +630,7 @@ class StateFileTest(Temp):
 
     def test_atomic_write_fault_injection(self):
         lead_state.create(self.state, owner())
-        before = open(self.owner_file(), "rb").read()
+        before = Path(self.owner_file()).read_bytes()
         change = lambda d: lead_state.open_request(d, target_claude(), "low-5h", False, S.as_dict(), NOW, 120)  # noqa: E731
         faults = {"write": unittest.mock.patch.object(lead_state.os, "write", side_effect=OSError(28, "No space left")),
                   "fsync": unittest.mock.patch.object(lead_state.os, "fsync", side_effect=OSError(5, "EIO")),
@@ -629,7 +639,7 @@ class StateFileTest(Temp):
         for name, patch in faults.items():
             with patch, self.assertRaises((OSError, KeyboardInterrupt), msg=name):
                 lead_state.update(self.state, change, revision=1)
-            self.assertEqual(open(self.owner_file(), "rb").read(), before, "%s: old state kept" % name)
+            self.assertEqual(Path(self.owner_file()).read_bytes(), before, "%s: old state kept" % name)
             self.assertEqual(self.tmp_left(), [], "%s: no temp file left" % name)
             self.assertEqual(lead_state.load(self.state)["revision"], 1)
         with unittest.mock.patch.object(lead_state, "_fsync_dir", side_effect=AssertionError("dir fsync")) as fs:
@@ -944,6 +954,710 @@ class SnapshotJobTest(Temp):
         self.assertEqual(lead_quota.snapshot(ctx, NOW)["observations"], snap["observations"], "in-process and job agree")
         p = subprocess.run(lead_quota.snapshot_argv(NOW)[:-1], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual(p.returncode, 2)
+
+
+# ---------------------------------------------------------------- the supervisor (2B-1)
+
+FAKE_CLI = r'''
+import json, os, select, signal, socket, subprocess, sys, time
+mode, gen, d = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+
+
+def w(name, text):
+    with open(os.path.join(d, "%s-%d" % (name, gen)), "a") as f:
+        f.write(text)
+
+
+def is_open(fd):
+    try:
+        os.fstat(fd)
+        return True
+    except OSError:
+        return False
+
+
+w("fds", json.dumps([fd for fd in range(3, 256) if is_open(fd)]))
+w("env", json.dumps({k: os.environ.get(k) for k in ("JARVIS_LEAD_GENERATION", "JARVIS_LEAD_REQUEST", "JARVIS_LEAD_TERMINAL")}))
+stubborn = mode in ("stubborn",)
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+signal.signal(signal.SIGINT, lambda s, f: w("sig", "INT\n"))
+signal.signal(signal.SIGTERM, (lambda s, f: w("sig", "TERM\n")) if stubborn else (lambda s, f: sys.exit(0)))
+if stubborn:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+signal.signal(signal.SIGWINCH, lambda s, f: w("winch", "%d %d\n" % os.get_terminal_size(0)[::-1]))
+if mode == "tool":
+    w("tool", "%d\n" % subprocess.Popen(["sleep", "300"]).pid)
+if mode == "detached":
+    w("detached", "%d\n" % subprocess.Popen(["sleep", "300"], start_new_session=True).pid)
+if mode == "flood":
+    chunk = b"x" * 65536
+    for _ in range(48):
+        os.write(1, chunk)
+    os.write(1, b"DONE\n")
+if mode in ("accept", "accept-exit"):
+    req = {"id": os.urandom(8).hex(), "action": "accept", "boot": os.environ["JARVIS_LEAD_BOOT"],
+           "generation": int(os.environ["JARVIS_LEAD_GENERATION"]), "request_id": os.environ["JARVIS_LEAD_REQUEST"],
+           "native_session": "sess-%d" % gen}
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(os.environ["JARVIS_LEAD_SOCKET"])
+    s.sendall((json.dumps(req) + "\n").encode())
+    w("accept", s.makefile().readline())
+    s.close()
+    if mode == "accept-exit":
+        sys.exit(5)
+w("pid", "%d\n" % os.getpid())
+sys.stdout.write("ready gen %d\n" % gen)
+sys.stdout.flush()
+tty_ok = True
+while True:  # a hung-up terminal (its supervisor gone) leaves it running: only TERM/KILL end it
+    try:
+        r, _, _ = select.select([0] if tty_ok else [], [], [], 0.05)
+    except InterruptedError:
+        continue
+    if mode == "busy" and tty_ok:
+        try:
+            os.write(1, b"working\n")
+        except OSError:
+            tty_ok = False
+    if r:
+        try:
+            line = os.read(0, 4096)
+        except OSError:
+            line = b""
+        if not line:
+            tty_ok = False
+            continue
+        w("in", line.decode())
+'''
+
+PREP = r'''
+import json, os, sys, time
+d, args = sys.argv[1], sys.argv[2:]
+try:
+    b = json.load(open(os.path.join(d, "behaviour.json")))
+except (OSError, ValueError):
+    b = {}
+with open(os.path.join(d, "prep.log"), "a") as f:
+    f.write(" ".join(args) + "\n")
+if args[0] == "check":
+    print(json.dumps({"eligible": b.get("eligible", True), "reason": b.get("reason", "test says no")}))
+    sys.exit(0)
+gen = args[args.index("--generation") + 1]
+mode = b.get("gen" + gen, "idle")
+if mode == "slowprep":
+    with open(os.path.join(d, "prep-pid"), "w") as f:
+        f.write(str(os.getpid()))
+    time.sleep(60)
+script = os.path.join(d, "launch-%s.sh" % gen)
+with open(script, "w") as f:
+    if mode == "badinterp":
+        f.write("#!/nonexistent/interpreter\n")
+    else:
+        f.write("#!/bin/sh\nexec '%s' -I -B '%s' %s %s '%s'\n" % (sys.executable, os.path.join(d, "fake_cli.py"), mode, gen, d))
+os.chmod(script, 0o644 if mode == "noexec" else 0o755)
+print(json.dumps({"script": script}))
+'''
+
+MAIN = LIB / "jarvis_core/__main__.py"
+OPEN_TEXT = ("# Open\r\n\nJarvis session: jt-1 · agy/gemini-4-neon-high\n## Running workers\n"
+             "- 2026-12-10 · w1 · codex/gpt · term r1 · briefs/x.md\n\ntrailing without newline")
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        return not os.waitpid(pid, os.WNOHANG)[0]
+    except ChildProcessError:
+        return lead_supervisor.procs.lstart_of(pid) != ""
+
+
+def until(cond, timeout=20.0, what="condition"):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        v = cond()
+        if v:
+            return v
+        time.sleep(0.05)
+    raise AssertionError("timed out waiting for %s" % what)
+
+
+class SupTemp(Temp):
+    """A throwaway checkout, a short JARVIS_HOME for the socket, a fake CLI and prepare
+    command, and supervisors run through __main__.py with test-owned PTYs. tearDown stops,
+    by PID, every process this test started (the supervisor, fake CLIs and their tools)."""
+
+    def setUp(self):
+        Temp.setUp(self)
+        os.makedirs(os.path.join(self.root, ".git"))
+        self.d = os.path.join(self.tmp, "fake")
+        os.makedirs(self.d)
+        self.write(os.path.join(self.d, "fake_cli.py"), FAKE_CLI)
+        self.prep = os.path.join(self.d, "prep.py")
+        self.write(self.prep, PREP)
+        self.open = os.path.join(self.root, "handoffs/OPEN.md")
+        self.write(self.open, OPEN_TEXT)
+        self.sjhome = tempfile.mkdtemp(prefix="lh.", dir="/tmp")
+        self.addCleanup(shutil.rmtree, self.sjhome, True)
+        self.sups, self.fds, self.started = [], [], []
+        self.addCleanup(self._stop_all)
+        self.out = bytearray()
+
+    def behave(self, **b):
+        self.write(os.path.join(self.d, "behaviour.json"), json.dumps(b))
+
+    def env(self):
+        env = {"PATH": "/usr/bin:/bin", "HOME": self.tmp, "LC_ALL": "C"}
+        for k in context.CORE:
+            env["JARVIS_CORE_" + k] = ""
+        env.update(JARVIS_CORE_ROOT=self.root, JARVIS_CORE_ROOTP=self.root, JARVIS_CORE_OPEN="handoffs/OPEN.md",
+                   JARVIS_CORE_JHOME=self.sjhome, JARVIS_CORE_LIB=str(LIB), JARVIS_CORE_TEAM_ROLE="lead",
+                   JARVIS_CORE_HOST="fakeh", JARVIS_LEAD_HANDOVER_READY_SEC="90")
+        return env
+
+    def start_sup(self, agent="agy", model="gemini-4-neon-high", effort="", step="0.5", protect=(), wait=True):
+        tm, ts = os.openpty()
+        self.fds += [tm, ts]
+        self.ts, self.tm = ts, tm
+        self.attrs = termios.tcgetattr(ts)
+        argv = [PY, "-I", "-B", str(MAIN), "lead-supervisor", "run", "--terminal", "jt-1", "--agent", agent,
+                "--model", model, "--effort", effort, "--step-sec", step]
+        for p in protect:
+            argv += ["--protect", str(p)]
+        argv += ["--", PY, "-I", "-B", self.prep, self.d]
+        err = open(os.path.join(self.tmp, "sup.err"), "ab")
+        p = subprocess.Popen(argv, stdin=ts, stdout=ts, stderr=err, env=self.env(), cwd=self.root, start_new_session=True)
+        err.close()
+        self.sups.append(p)
+        self.sup = p
+        self.reading = True
+        if wait:
+            until(lambda: self.pid_of(1) or p.poll() is not None, what="generation 1")
+        return p
+
+    def pump(self, timeout=0.05):
+        """Read what the supervisor wrote to its terminal (the test is the terminal)."""
+        while True:
+            r, _, _ = select.select([self.tm], [], [], timeout)
+            if not r:
+                return bytes(self.out)
+            try:
+                chunk = os.read(self.tm, 65536)
+            except OSError:
+                return bytes(self.out)
+            if not chunk:
+                return bytes(self.out)
+            self.out += chunk
+            timeout = 0.01  # a PTY hands over 1 KiB a read: keep reading while it flows
+
+    def wait_state(self, pred, what, timeout=20.0):
+        def ok():
+            if self.reading:
+                self.pump(0)
+            try:
+                doc = lead_state.load(self.state)
+            except StateError:
+                return None
+            return doc if doc and pred(doc) else None
+        return until(ok, timeout, what)
+
+    def fake(self, name, gen):
+        p = os.path.join(self.d, "%s-%d" % (name, gen))
+        try:
+            with open(p) as f:
+                return f.read()
+        except OSError:
+            return None
+
+    def pid_of(self, gen, name="pid"):
+        v = self.fake(name, gen)
+        if v and v.strip():
+            pid = int(v.split()[0])
+            self.own(pid)
+            return pid
+        return None
+
+    def own(self, pid):
+        """Note a process this test's fakes started, by PID and start time, for tearDown."""
+        if pid not in [p for p, _ in self.started]:
+            st = lead_supervisor.procs.lstart_of(pid)
+            if st:
+                self.started.append((pid, st))
+
+    def rpc(self, action, **kw):
+        info = lead_supervisor.read_info(self.state)
+        req = dict(kw, action=action, boot=kw.pop("boot", info["boot_id"]))
+        req.setdefault("id", os.urandom(8).hex())
+        if action != "status" and "generation" not in req:
+            req["generation"] = lead_supervisor.current_generation(lead_state.load(self.state))
+        return lead_supervisor.call(info["socket"], req)
+
+    def wait_exit(self, p, timeout=20.0):
+        end = time.monotonic() + timeout
+        while p.poll() is None and time.monotonic() < end:
+            self.pump(0.05)
+        self.assertIsNotNone(p.poll(), "the supervisor exited")
+        return p.returncode
+
+    def request(self, emergency=False, target=None, settings=None):
+        rid = lead_state.new_id()
+        lead_state.update(self.state, lambda d: lead_state.open_request(
+            d, target or target_claude(), "zero" if emergency else "low-7d", emergency, settings or {}, time.time(), 120, rid=rid))
+        return rid
+
+    def launches(self):
+        try:
+            with open(os.path.join(self.d, "prep.log")) as f:
+                return [line.split()[2] for line in f if line.startswith("launch")]
+        except OSError:
+            return []
+
+    def _stop_all(self):
+        for p in self.sups:
+            if p.poll() is None:
+                p.send_signal(signal.SIGTERM)
+                try:
+                    p.wait(10)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
+        for pid, start in self.started:  # each one started by this test's fakes, still that process
+            if lead_supervisor.procs.same_proc(pid, start):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        for fd in self.fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def live_clis(self):
+        out = []
+        for g in range(1, 10):
+            p = self.pid_of(g)
+            if p and lead_supervisor.procs.lstart_of(p):
+                out.append(g)
+        return out
+
+
+class SupervisorRunTest(SupTemp):
+    def test_start_send_read_stop(self):
+        p = self.start_sup()
+        doc = self.wait_state(lambda d: d["phase"] == "active", "active")
+        self.assertEqual((doc["active"]["agent"], doc["active"]["generation"], doc["supervisor"]["pid"]), ("agy", 1, p.pid))
+        self.assertEqual(json.loads(self.fake("fds", 1)), [], "no supervisor descriptor reached the child")
+        self.assertEqual(json.loads(self.fake("env", 1))["JARVIS_LEAD_GENERATION"], "1")
+        raw = termios.tcgetattr(self.ts)
+        self.assertFalse(raw[3] & termios.ICANON, "the user's terminal is raw while the lead runs")
+        rec = [r for r in lead_supervisor.records(self.state) if r["generation"] == 1]
+        self.assertEqual((rec[0]["pid"], rec[0]["start"]), (self.pid_of(1), lead_supervisor.procs.lstart_of(self.pid_of(1))))
+        until(lambda: "ready gen 1" in self.rpc("read")["text"], what="the screen tail")
+        os.write(self.tm, b"typed\r")
+        until(lambda: "typed" in (self.fake("in", 1) or ""), what="user input")
+        rid = os.urandom(8).hex()
+        a = self.rpc("send", id=rid, text="hello", enter=True)
+        b = self.rpc("send", id=rid, text="hello", enter=True)
+        self.assertTrue(a["ok"] and b["ok"] and b.get("duplicate"), (a, b))
+        until(lambda: "hello" in (self.fake("in", 1) or ""), what="a send")
+        time.sleep(0.3)
+        self.assertEqual(self.fake("in", 1).count("hello"), 1, "a deduplicated send types once")
+        self.assertEqual(self.rpc("send", id=rid, text="other")["code"], "usage", "an id reused for other content")
+        self.assertTrue(self.rpc("stop")["ok"])
+        self.assertEqual(self.wait_exit(p), 0)
+        self.assertEqual(termios.tcgetattr(self.ts), self.attrs, "terminal attributes restored")
+        self.assertFalse(alive(self.pid_of(1)))
+        self.assertIn("INT", self.fake("sig", 1), "INT first")
+        doc = lead_state.load(self.state)
+        self.assertEqual((doc["phase"], doc["supervisor"]), ("active", None))
+        self.assertIsNone(lead_supervisor.read_info(self.state))
+        self.assertFalse(os.path.exists(lead_supervisor.socket_path(self.sjhome, self.root, self.open)))
+
+    def test_socket_checks(self):
+        self.start_sup()
+        self.wait_state(lambda d: d["phase"] == "active", "active")
+        path = lead_supervisor.read_info(self.state)["socket"]
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(path)).st_mode), 0o700)
+        self.assertEqual(self.rpc("send", boot="0" * 32, text="x")["code"], "boot")
+        self.assertEqual(self.rpc("send", generation=7, text="x")["code"], "generation")
+        self.assertEqual(self.rpc("send", generation=True, text="x")["code"], "generation")
+        self.assertEqual(self.rpc("send", text="y" * (lead_supervisor.MSG_MAX + 10))["code"], "size")
+        self.assertEqual(self.rpc("bogus")["code"], "usage")
+        self.assertEqual(self.rpc("send", id="NOTHEX", text="x")["code"], "usage")
+        st = self.rpc("status")
+        self.assertEqual((st["ok"], st["generation"], st["phase"], st["child"]["alive"]), (True, 1, "active", True))
+        self.assertEqual(self.rpc("stop", generation=2)["code"], "generation", "a stale stop does nothing")
+        self.assertTrue(alive(self.pid_of(1)))
+        # only one supervisor per checkout
+        p2 = subprocess.run([PY, "-I", "-B", str(MAIN), "lead-supervisor", "run", "--terminal", "jt-2", "--agent", "agy",
+                             "--model", "gemini-4-neon-high", "--", PY, self.prep, self.d], env=self.env(), cwd=self.root,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(p2.returncode, 75, p2.stderr)
+        self.assertEqual(self.launches(), ["1"], "the refused one launched nothing")
+
+    def test_backpressure_and_resize(self):
+        self.behave(gen1="flood")
+        self.start_sup(wait=False)
+        self.reading = False
+        time.sleep(1.0)  # the terminal reads nothing: the child must wait
+        t = time.monotonic()
+        st = self.rpc("status")
+        self.assertTrue(st["ok"] and time.monotonic() - t < 2, "the socket answers while the terminal is full")
+        self.assertIsNone(self.pid_of(1), "the child is still blocked writing")
+        self.reading = True
+        until(lambda: b"DONE" in self.pump(0.05), 30, "all the output")
+        self.assertGreaterEqual(self.pump(0).count(b"x"), 48 * 65536)
+        until(lambda: self.pid_of(1), what="the child unblocked")
+        fcntl.ioctl(self.ts, termios.TIOCSWINSZ, struct.pack("HHHH", 41, 123, 0, 0))
+        self.sup.send_signal(signal.SIGWINCH)
+        until(lambda: "41 123" in (self.fake("winch", 1) or ""), what="the new size in the child")
+
+    def test_one_supervisor_per_checkout_and_long_paths(self):
+        long_root = os.path.join(self.tmp, "x" * 120, "y" * 120)
+        p = lead_supervisor.socket_path(self.sjhome, long_root, long_root + "/handoffs/OPEN.md")
+        self.assertLessEqual(len(os.fsencode(p)), lead_supervisor.SUN_PATH_MAX)
+        self.assertEqual(p, lead_supervisor.socket_path(self.sjhome, long_root, long_root + "/handoffs/OPEN.md"))
+        self.assertNotEqual(p, lead_supervisor.socket_path(self.sjhome, long_root, long_root + "/handoffs/OPEN-b.md"))
+        with self.assertRaises(lead_supervisor.SupervisorError):
+            lead_supervisor.socket_path("/tmp/" + "j" * 100, long_root, long_root + "/OPEN.md")
+
+
+class HandoverRunTest(SupTemp):
+    def test_graceful_handover(self):
+        worker = subprocess.Popen(["sleep", "300"], start_new_session=True)  # an isolated fake worker
+        self.addCleanup(lambda: (worker.kill(), worker.wait()))
+        self.behave(gen2="accept")
+        self.start_sup(protect=[worker.pid])
+        self.wait_state(lambda d: d["phase"] == "active", "active")
+        rid = self.request()
+        q = self.rpc("prepare", request_id=rid, text="prepare the handover", idle=False)
+        self.assertEqual((q["ok"], q["sent"], q.get("queued")), (True, False, True))
+        self.assertIsNone(self.fake("in", 1), "a working source gets nothing typed")
+        self.assertTrue(self.rpc("prepare", request_id=rid, idle=True)["sent"])
+        self.assertTrue(self.rpc("prepare", request_id=rid, idle=True).get("already"))
+        until(lambda: "prepare the handover" in (self.fake("in", 1) or ""), what="the preparation")
+        self.assertTrue(lead_state.load(self.state)["request"]["prepare_sent"])
+        lead_state.update(self.state, lambda d: lead_state.mark_ready(d, rid, 1, "a" * 64, "b" * 64, time.time()))
+        self.assertTrue(self.rpc("handover", request_id=rid)["ok"])
+        doc = self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2 accepted")
+        self.assertEqual((doc["active"]["agent"], doc["active"]["native_session"], doc["active"]["request_id"]),
+                         ("claude", "sess-2", rid))
+        self.assertFalse(alive(self.pid_of(1)), "the source is gone")
+        self.assertEqual(self.live_clis(), [2], "one agent child")
+        self.assertIsNone(worker.poll(), "the worker untouched")
+        self.assertEqual(self.launches(), ["1", "2"])
+        with open(self.open, "rb") as f:
+            got = f.read()
+        self.assertEqual(got, OPEN_TEXT.replace("jt-1 · agy/gemini-4-neon-high", "jt-1 · claude/claude-opus-5-5").encode())
+        self.assertTrue(os.path.isfile(os.path.join(lead_state.archive_dir(self.state), rid, "request.json")))
+        self.assertEqual(json.loads(self.fake("env", 2))["JARVIS_LEAD_REQUEST"], rid)
+        acc = json.loads(self.fake("accept", 2))
+        self.assertTrue(acc["ok"], acc)
+        self.assertIn(b"accepted", self.pump(0.1))
+
+    def test_emergency_mid_turn(self):
+        self.behave(gen1="busy", gen2="accept")
+        self.start_sup()
+        rid = self.request(emergency=True)
+        self.rpc("handover", request_id=rid)
+        self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2")
+        self.assertIn("INT", self.fake("sig", 1), "interrupted mid-turn first")
+        self.assertEqual(self.live_clis(), [2])
+        self.assertEqual(self.launches(), ["1", "2"])
+
+    def test_stubborn_child_and_its_tool(self):
+        self.behave(gen1="stubborn", gen2="accept")
+        self.start_sup()
+        self.request(emergency=True)
+        self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2", 30)
+        self.assertEqual(self.fake("sig", 1), "TERM\n", "INT ignored, TERM ignored, then KILL")
+        self.assertFalse(alive(self.pid_of(1)))
+
+    def test_tool_in_group_stopped(self):
+        self.behave(gen1="tool", gen2="accept")
+        self.start_sup()
+        tool = until(lambda: self.pid_of(1, "tool"), what="the tool")
+        self.request(emergency=True)
+        self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2")
+        self.assertFalse(alive(tool), "the lead's own tool went with its group")
+
+    def test_detached_descendant_leaves_quiescence_unproven(self):
+        self.behave(gen1="detached", gen2="accept")
+        self.start_sup()
+        det = until(lambda: self.pid_of(1, "detached"), what="the detached tool")
+        rid = self.request(emergency=True)
+        doc = self.wait_state(lambda d: d["phase"] == "failed", "failed", 30)
+        self.assertIn("quiescence unproven", doc["request"]["error"])
+        self.assertEqual(doc["request"]["id"], rid)
+        self.assertTrue(alive(det), "nothing outside the lead's group is signalled")
+        self.assertEqual(self.launches(), ["1"], "nothing started")
+        self.assertEqual(self.live_clis(), [])
+
+    def test_target_no_longer_eligible(self):
+        self.behave(eligible=False, reason="target red now")
+        self.start_sup()
+        rid = self.request()
+        lead_state.update(self.state, lambda d: lead_state.mark_ready(d, rid, 1, "a" * 64, "b" * 64, time.time()))
+        doc = self.wait_state(lambda d: d["phase"] == "active" and d["request"] is None, "aborted")
+        self.assertEqual(doc["active"]["generation"], 1, "the source keeps the lead")
+        self.assertTrue(alive(self.pid_of(1)))
+        self.assertTrue(doc["episodes"]["agy"]["attempted"], "the attempt stays consumed")
+        with open(os.path.join(lead_state.archive_dir(self.state), rid, "request.json")) as f:
+            r = json.load(f)
+        self.assertIn("target red now", r["error"])
+        self.assertTrue(self.rpc("send", text="still here", enter=True)["ok"], "deliveries resume")
+
+    def test_acceptance_timeout_then_retry(self):
+        self.start_sup()
+        rid = self.request(emergency=True, settings={"ready_sec": 2})
+        doc = self.wait_state(lambda d: d["phase"] == "failed", "failed", 30)
+        self.assertIn("no --accept", doc["request"]["error"])
+        self.assertTrue(doc["request"]["launch_attempted"])
+        self.assertEqual(self.live_clis(), [], "the unaccepted target is stopped")
+        self.assertEqual(self.launches(), ["1", "2"])
+        self.rpc("handover", request_id=rid)
+        time.sleep(1)
+        self.assertEqual(self.launches(), ["1", "2"], "a failed launch never repeats by itself")
+        self.behave(gen3="accept")
+        doc = lead_state.update(self.state, lambda d: lead_state.retry(d, rid, time.time(), 120)[0])
+        rid2 = doc["request"]["id"]
+        self.rpc("handover", request_id=rid2)
+        doc = self.wait_state(lambda d: d["phase"] == "active", "the retry accepted")
+        self.assertEqual((doc["active"]["generation"], doc["active"]["request_id"]), (3, rid2))
+        self.assertEqual(self.launches(), ["1", "2", "3"], "one launch per request")
+
+    def test_startup_failures(self):
+        for mode, want in (("noexec", "launch preparation"), ("badinterp", "startup")):
+            with self.subTest(mode=mode):
+                shutil.rmtree(self.state)
+                os.makedirs(self.state)
+                for n in os.listdir(self.d):
+                    if n not in ("fake_cli.py", "prep.py"):
+                        os.unlink(os.path.join(self.d, n))
+                self.behave(gen2=mode)
+                p = self.start_sup()
+                self.request(emergency=True)
+                doc = self.wait_state(lambda d: d["phase"] == "failed", "failed")
+                self.assertIn(want, doc["request"]["error"])
+                self.assertEqual(doc["request"]["launch_attempted"], mode == "badinterp")
+                self.assertEqual(self.launches(), ["1", "2"])
+                self.assertEqual(self.live_clis(), [])
+                self.assertIn(b"failed", self.pump(0.2))
+                os.write(self.tm, b"\x03")  # nothing runs: Ctrl-C leaves
+                self.assertEqual(self.wait_exit(p), 0)
+                self.assertEqual(termios.tcgetattr(self.ts), self.attrs)
+                doc = lead_state.load(self.state)
+                self.assertEqual((doc["phase"], doc["supervisor"]), ("failed", None))
+
+    def test_crash_after_accept(self):
+        self.behave(gen2="accept-exit")
+        p = self.start_sup()
+        self.request(emergency=True)
+        self.assertEqual(self.wait_exit(p, 30), 5, "the supervisor ends with its lead")
+        doc = lead_state.load(self.state)
+        self.assertEqual((doc["phase"], doc["active"]["generation"], doc["supervisor"]), ("active", 2, None))
+        self.assertTrue(doc["episodes"]["agy"]["attempted"], "no attempt reset")
+        self.assertEqual(self.launches(), ["1", "2"], "no relaunch loop")
+        eff = lead_state.effective_owner(self.state, ("agy", "", ""))
+        self.assertEqual((eff["source"], eff["supervised"]), ("runtime", False))
+
+    def test_supervisor_death_before_launch_attempted(self):
+        self.behave(gen2="slowprep")
+        p = self.start_sup()
+        self.request(emergency=True)
+        until(lambda: os.path.exists(os.path.join(self.d, "prep-pid")), what="the slow preparation")
+        with open(os.path.join(self.d, "prep-pid")) as f:
+            self.own(int(f.read()))
+        p.kill()
+        p.wait()
+        doc = lead_state.load(self.state)
+        self.assertEqual((doc["phase"], doc["request"]["launch_attempted"]), ("starting", False))
+        self.assertFalse(alive(self.pid_of(1)), "the source was stopped before")
+        p2 = self.start_sup(wait=False)
+        self.assertEqual(self.wait_exit(p2), 1, "no new supervisor while the transition is unresolved")
+        code, lines = lead_supervisor.recover(self.state, set(), 0.5)
+        self.assertEqual(code, 0, lines)
+        doc = lead_state.load(self.state)
+        self.assertEqual((doc["phase"], doc["supervisor"]), ("failed", None))
+        self.assertIn("supervisor died", doc["request"]["error"])
+        self.assertEqual(self.launches(), ["1", "2"])
+        self.assertIsNone(self.pid_of(2), "nothing started")
+
+    def test_supervisor_death_after_launch_attempted(self):
+        worker = subprocess.Popen(["sleep", "300"], start_new_session=True)
+        self.addCleanup(lambda: (worker.kill(), worker.wait()))
+        p = self.start_sup()
+        self.request(emergency=True)
+        self.wait_state(lambda d: d["phase"] == "starting" and d["request"]["launch_attempted"], "launch attempted")
+        orphan = until(lambda: self.pid_of(2), what="generation 2")
+        p.kill()
+        p.wait()
+        time.sleep(0.3)
+        self.assertTrue(alive(orphan), "flock release is no proof: the child outlived its supervisor")
+        p2 = self.start_sup(wait=False)
+        self.assertEqual(self.wait_exit(p2), 1, "a live recorded child blocks a new supervisor")
+        self.assertEqual(self.launches(), ["1", "2"])
+        code, lines = lead_supervisor.recover(self.state, {worker.pid}, 0.5)
+        self.assertEqual(code, 0, lines)
+        self.assertFalse(alive(orphan))
+        self.assertIsNone(worker.poll(), "the worker untouched")
+        doc = lead_state.load(self.state)
+        self.assertEqual((doc["phase"], doc["active"], doc["supervisor"]), ("failed", None, None))
+        self.assertEqual(lead_supervisor.recover(self.state, set(), 0.5)[0], 0, "recover again: nothing to do")
+        p3 = self.start_sup(wait=False)
+        self.assertEqual(self.wait_exit(p3), 1, "a failed launch is not relaunched by a restart")
+        self.assertEqual(self.launches(), ["1", "2"], "no duplicate spawn")
+
+
+class QuiesceTest(SupTemp):
+    def spawn_fake(self, mode, gen=1):
+        script = os.path.join(self.d, "s-%d.sh" % gen)
+        self.write(script, "#!/bin/sh\nexec '%s' -I -B '%s' %s %d '%s'\n" % (PY, os.path.join(self.d, "fake_cli.py"), mode, gen, self.d), 0o755)
+        seen = []
+        pid, start, master = lead_supervisor.spawn(script, self.root, dict(os.environ), lambda p, s: seen.append((p, s)))
+        self.fds.append(master)
+        self.own(pid)
+        self.assertEqual(seen, [(pid, start)], "recorded before exec")
+        return lead_supervisor.Child(pid, start, gen, master)
+
+    def drained(self, q, c):
+        """q.wait(), reading the child's PTY meanwhile as the supervisor does (an exiting
+        process waits for its terminal output to drain)."""
+        while q.poll() is None:
+            r, _, _ = select.select([c.master], [], [], 0.05)
+            if r:
+                try:
+                    os.read(c.master, 65536)
+                except OSError:
+                    pass
+        return q.result
+
+    def test_worker_in_the_group_is_refused(self):
+        c = self.spawn_fake("tool")
+        tool = until(lambda: self.pid_of(1, "tool"), what="the tool")
+        q = lead_supervisor.Quiesce(c, {tool}, 0.5)
+        self.assertEqual(self.drained(q, c)[0], "isolation")
+        time.sleep(0.2)
+        self.assertTrue(alive(c.pid) and alive(tool), "nothing signalled")
+        self.assertIsNone(self.fake("sig", 1))
+        kind, how = self.drained(lead_supervisor.Quiesce(c, set(), 0.5), c)
+        self.assertEqual((kind, how), ("stopped", "after TERM"))
+        self.assertFalse(alive(tool))
+
+    def test_spawn_gate_refuses_unrecorded(self):
+        script = os.path.join(self.d, "never.sh")
+        marker = os.path.join(self.d, "ran")
+        self.write(script, "#!/bin/sh\ntouch '%s'\n" % marker, 0o755)
+
+        def boom(pid, start):
+            self.own(pid)
+            raise OSError("disk full")
+        with self.assertRaises(OSError):
+            lead_supervisor.spawn(script, self.root, dict(os.environ), boom)
+        time.sleep(0.3)
+        self.assertFalse(os.path.exists(marker), "a child that couldn't be recorded never execs")
+
+
+class RecoverTest(SupTemp):
+    def base(self, gen=3, phase_doc=None):
+        doc = lead_state.initial(self.root, self.open, "fakeh", "jt-1", {"pid": 999999, "start": "Thu_Jan_01_00:00:00_1970",
+                                 "boot_id": "c" * 32}, lead_state.owner_tuple("agy", "gemini-4-neon-high", "", gen))
+        lead_state.create(self.state, phase_doc or doc)
+        return doc
+
+    def test_unrecorded_generation_refused(self):
+        self.base()
+        before = Path(self.owner_file()).read_bytes()
+        code, lines = lead_supervisor.recover(self.state, set(), 0.5)
+        self.assertEqual(code, 1)
+        self.assertIn("no child record", lines[0])
+        self.assertEqual(Path(self.owner_file()).read_bytes(), before, "state untouched")
+
+    def test_pid_reuse_refused(self):
+        self.base()
+        other = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(lambda: (other.kill(), other.wait()))
+        lead_supervisor.write_record(self.state, {"boot_id": "c" * 32, "generation": 3, "request_id": None, "pid": other.pid,
+                                                  "start": "Mon_Jan_01_00:00:00_2001", "script": "/x", "recorded_at": 1,
+                                                  "ended_at": None})
+        code, lines = lead_supervisor.recover(self.state, set(), 0.5)
+        self.assertEqual(code, 0, lines)
+        self.assertIn("reused", lines[0])
+        self.assertIsNone(other.poll(), "a reused PID is never signalled")
+        doc = lead_state.load(self.state)
+        self.assertEqual((doc["phase"], doc["active"]["generation"], doc["supervisor"]), ("active", 3, None))
+
+    def test_live_supervisor_refused(self):
+        lock = lead_supervisor.LifetimeLock(self.state).acquire()
+        self.addCleanup(lock.release)
+        self.assertEqual(lead_supervisor.recover(self.state, set())[0], 75)
+
+    def test_claim_after_death(self):
+        doc = self.base(gen=3)
+        new = lead_state.claim(doc, dict(SUP), "jt-9")
+        self.assertEqual((new["active"]["generation"], new["last_generation"], new["terminal"], new["supervisor"]),
+                         (4, 4, "jt-9", SUP))
+        rid = lead_state.new_id()
+        busy = lead_state.open_request(doc, target_claude(), "low-7d", False, {}, NOW, 120, rid=rid)
+        with self.assertRaises(Conflict):
+            lead_state.claim(busy, dict(SUP))
+        self.assertEqual(lead_state.interrupted(busy, "x")["phase"], "failed")
+        self.assertEqual(lead_state.release(new, SUP["boot_id"])["supervisor"], None)
+        self.assertEqual(lead_state.release(new, "d" * 32)["supervisor"], SUP, "another boot's release does nothing")
+
+
+class OpenRowTest(Temp):
+    def setUp(self):
+        Temp.setUp(self)
+        self.open = os.path.join(self.root, "handoffs/OPEN.md")
+        self.write(self.open, OPEN_TEXT)
+        os.chmod(self.open, 0o640)
+
+    def test_replace_keeps_every_other_byte(self):
+        ino = os.stat(self.open).st_ino
+        self.assertEqual(lead_supervisor.session_row(self.open), "jt-1 · agy/gemini-4-neon-high")
+        lead_supervisor.replace_session_row(self.state, self.open, "jt-1 · agy/gemini-4-neon-high", "jt-1 · claude/claude-opus-5-5")
+        got = Path(self.open).read_bytes()
+        self.assertEqual(got, OPEN_TEXT.replace("agy/gemini-4-neon-high", "claude/claude-opus-5-5").encode())
+        self.assertEqual((os.stat(self.open).st_ino, stat.S_IMODE(os.stat(self.open).st_mode)), (ino, 0o640))
+
+    def test_conflicts(self):
+        before = Path(self.open).read_bytes()
+        with self.assertRaises(Conflict):
+            lead_supervisor.replace_session_row(self.state, self.open, "jt-2 · agy/x", "jt-1 · claude/y")
+
+        def meddle():
+            with open(self.open, "ab") as f:
+                f.write(b"\n- a worker row added meanwhile")
+        with self.assertRaises(Conflict):
+            lead_supervisor.replace_session_row(self.state, self.open, "jt-1 · agy/gemini-4-neon-high", "jt-1 · claude/y",
+                                                _between=meddle)
+        self.assertEqual(Path(self.open).read_bytes(), before + b"\n- a worker row added meanwhile", "the meddler's write kept")
+        with lead_state.OwnerLock(self.state):
+            with self.assertRaises(Busy):
+                lead_supervisor.replace_session_row(self.state, self.open, "jt-1 · agy/gemini-4-neon-high", "jt-1 · x/y")
+
+
+class HandleTest(Temp):
+    def test_uid_size_and_dedupe_bound(self):
+        sup = lead_supervisor.Supervisor(self.state, self.root, "/x/OPEN.md", self.jhome, "jt-1", "fakeh",
+                                         ("agy", "m", ""), ["true"])
+        lead_state.create(self.state, owner("agy"))
+        line = json.dumps({"id": "ab" * 8, "action": "status", "boot": sup.boot}).encode()
+        self.assertEqual(sup.handle(line, os.getuid() + 1)["code"], "uid")
+        self.assertEqual(sup.handle(line, None)["code"], "uid", "an unknown peer is refused")
+        self.assertTrue(sup.handle(line, os.getuid())["ok"])
+        self.assertEqual(sup.handle(b"x" * (lead_supervisor.MSG_MAX + 1), os.getuid())["code"], "size")
+        for i in range(lead_supervisor.DEDUPE + 5):
+            sup.handle(json.dumps({"id": "%016x" % i, "action": "status", "boot": sup.boot}).encode(), os.getuid())
+        self.assertEqual(len(sup.dedupe), lead_supervisor.DEDUPE)
+        self.assertEqual(lead_supervisor.sanitize(b"\x1b[1;31mred\x1b[0m\r\nok\x07\x1b]0;title\x07!"), "red\nok!")
 
 
 class ZZPycacheTest(unittest.TestCase):

@@ -11,7 +11,8 @@ replaces the file atomically (temp + fsync + rename + directory fsync). A symlin
 foreign, oversized, malformed or incompatible file is refused and kept as it is: never
 repaired by starting an agent.
 
-This module only reads and writes state. It launches, stops and messages nothing."""
+This module only reads and writes state. It launches, stops and messages nothing:
+lead_supervisor.py does, through the transitions here."""
 import contextlib
 import copy
 import errno
@@ -559,6 +560,73 @@ def retry(doc, rid, now, grace_sec, rid_new=None):
     return validate(doc), closed
 
 
+# ---------------------------------------------------------------- supervisor transitions (2B)
+
+def valid_supervisor(sup):
+    _need(isinstance(sup, dict) and _int(sup.get("pid"), 1) and isinstance(sup.get("start"), str)
+          and _str(sup.get("boot_id"), _HEX32), "supervisor %r" % (sup,))
+    return {"pid": sup["pid"], "start": sup["start"], "boot_id": sup["boot_id"]}
+
+
+def claim(doc, sup, terminal=None):
+    """A new supervisor takes over an active lead whose supervisor is gone (the caller proved
+    it dead and no recorded child of it alive): the same owner in a new generation, so no
+    callback of the old one is accepted, in this terminal (terminal: the one it runs in now).
+    Only from active; a transition in flight needs --recover first."""
+    doc = copy.deepcopy(doc)
+    if doc["phase"] != "active":
+        raise Conflict("phase %s: a transition is in flight, run jarvis lead --recover" % doc["phase"])
+    act = doc["active"]
+    gen = doc["last_generation"] + 1
+    doc["last_generation"] = gen
+    doc["active"] = owner_tuple(act["agent"], act["model"], act["effort"], gen)
+    doc["supervisor"] = valid_supervisor(sup)
+    if terminal is not None:
+        doc["terminal"] = terminal
+    return validate(doc)
+
+
+def adopt(doc, sup, terminal=None):
+    """A new supervisor takes a failed transition the terminal user retried (a request with no
+    error and no launch attempt): nothing runs, so it may start the target. Anything else in
+    failed stays failed."""
+    doc = copy.deepcopy(doc)
+    req = doc["request"]
+    if doc["phase"] != "failed" or req is None or req["error"] is not None or req["launch_attempted"]:
+        raise Conflict("phase %s: nothing a new supervisor may start" % doc["phase"])
+    doc["supervisor"] = valid_supervisor(sup)
+    if terminal is not None:
+        doc["terminal"] = terminal
+    return validate(doc)
+
+
+def release(doc, boot_id):
+    """The supervisor ends (its child exited or was stopped): it no longer owns anything.
+    A no-op when another supervisor's boot is recorded."""
+    doc = copy.deepcopy(doc)
+    if doc["supervisor"] and doc["supervisor"]["boot_id"] == boot_id:
+        doc["supervisor"] = None
+    return validate(doc)
+
+
+def interrupted(doc, error):
+    """--recover after a supervisor died, its recorded children verified gone: an active lead
+    keeps its owner with no supervisor (jarvis lead claims it again); a transition in flight
+    ends failed with no owner, its request kept for status and an explicit retry. Never
+    launches or resets an attempt."""
+    doc = copy.deepcopy(doc)
+    doc["supervisor"] = None
+    phase = doc["phase"]
+    if phase == "preparing":
+        _move(doc, "quiescing")
+        phase = "quiescing"
+    if phase in ("quiescing", "starting"):
+        doc["request"]["error"] = error
+        doc["active"] = None
+        _move(doc, "failed")
+    return validate(doc)
+
+
 # ---------------------------------------------------------------- effective owner
 
 def effective_owner(state, primary):
@@ -567,25 +635,28 @@ def effective_owner(state, primary):
       primary      no owner state (legacy behaviour)
       runtime      the active owner (deliver False while a transition holds deliveries)
       unavailable  a transition with no live owner (starting, failed): never the primary
-      invalid      the file can't be trusted: fail closed, reason says why"""
+      invalid      the file can't be trusted: fail closed, reason says why
+    supervised says a supervisor is recorded (an active owner without one has no running lead
+    until jarvis lead claims it); unavailable also names the request's target agent."""
     try:
         doc = load(state)
     except StateError as e:
         return {"source": "invalid", "agent": None, "model": None, "effort": None, "generation": None,
-                "phase": None, "deliver": False, "reason": str(e)}
+                "phase": None, "deliver": False, "reason": str(e), "supervised": False}
     if doc is None:
         a, m, e = primary
         return {"source": "primary", "agent": a, "model": m, "effort": e, "generation": None, "phase": None,
-                "deliver": True, "reason": "no owner state"}
+                "deliver": True, "reason": "no owner state", "supervised": False}
     act = doc["active"]
     if act is None:
         req = doc["request"]
         return {"source": "unavailable", "agent": None, "model": None, "effort": None, "generation": None,
                 "phase": doc["phase"], "deliver": False,
-                "reason": "handover %s %s" % (req["id"], doc["phase"]) if req else doc["phase"]}
+                "reason": "handover %s %s" % (req["id"], doc["phase"]) if req else doc["phase"],
+                "supervised": doc["supervisor"] is not None, "target": req["target"]["agent"] if req else None}
     return {"source": "runtime", "agent": act["agent"], "model": act["model"], "effort": act["effort"],
             "generation": act["generation"], "phase": doc["phase"], "deliver": doc["phase"] == "active",
-            "reason": "phase " + doc["phase"]}
+            "reason": "phase " + doc["phase"], "supervised": doc["supervisor"] is not None}
 
 
 def bash_fields(eff):

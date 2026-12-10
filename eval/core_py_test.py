@@ -35,7 +35,7 @@ MAIN = LIB / "jarvis_core/__main__.py"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(LIB))
 
-from jarvis_core import Die, bridge, budget, caps, cksum, context, fsutil, gitio, handoff, locks, logs, merge, models, openmd, procs, prompt_guard, records, runs, textio, watch  # noqa: E402
+from jarvis_core import Die, bridge, budget, caps, cksum, context, fsutil, gitio, handoff, lead_state, locks, logs, merge, models, openmd, procs, prompt_guard, records, runs, textio, watch  # noqa: E402
 
 # this machine's real load and leftover selftest servers stay out of the watcher's ticks (eval/machine_test.py covers them)
 watch.machine.watch_events = lambda *a, **k: []
@@ -395,6 +395,24 @@ class MainTest(Temp):
         p = subprocess.run([PY, "-I", "-B", str(MAIN), "nope"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual(p.returncode, 2)
         self.assertIn("_core: no command nope", p.stderr.decode())
+
+    def test_lead_commands_registered(self):
+        root = self.path("r")
+        os.makedirs(os.path.join(root, "handoffs/.jarvis"))
+        env = {"PATH": "/usr/bin:/bin", "HOME": self.tmp}
+        for k in context.CORE:
+            env["JARVIS_CORE_" + k] = ""
+        env.update(JARVIS_CORE_ROOT=root, JARVIS_CORE_ROOTP=root, JARVIS_CORE_OPEN="handoffs/OPEN.md", JARVIS_CORE_LIB=str(LIB),
+                   JARVIS_LEAD_AGENT="agy", JARVIS_LEAD_MODEL="gemini-4-neon-high")
+        p = subprocess.run([PY, "-I", "-B", str(MAIN), "lead-effective"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual((p.returncode, p.stdout), (0, b"agy\0gemini-4-neon-high\0\0"), p.stderr)
+        p = subprocess.run([PY, "-I", "-B", str(MAIN), "lead-effective", "--json"], env=env, stdout=subprocess.PIPE)
+        self.assertEqual(json.loads(p.stdout)["source"], "primary")
+        for argv, code in ((["lead-supervisor"], 2), (["lead-supervisor", "run"], 2), (["lead-supervisor", "rpc", "nope"], 2),
+                           (["lead-supervisor", "rpc", "status"], 75), (["lead-supervisor", "recover"], 0)):
+            p = subprocess.run([PY, "-I", "-B", str(MAIN)] + argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               stdin=subprocess.DEVNULL)
+            self.assertEqual(p.returncode, code, (argv, p.stdout, p.stderr))
 
     def test_lightweight_command_imports_only_its_dependencies(self):
         handoff_file = self.path("handoff.md")
@@ -2365,6 +2383,47 @@ def norm_rows(text):
 
 
 class CapsHelpersTest(CapsBase):
+    def owner_state(self, phase, agent="agy", target="claude"):
+        """A managed lead's lead-owner.json in phase (active, starting or failed)."""
+        model = {"agy": "gemini-4-neon-high", "claude": "claude-opus-5-5"}
+        doc = lead_state.initial(self.root, os.path.join(self.root, "handoffs/OPEN.md"), "fakeh", "jt-1",
+                                 {"pid": 4242, "start": "x", "boot_id": "b" * 32},
+                                 lead_state.owner_tuple(agent, model[agent], "high" if agent == "claude" else "", 1))
+        if phase != "active":
+            doc = lead_state.open_request(doc, {"agent": target, "model": model[target], "effort": "high" if target == "claude" else ""},
+                                          "zero", True, {}, 1000, 120)
+            rid = doc["request"]["id"]
+            doc = lead_state.begin_start(doc, rid)
+            if phase == "failed":
+                doc = lead_state.fail(doc, rid, "test")
+        path = lead_state.owner_path(os.path.join(self.root, "handoffs/.jarvis"))
+        with open(path, "w") as fh:
+            fh.write(lead_state.dumps(doc).decode())
+        return path
+
+    def test_effective_lead(self):
+        """A managed lead's runtime owner overrides jarvis.conf for the caps; no state, or an
+        unreadable one, leaves the configured lead (bash's lead_agent) in charge."""
+        agy = self.mkctx(JARVIS_LEAD_AGENT="agy", JARVIS_LEAD_MODEL="gemini-4-neon-high")
+        self.assertEqual(context.primary_lead(agy.config), ("agy", "gemini-4-neon-high", ""))
+        self.assertEqual(context.primary_lead(self.mkctx(JARVIS_LEAD_AGENT="bogus").config)[0], "claude")
+        self.assertEqual((caps.lead_agent(agy), caps.lead_model(agy), context.effective_lead(agy)["source"]),
+                         ("agy", "gemini-4-neon-high", "primary"))
+        path = self.owner_state("active", agent="claude")
+        self.assertEqual((caps.lead_agent(agy), caps.lead_model(agy), caps.lead_n(agy)), ("claude", "claude-opus-5-5", 1),
+                         "the runtime owner, not jarvis.conf's agy")
+        self.assertEqual(context.effective_lead(agy)["primary"], ["agy", "gemini-4-neon-high", ""])
+        self.owner_state("starting", agent="agy", target="claude")
+        self.assertEqual((caps.lead_agent(agy), caps.lead_n(agy)), ("claude", 1), "the starting target counts")
+        self.owner_state("failed", agent="agy", target="claude")
+        self.assertEqual((caps.lead_agent(agy), caps.lead_n(agy), caps.lead_is_claude(agy)), ("none", 0, False))
+        self.assertIn("no Jarvis runs", caps.lead_who(agy))
+        with open(path, "w") as fh:
+            fh.write("{broken")
+        self.assertEqual((caps.lead_agent(agy), context.effective_lead(agy)["source"]), ("agy", "invalid"))
+        os.unlink(path)
+        self.assertEqual(caps.lead_agent(agy), "agy")
+
     def test_model_canon_matches_fable_sh(self):
         models_ = ["fable", "FABLE", "claude-fable-5-1", "claude-fable-5-1[1m]", "opus", "OPUS", "Opus[1M]", "claude-opus-5-5",
                    "claude-opus-5-5[1m]", "opus[1m]", "sonnet", "claude-sonnet-5-5", "claude-sonnet-5-5[1m]", "haiku",

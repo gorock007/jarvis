@@ -50,6 +50,8 @@ COMMANDS = {
     "budget": ("budget", "cmd_budget"),
     "budget-op": ("budget", "cmd_budget_op"),
     "machine": ("machine", "cmd_machine"),
+    "lead-supervisor": ("lead_supervisor", "cmd_lead_supervisor"),
+    "lead-effective": ("lead_supervisor", "cmd_lead_effective"),
 }
 
 
