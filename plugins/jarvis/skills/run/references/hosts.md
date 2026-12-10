@@ -85,7 +85,9 @@ injects `$REX_BLOCK` into every terminal; Jarvis strips its `block:` prefix for
 run records and adds it back when calling `rex`. `--keep-open` leaves a
 finished worker's tab open and readable via `rex capture` until `jarvis merge`
 or `jarvis close` closes it with `rex block close`. `--attach` adds the file's
-path to the prompt, as on tmux.
+path to the prompt, as on tmux. `jarvis send` types a message as one line in
+`rex send` pieces of at most 256 bytes, then presses Enter: Claude Code takes a
+read of over ~800 bytes as a paste and keeps only the tail of a long one.
 
 Rex launches workers through the same `JARVIS_AGENT_<name>` lines, launch
 scripts (`handoffs/.jarvis/launch/<slug>.sh`), per-run Codex/OpenCode/agy hooks,

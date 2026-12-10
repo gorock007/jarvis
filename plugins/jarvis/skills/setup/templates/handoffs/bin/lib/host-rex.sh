@@ -123,9 +123,20 @@ rex_send() {
     done
     return 0
   fi
-  # one line: a newline would press Enter mid-message. The pause lets a TUI take the
-  # text as typed before Enter arrives.
-  rex_cli send -b "$bid" -- "$(printf '%s' "$2" | tr '\n' ' ')" >/dev/null || return 1
+  # one line: a newline would press Enter mid-message. Typed in pieces of at most 256
+  # bytes, cut after a space: Claude Code takes a read of over ~800 bytes as a paste, and
+  # one rex send of a long text reaches it as ~1 KB reads, of which it keeps only the
+  # last few hundred bytes. The pause lets a TUI take the text as typed before Enter.
+  local t c
+  t=$(printf '%s' "$2" | tr '\n' ' ')
+  while [ "${#t}" -gt 256 ]; do
+    c=${t:0:256}
+    case "$c" in *' '?*) c="${c% *} " ;; esac
+    rex_cli send -b "$bid" -- "$c" >/dev/null || return 1
+    t=${t:${#c}}
+    sleep 0.1
+  done
+  rex_cli send -b "$bid" -- "$t" >/dev/null || return 1
   sleep 0.5
   rex_cli send-key -b "$bid" enter >/dev/null
 }
