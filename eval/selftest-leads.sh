@@ -582,6 +582,31 @@ EOT
         && [ "$(ls $S/launch/lead | grep -c '^m-')" -le 5 ] && ! $J _core lead-supervisor rpc status >/dev/null 2>&1
       check "stop: the supervisor ends its lead and exits 0; the owner stays agy with no supervisor; old folders pruned to the newest" $?
       out=$($J lead --recover 2>&1); [ $? = 0 ] && printf '%s' "$out" | grep -q 'recover: recovered'; check "jarvis lead --recover with nothing left running" $?
+
+      # the owner state left behind (agy, no supervisor) is stale: jarvis.conf's lead stands again
+      conf() { sed -i.bak "s/^JARVIS_LEAD_AGENT=.*/JARVIS_LEAD_AGENT=$1/" handoffs/jarvis.conf; }
+      printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "$FAKE_DIR/codex.ran"\n' > "$fd/bin/codex"; chmod +x "$fd/bin/codex"
+      mkdir -p handoffs/skills/jarvis-run && cp -R "$here/../plugins/jarvis/skills/run/." handoffs/skills/jarvis-run/
+      conf claude; out=$(CLAUDECODE=1 $J start 2>&1); rc=$?
+      [ $rc = 0 ] && grep -qx 'Jarvis session: jarvis-t' handoffs/OPEN.md && [ "$(st .effective.source)" = primary ] && $J status 2>/dev/null | grep -q '(1 of 3 here '
+      check "stale agy owner, lead=claude: a hand-opened Claude's jarvis start works and counts as the Claude lead" $?
+      conf codex; ls -d $S/launch/lead/m-* > "$tmp/mg-dirs"; cp $S/lead-owner.json "$tmp/mg-owner"
+      out=$($J lead 2>&1); [ $? = 0 ] && [ -f "$fd/codex.ran" ] && ! $J _core lead-supervisor rpc status >/dev/null 2>&1 \
+        && cmp -s $S/lead-owner.json "$tmp/mg-owner" && ls -d $S/launch/lead/m-* | cmp -s - "$tmp/mg-dirs" && [ ! -e "$fd/unexpected" ]
+      check "…lead=codex: jarvis lead starts codex the old way, never the managed agy (owner state and folders untouched)" $?
+      conf opencode; echo JARVIS_LEAD_MODEL=prov/m-1 >> handoffs/jarvis.conf
+      out=$($J lead --print 2>&1); [ $? = 0 ] && ! printf '%s' "$out" | grep -q '^managed: ' && grep -q opencode $S/launch/lead/preview/lead.sh
+      check "…lead=opencode: jarvis lead --print previews opencode, unmanaged" $?
+      conf codex; sed -i.bak '$d' handoffs/jarvis.conf; rm -f "$fd/codex.ran"
+      PYTHONPATH= python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from jarvis_core import lead_state as L
+s = sys.argv[2]; t = {"agent": "claude", "model": "claude-opus-5-5", "effort": "high"}; r = L.new_id()
+L.update(s, lambda d: L.open_request(d, t, "zero", True, {}, 1, 120, rid=r)); L.update(s, lambda d: L.begin_start(d, r))
+L.update(s, lambda d: L.fail(d, r, "test"))' "$tpl/handoffs/bin/lib" "$S"
+      out=$($J lead 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'jarvis lead --primary' && [ ! -f "$fd/codex.ran" ] && [ ! -e "$fd/unexpected" ]
+      check "…a failed handover left behind, lead=codex: jarvis lead refuses, naming jarvis lead --primary" $?
+      out=$($J lead --primary 2>&1); [ $? = 0 ] && [ -f "$fd/codex.ran" ] && [ ! -e $S/lead-owner.json ] && ls $S/lead-run/lead-owner.*.json >/dev/null 2>&1 \
+        && [ -z "$($J _core lead-projection)" ]
+      check "…jarvis lead --primary (codex): the managed state archived and removed, codex started unmanaged" $?
       [ ! -e "$fd/unexpected" ] && [ -z "$(find "$tpl" "$here" -name __pycache__ 2>/dev/null)" ]; check "no unexpected CLI call, no bytecode left" $?
     ) 2>&1
 } | tee "$tmp/leads.out"

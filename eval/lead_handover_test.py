@@ -98,6 +98,24 @@ def owner(agent="agy", gen=1, model=None, effort=None):
                               lead_state.owner_tuple(agent, model, effort, gen))
 
 
+def live_owner(agent="agy", gen=1):
+    """owner(), its supervisor this test's own process: one that runs."""
+    return dict(owner(agent, gen), supervisor={"pid": os.getpid(), "start": lead_supervisor.procs.lstart_of(os.getpid()),
+                                               "boot_id": "b" * 32})
+
+
+def tree(top):
+    """Every file under top with its bytes, and every directory: what a refusal must leave as it was."""
+    out = {}
+    for d, dirs, files in os.walk(top):
+        out[d] = None
+        for n in files:
+            p = os.path.join(d, n)
+            with open(p, "rb") as f:
+                out[p] = f.read()
+    return out
+
+
 def target_claude():
     return {"agent": "claude", "model": "claude-opus-5-5", "effort": "high"}
 
@@ -2190,8 +2208,12 @@ class StartProjectionTest(CliTemp):
     def test_projection(self):
         proj = lambda **c: self.cli(lead_cli.cmd_lead_projection, self.as_user(), **c)  # noqa: E731
         self.assertEqual(proj(), (0, ""))
-        lead_state.create(self.state, owner("claude", 3))
-        self.assertEqual(proj(), (0, "claude\0claude-opus-5-5\0high\0"))
+        lead_state.create(self.state, live_owner("claude", 3))
+        self.assertEqual(proj(), (0, "claude\0claude-opus-5-5\0high\0"), "its supervisor runs: the runtime owner")
+        lead_state.update(self.state, lambda d: dict(d, supervisor=dict(SUP)))
+        self.assertEqual(proj(JARVIS_LEAD_AGENT="agy"), (0, ""), "its supervisor is gone: jarvis.conf's")
+        lead_state.update(self.state, lambda d: dict(d, supervisor=None))
+        self.assertEqual(proj(JARVIS_LEAD_AGENT="agy"), (0, ""), "released: jarvis.conf's")
         rid = lead_state.new_id()
         lead_state.update(self.state, lambda d: lead_state.open_request(d, {"agent": "agy", "model": "gemini-4-neon-high"},
                                                                          "zero", True, {}, NOW, 120, rid=rid))
@@ -2216,6 +2238,95 @@ class StartProjectionTest(CliTemp):
                          ("active", None, "claude", "claude-opus-5-5", 2))
         with open(os.path.join(lead_state.archive_dir(self.state), rid, "request.json")) as f:
             self.assertEqual(json.load(f)["outcome"], "replaced-by-primary")
+
+
+class StaleOwnerTest(CliTemp):
+    """lead-owner.json left by a managed lead whose supervisor is gone: jarvis.conf's lead stands
+    again (the caps, --check, --primary for codex and opencode)."""
+
+    def stale(self, agent="agy", phase="active"):
+        lead_state.create(self.state, owner(agent, 2))
+        if phase == "active":
+            lead_state.update(self.state, lambda d: lead_state.release(d, SUP["boot_id"]))
+            return None
+        rid = lead_state.new_id()
+        lead_state.update(self.state, lambda d: lead_state.open_request(d, target_claude(), "zero", True, {}, NOW, 120, rid=rid))
+        lead_state.update(self.state, lambda d: lead_state.begin_start(d, rid))
+        if phase == "failed":
+            lead_state.update(self.state, lambda d: lead_state.fail(d, rid, "x"))
+        lead_state.update(self.state, lambda d: lead_state.release(d, SUP["boot_id"]))
+        return rid
+
+    def test_caps_count_jarvis_conf_lead(self):
+        from jarvis_core import caps
+        self.stale("agy")
+        c = self.ctx(JARVIS_LEAD_AGENT="claude")
+        eff = context.effective_lead(c)
+        self.assertEqual((eff["source"], eff["agent"], eff.get("stale")), ("primary", "claude", True))
+        self.assertEqual((caps.lead_agent(c), caps.lead_n(c)), ("claude", 1), "the hand-opened Claude lead counts")
+        self.write(self.open, "# Open\n## Running workers\n- w1 · claude/claude-opus-5-5 · term r1\n")
+        self.assertEqual(caps.claude_sessions(c), 2, "Jarvis plus one Claude worker")
+        for a in ("codex", "opencode"):
+            self.assertEqual((caps.lead_agent(self.ctx(JARVIS_LEAD_AGENT=a)), caps.lead_n(self.ctx(JARVIS_LEAD_AGENT=a))), (a, 0))
+        lead_state.update(self.state, lambda d: dict(d, supervisor=live_owner()["supervisor"]))
+        self.assertEqual(caps.lead_agent(self.ctx(JARVIS_LEAD_AGENT="claude")), "agy", "a live supervisor's owner rules")
+        with unittest.mock.patch.object(lead_supervisor.procs, "same_proc", side_effect=lead_supervisor.procs.Unknown("ps")):
+            self.assertEqual(caps.lead_agent(self.ctx(JARVIS_LEAD_AGENT="claude")), "agy", "ps can't tell: still the owner")
+        self.stale_starting_and_failed_keep_their_answers()
+
+    def stale_starting_and_failed_keep_their_answers(self):
+        from jarvis_core import caps
+        os.unlink(self.owner_file())
+        self.stale("agy", "starting")
+        self.assertEqual(caps.lead_agent(self.ctx(JARVIS_LEAD_AGENT="codex")), "claude", "starting: its target (--recover)")
+        os.unlink(self.owner_file())
+        self.stale("agy", "failed")
+        self.assertEqual(caps.lead_agent(self.ctx(JARVIS_LEAD_AGENT="codex")), "none", "failed: no lead")
+
+    def test_check_for_an_unmanaged_primary(self):
+        chk = lambda: self.cli(lead_cli.cmd_lead_primary, self.as_user(), "--check", JARVIS_LEAD_AGENT="codex")  # noqa: E731
+        self.assertEqual(chk(), (0, ""), "no state")
+        self.stale("agy")
+        self.assertEqual(chk(), (0, ""), "a stale active owner is ignored")
+        os.unlink(self.owner_file())
+        self.stale("agy", "failed")
+        code, msg = chk()
+        self.assertEqual(code, 1)
+        self.assertIn("jarvis lead --primary", msg)
+        os.unlink(self.owner_file())
+        self.stale("agy", "starting")
+        code, msg = chk()
+        self.assertEqual(code, 1)
+        self.assertIn("jarvis lead --recover first, then jarvis lead --primary", msg)
+        self.assertEqual(self.cli(lead_cli.cmd_lead_primary, self.as_user(), "--bogus")[0], 2)
+
+    def test_primary_codex_or_opencode_ends_the_managed_state(self):
+        prim = lambda a: self.cli(lead_cli.cmd_lead_primary, self.as_user(), JARVIS_LEAD_AGENT=a)  # noqa: E731
+        self.stale("claude")
+        before = lead_state.load(self.state)
+        code, out = prim("codex")
+        self.assertEqual(code, 0, out)
+        self.assertIn("codex leads again, unmanaged", out)
+        self.assertFalse(os.path.lexists(self.owner_file()))
+        kept = [n for n in os.listdir(lead_supervisor.run_dir(self.state)) if n.startswith("lead-owner.")]
+        self.assertEqual(len(kept), 1)
+        with open(os.path.join(lead_supervisor.run_dir(self.state), kept[0]), "rb") as f:
+            self.assertEqual(json.load(f), json.loads(lead_state.dumps(before)), "kept as it was")
+        rid = self.stale("agy", "failed")
+        code, out = prim("opencode")
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.lexists(self.owner_file()))
+        with open(os.path.join(lead_state.archive_dir(self.state), rid, "request.json")) as f:
+            self.assertEqual(json.load(f)["outcome"], "replaced-by-primary")
+        self.stale("agy")
+        live = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (live.kill(), live.wait()))
+        lead_supervisor.write_record(self.state, {"boot_id": SUP["boot_id"], "generation": 2, "pid": live.pid,
+                                                  "start": lead_supervisor.procs.lstart_of(live.pid), "ended_at": None})
+        code, msg = prim("codex")
+        self.assertEqual(code, 1, msg)
+        self.assertIn("--recover", msg)
+        self.assertTrue(os.path.isfile(self.owner_file()), "a child that may still run: nothing changed")
 
 
 class BindTest(CliTemp):
@@ -2309,6 +2420,69 @@ class BindTest(CliTemp):
             f.write(data)
         code, out = self.bind(2, "claude", rid)
         self.assertEqual(code, 0, out)
+
+    def test_a_generation_binds_once(self):
+        lead_state.create(self.state, owner("agy", 1))
+        self.assertEqual(self.bind(1, "agy")[0], 0)
+        before = tree(self.state)
+        code, msg = self.bind(1, "agy")
+        self.assertEqual(code, 1, msg)
+        self.assertIn("bound already", msg)
+        self.assertEqual(tree(self.state), before, "a refusal changes no file")
+
+    def test_a_live_generation_is_refused(self):
+        lead_state.create(self.state, owner("agy", 1))
+        self.write(os.path.join(self.state, "session.json"), '{"session_id": "live"}')
+        lead_supervisor.write_record(self.state, {"boot_id": self.BOOT, "generation": 1, "pid": None, "start": None,
+                                                  "ended_at": None})
+        before = tree(self.state)
+        lead_supervisor.write_record(self.state, {"boot_id": self.BOOT, "generation": 1, "pid": os.getpid(),
+                                                  "start": lead_supervisor.procs.lstart_of(os.getpid()), "ended_at": None})
+        code, msg = self.bind(1, "agy")
+        self.assertEqual(code, 1, msg)
+        self.assertIn("already has a child", msg)
+        lead_supervisor.write_record(self.state, {"boot_id": self.BOOT, "generation": 1, "pid": None, "start": None,
+                                                  "ended_at": None})
+        self.assertEqual(tree(self.state), before, "the live session's files untouched")
+        self.assertEqual(self.bind(1, "agy")[0], 0, "a reservation (no child yet) binds")
+
+    def test_a_handover_binds_once(self):
+        rid = self.starting()
+        self.assertEqual(self.bind(2, "claude", rid)[0], 0)
+        before = tree(self.state)
+        code, msg = self.bind(2, "claude", rid)
+        self.assertEqual(code, 1, msg)
+        self.assertEqual(tree(self.state), before, "the emergency file and projections stay as the first bind left them")
+
+    def test_a_hash_mismatch_moves_nothing(self):
+        rid = self.starting(ready=hashlib.sha256(b"published\n").hexdigest())
+        self.write(os.path.join(lead_state.archive_dir(self.state), rid, "handover.md"), "tampered\n")
+        for name, text in (("lead.launch", "agent: agy\nterminal: jt-1\ngeneration: 1\n"), ("session.json", "{}"),
+                           ("lead.stamp", "1 stopped\n"), ("lead-limit", "t: 1\n")):
+            self.write(os.path.join(self.state, name), text)
+        before = tree(self.state)
+        code, msg = self.bind(2, "claude", rid)
+        self.assertEqual(code, 1, msg)
+        self.assertEqual(tree(self.state), before, "lead.launch, session.json and the rest untouched, no folder made")
+
+    def test_the_owner_lock_is_free_while_lead_lock_waits(self):
+        lead_state.create(self.state, owner("agy", 1))
+        os.mkdir(os.path.join(self.state, "lead.lock"))  # a hook holds it
+        probe = ("import sys; sys.path.insert(0, %r); from jarvis_core import lead_state\n"
+                 "with lead_state.OwnerLock(%r): print('free')" % (str(LIB), self.state))
+        box = {}
+        import threading
+        t = threading.Thread(target=lambda: box.update(res=self.bind(1, "agy")))
+        t.start()
+        try:
+            time.sleep(0.5)
+            self.assertTrue(t.is_alive(), "bind waits for lead.lock")
+            p = subprocess.run([PY, "-I", "-B", "-c", probe], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+            self.assertEqual((p.returncode, p.stdout), (0, b"free\n"), p.stderr)
+        finally:
+            os.rmdir(os.path.join(self.state, "lead.lock"))
+            t.join(20)
+        self.assertEqual(box["res"][0], 0, box["res"])
 
     def test_old_support_folders_pruned_only_when_dead(self):
         lead_state.create(self.state, owner("agy", 9))

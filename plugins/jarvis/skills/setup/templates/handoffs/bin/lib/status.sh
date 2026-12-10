@@ -310,7 +310,9 @@ lead_status() {
 # and can replace it in place at a handover (jarvis handover). A supervisor already running
 # is reported, not doubled; --primary asks it for jarvis.conf's lead back (with none running,
 # that lead starts); --recover verifies and stops what a dead supervisor left. codex and
-# opencode run as before: the agent's own launch script, exec'd here.
+# opencode run as before: the agent's own launch script, exec'd here. A managed state left
+# behind doesn't change that: an active owner with no supervisor is stale, --primary archives
+# it, and a handover left unfinished is refused with what to run.
 cmd_lead() {
   local x print=0 force=0 primary=0 recover=0 a cli m e cmd why out d gen launch prompt me old
   for x; do
@@ -336,11 +338,13 @@ cmd_lead() {
     if [ $primary = 1 ] && [ -e "$STATE/lead-owner.json" ]; then
       core_py lead-primary || exit $?
       lead_eff_init
+    elif [ -e "$STATE/lead-owner.json" ] && ! lead_managed "${JARVIS_LEAD_AGENT:-claude}"; then
+      core_py lead-primary --check || exit $? # codex, opencode: never the managed agent, silently
     fi
   fi
   a=$(lead_agent)
   [ "$a" != none ] || die "the last handover failed and no lead owns this checkout: jarvis handover --status shows it; jarvis handover --retry <id> or jarvis lead --primary"
-  [ $primary = 0 ] || lead_managed "$a" || die "jarvis lead --primary: $a doesn't run managed (agy and claude do)"
+  [ $primary = 0 ] || lead_managed "$a" || [ ! -e "$STATE/lead-owner.json" ] || die "jarvis lead --primary: $a doesn't run managed (agy and claude do)"
   cli=$(lead_attr CLI "$a"); m=$(lead_model); e=$(lead_effort)
   if lead_managed "$a"; then
     [ -n "$m" ] || m=$(lead_attr DEFAULT_MODEL "$a")

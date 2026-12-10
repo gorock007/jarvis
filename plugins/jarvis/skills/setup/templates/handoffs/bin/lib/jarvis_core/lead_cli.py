@@ -13,7 +13,8 @@ the running supervisor over its socket.
   lead-projection  the effective lead for bash (agent NUL model NUL effort NUL), as
                    caps.lead_agent resolves it; nothing when jarvis.conf's lead stands
   lead-primary     jarvis lead --primary with no supervisor: the configured primary owns
-                   the lead again, after the orphan checks
+                   the lead again, after the orphan checks (codex and opencode: the managed
+                   state archived and removed); --check: plain jarvis lead for those two
 
 A caller is a managed lead's own process (JARVIS_LEAD_GENERATION and JARVIS_LEAD_BOOT, set
 by the supervisor), a terminal user (none of those, no agent's or worker's markers), or a
@@ -49,6 +50,7 @@ MARKERS = ("CLAUDECODE", "ANTIGRAVITY_AGENT", "OPENCODE", "CODEX_THREAD_ID", "CO
 PROJECTIONS = ("lead.launch", "lead.state", "lead.stamp", "session.json", "lead.external.json", "lead-limit",
                "lead-limit.told", "claude-clear-pending")
 KEEP_DIRS = 4                      # per-generation support folders kept besides the current one
+BOUND = ".bound"                   # in a support folder: bind ran for that generation
 _BOOT = re.compile(r"[0-9a-f]{32}")
 _RID = re.compile(r"[0-9a-f]{32}")
 _GEN = re.compile(r"[1-9][0-9]{0,8}")
@@ -705,35 +707,66 @@ def support_dir(ctx, gen, boot):
 
 def bind(ctx, gen, agent, rid):
     """Launch's projections for generation gen of the running supervisor (JARVIS_LEAD_BOOT):
-    confirmed against the owner state under its lock, the old generation's files archived into
-    the new support folder, lead.launch written, the old session's bindings cleared. Returns
-    (support folder, handover file, the agent before) relative to the checkout; the last two
-    only for a handover: the immutable file --exec published, else an emergency one written here."""
+    confirmed against the owner state, the old generation's files archived into the new
+    support folder, lead.launch written, the old session's bindings cleared. Returns (support
+    folder, handover file, the agent before) relative to the checkout; the last two only for a
+    handover: the immutable file --exec published, else an emergency one written here.
+
+    Once per generation: a generation whose child was spawned, or that bind already bound
+    (BOUND in its folder), is refused. Everything slow or fallible comes first and with no
+    lock: the published file's hash, the emergency's OPEN and git reads. Then bash's lead.lock
+    (hooks wait on it), then lead-owner.lock for the recheck and the projections only: the
+    same order everywhere, as bash never takes the owner lock. A refusal changes no file."""
     boot = os.environ.get("JARVIS_LEAD_BOOT", "")
     info = lead_supervisor.read_info(ctx.state)
     if not _BOOT.fullmatch(boot) or not info or info.get("boot_id") != boot:
         raise Die("lead-prepare bind runs only under the running supervisor (JARVIS_LEAD_BOOT)", REFUSED)
     d = support_dir(ctx, gen, boot)
-    with owner_lock(ctx):
-        doc = load(ctx)
-        if doc is None or not doc["supervisor"] or doc["supervisor"]["boot_id"] != boot:
-            raise Die("the owner state names another supervisor", REFUSED)
-        req = doc["request"]
-        if rid is None:
-            act = doc["active"]
-            if doc["phase"] != "active" or not act or act["generation"] != gen or act["agent"] != agent:
-                raise Die("generation %d %s is not the active owner" % (gen, agent), REFUSED)
-        elif doc["phase"] != "starting" or not req or req["id"] != rid or req["launch_generation"] != gen \
-                or req["launch_attempted"] or req["target"]["agent"] != agent:
-            raise Die("generation %d is not handover %s's launch" % (gen, rid), REFUSED)
+    doc = bind_check(ctx, load(ctx), boot, gen, agent, rid, d)
+    req = doc["request"]
+    ho = gathered = None
+    if rid and req["ready"] is not None:
+        ho = published(ctx, req)
+    elif rid:
+        opened = read_open(ctx)
+        gathered = (opened, pending_alerts(ctx), _git_names(ctx))
+    with LeadLock(ctx.state), owner_lock(ctx):
+        now = bind_check(ctx, load(ctx), boot, gen, agent, rid, d)
+        if rid and now["request"]["ready"] != req["ready"]:
+            raise Die("handover %s changed while its launch was prepared: nothing starts" % rid, REFUSED)
         private(os.path.dirname(d))
         private(d)
-        with LeadLock(ctx.state):
-            project(ctx, d, gen, agent, doc["terminal"])
-        ho = handover_file(ctx, doc, req) if rid else None
+        try:
+            os.close(os.open(os.path.join(d, BOUND), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+        except FileExistsError:
+            raise Die("generation %d is bound already: one launch per generation" % gen, REFUSED)
+        project(ctx, d, gen, agent, now["terminal"])
+    if gathered:
+        ho = emergency_file(ctx, doc, req, *gathered)
     prune_dirs(ctx, d)
     rel = lambda p: os.path.relpath(p, ctx.root)  # noqa: E731
     return rel(d), rel(ho) if ho else None, req["source"]["agent"] if rid else None
+
+
+def bind_check(ctx, doc, boot, gen, agent, rid, d):
+    """doc names boot's supervisor and gen as its plain start's active owner or rid's launch,
+    a generation not yet spawned (no live child record) and not yet bound. Returns doc."""
+    if doc is None or not doc["supervisor"] or doc["supervisor"]["boot_id"] != boot:
+        raise Die("the owner state names another supervisor", REFUSED)
+    req = doc["request"]
+    if rid is None:
+        act = doc["active"]
+        if doc["phase"] != "active" or not act or act["generation"] != gen or act["agent"] != agent:
+            raise Die("generation %d %s is not the active owner" % (gen, agent), REFUSED)
+    elif doc["phase"] != "starting" or not req or req["id"] != rid or req["launch_generation"] != gen \
+            or req["launch_attempted"] or req["target"]["agent"] != agent:
+        raise Die("generation %d is not handover %s's launch" % (gen, rid), REFUSED)
+    for r in lead_supervisor.records(ctx.state):
+        if r.get("boot_id") == boot and r["generation"] == gen and r.get("pid") and not r.get("ended_at"):
+            raise Die("generation %d already has a child (pid %s): one launch per generation" % (gen, r["pid"]), REFUSED)
+    if os.path.lexists(os.path.join(d, BOUND)):
+        raise Die("generation %d is bound already: one launch per generation" % gen, REFUSED)
+    return doc
 
 
 def project(ctx, d, gen, agent, terminal):
@@ -757,27 +790,31 @@ def project(ctx, d, gen, agent, terminal):
                 os.unlink(os.path.join(ctx.state, name))
 
 
-def handover_file(ctx, doc, req):
-    """The handover the incoming lead reads: the published one, checked against ready's hash,
-    or (nothing published: an emergency or a timeout) one written here from local state."""
+def published(ctx, req):
+    """The handover --exec published, checked against ready's hash (read only: a mismatch
+    refuses the launch before anything moves)."""
     rid = req["id"]
-    a = private(archive_path(ctx, rid))
+    path = archive_path(ctx, rid, HANDOVER)
+    try:
+        data = lead_state._read_capped(path, MAX)
+    except lead_state.StateError as e:
+        raise Die("handover %s: %s" % (rid, e), REFUSED)
+    if data is None or hashlib.sha256(data).hexdigest() != req["ready"]["sha256"]:
+        raise Die("handover %s: %s doesn't match its ready hash: nothing starts" % (rid, path), REFUSED)
+    return path
+
+
+def emergency_file(ctx, doc, req, opened, pend, names):
+    """Nothing published (an emergency or a timeout): the handover written here from local
+    state read before the locks, with the partial draft and OPEN's snapshot beside it."""
+    a = private(archive_path(ctx, req["id"]))
     path = os.path.join(a, HANDOVER)
-    if req["ready"] is not None:
-        try:
-            data = lead_state._read_capped(path, MAX)
-        except lead_state.StateError as e:
-            raise Die("handover %s: %s" % (rid, e), REFUSED)
-        if data is None or hashlib.sha256(data).hexdigest() != req["ready"]["sha256"]:
-            raise Die("handover %s: %s doesn't match its ready hash: nothing starts" % (rid, path), REFUSED)
-        return path
     draft = os.path.join(ctx.state, BODY)
     with contextlib.suppress(OSError, lead_state.StateError):
         if os.path.isfile(draft) and not os.path.islink(draft):
             lead_state.write_atomic(os.path.join(a, "draft.md"), lead_state._read_capped(draft, MAX) or b"")
-    opened = read_open(ctx)
     lead_state.write_atomic(os.path.join(a, SNAPSHOT), opened)
-    lead_state.write_atomic(path, emergency(ctx, doc, req, opened))
+    lead_state.write_atomic(path, emergency(doc, req, opened, pend, names))
     return path
 
 
@@ -804,18 +841,21 @@ def _git_names(ctx):
     return ["- `%s`" % x.replace("`", "'")[:200] for x in lines[:60]] + (["- … and %d more" % (len(lines) - 60)] if len(lines) > 60 else [])
 
 
-def emergency(ctx, doc, req, opened):
+def pending_alerts(ctx):
+    """The watcher's alerts not yet delivered (watch.pending's events), at most 30."""
+    with contextlib.suppress(OSError):
+        for line in textio.read_lines(os.path.join(ctx.state, "watch.pending"))[:200]:
+            if line.startswith("events: "):
+                return ["- " + e.strip()[:200] for e in line[8:].split(";") if e.strip()][:30]
+    return []
+
+
+def emergency(doc, req, opened, pend, names):
     """A handover written entirely in code (mode: emergency) from OPEN, the watcher's pending
     alerts and the local git status names: nothing invented. Each list is capped so the whole
     stays well under MAX (at most about 30 KB of listed lines)."""
     text = textio.decode(opened)
     why = "an emergency (%s)" % req["reason"] if req["emergency"] else "no handover published by the deadline"
-    pend = []
-    with contextlib.suppress(OSError):
-        for line in textio.read_lines(os.path.join(ctx.state, "watch.pending"))[:200]:
-            if line.startswith("events: "):
-                pend = ["- " + e.strip()[:200] for e in line[8:].split(";") if e.strip()][:30]
-    names = _git_names(ctx)
     secs = {
         "Current objective": "%s. See the OPEN.md snapshot beside this file (%s)." % (UNKNOWN, SNAPSHOT),
         "User decisions and authorization": UNKNOWN + ". Ask the user again before acting on anything not in OPEN.md.",
@@ -894,8 +934,9 @@ def cmd_lead_start(ctx, args):
 
 def cmd_lead_projection(ctx, args):
     """_core lead-projection: the effective lead for bash, caps.lead_agent's way: agent NUL model
-    NUL effort NUL from lead-owner.json (the starting target, "none" after a failed handover);
-    nothing when jarvis.conf's lead stands (no state, or one that can't be trusted)."""
+    NUL effort NUL from lead-owner.json (the active owner while its supervisor runs, the starting
+    target, "none" after a failed handover); nothing when jarvis.conf's lead stands (no state,
+    an active owner whose supervisor is gone, or a state that can't be trusted)."""
     if args:
         raise Die("usage: jarvis _core lead-projection", USAGE)
     eff = context.effective_lead(ctx)
@@ -914,11 +955,17 @@ def cmd_lead_projection(ctx, args):
 
 
 def cmd_lead_primary(ctx, args):
-    """_core lead-primary: jarvis lead --primary with no supervisor running. The configured
-    primary becomes the owner (the supervisor then claims it in a new generation): from active,
-    or from failed (its request closed and archived), once no recorded child may still run."""
+    """_core lead-primary [--check]: jarvis lead --primary with no supervisor running. The
+    configured primary owns the lead again, once no recorded child may still run: agy or
+    claude becomes the owner (the supervisor then claims it in a new generation), from active
+    or from failed (its request closed and archived); codex or opencode, which never run
+    managed, gets the old unmanaged lead: lead-owner.json is archived into lead-run/ and
+    removed. --check is plain `jarvis lead` for a codex or opencode primary: nothing to do (0)
+    unless a managed handover was left unfinished, which it refuses (1), naming --primary."""
+    if args not in ([], ["--check"]):
+        raise Die("usage: jarvis _core lead-primary [--check]", USAGE)
     if args:
-        raise Die("usage: jarvis _core lead-primary", USAGE)
+        return primary_check(ctx)
     terminal_user(what="jarvis lead --primary")
     doc = load(ctx)
     if doc is None:
@@ -933,6 +980,9 @@ def cmd_lead_primary(ctx, args):
         raise Die("%s may still run: jarvis lead --recover first" % ", ".join(left), REFUSED)
     if doc["phase"] not in ("active", "failed"):
         raise Die("phase %s with no supervisor: jarvis lead --recover first" % doc["phase"], REFUSED)
+    a, m, _ = context.primary_lead(ctx.config)
+    if a not in lead_state.AGENTS:
+        return unmanage(ctx, doc, a, m)
     t = primary_target(ctx)
     box = {}
 
@@ -950,3 +1000,39 @@ def cmd_lead_primary(ctx, args):
             lead_state.archive(ctx.state, box["closed"])
     print("the primary %s/%s owns the lead again; it starts now" % (t["agent"], t["model"]))
     return OK
+
+
+def unmanage(ctx, doc, agent, model):
+    """--primary for codex or opencode: the managed state ends. lead-owner.json (unchanged
+    since doc was read) is copied into lead-run/ and removed under its lock; a failed request
+    is archived as replaced-by-primary first."""
+    run = lead_supervisor.run_dir(ctx.state)
+    lead_supervisor.private_dir(run)
+    keep = os.path.join(run, "lead-owner.%d.json" % int(time.time() * 1000))
+    with owner_lock(ctx):
+        now = load(ctx)
+        if now is None or now["revision"] != doc["revision"]:
+            raise Die("lead-owner.json changed meanwhile: nothing changed; try again", BUSY)
+        if now["phase"] == "failed" and now["request"]:
+            with contextlib.suppress(OSError, lead_state.StateError):
+                lead_state.archive(ctx.state, dict(now["request"], closed_at=time.time(), outcome="replaced-by-primary"))
+        lead_state.write_atomic(keep, lead_state.dumps(now))
+        os.unlink(lead_state.owner_path(ctx.state))
+    print("the primary %s%s leads again, unmanaged; the managed state is kept in %s"
+          % (agent, "/" + model if model else "", os.path.relpath(keep, ctx.root)))
+    return OK
+
+
+def primary_check(ctx):
+    """jarvis lead with a codex or opencode primary: a stale active owner with no supervisor
+    is ignored (as the effective lead ignores it); a live supervisor is cmd_lead's to report;
+    a handover left unfinished stops it here, so the managed agent never starts silently."""
+    doc = load(ctx)
+    if doc is None or doc["phase"] == "active" or live_info(ctx, doc) is not None:
+        return OK
+    a = context.primary_lead(ctx.config)[0]
+    if doc["phase"] == "failed":
+        raise Die("the last managed handover failed and no lead owns this checkout: jarvis lead --primary hands "
+                  "it back to jarvis.conf's %s (jarvis handover --status shows the request)" % a, REFUSED)
+    raise Die("a managed handover was in phase %s when its supervisor stopped: jarvis lead --recover first, then "
+              "jarvis lead --primary hands the lead back to jarvis.conf's %s" % (doc["phase"], a), REFUSED)

@@ -2393,10 +2393,11 @@ def norm_rows(text):
 
 class CapsHelpersTest(CapsBase):
     def owner_state(self, phase, agent="agy", target="claude"):
-        """A managed lead's lead-owner.json in phase (active, starting or failed)."""
+        """A managed lead's lead-owner.json in phase (active, starting or failed), its supervisor
+        this test's own process: a live one."""
         model = {"agy": "gemini-4-neon-high", "claude": "claude-opus-5-5"}
         doc = lead_state.initial(self.root, os.path.join(self.root, "handoffs/OPEN.md"), "fakeh", "jt-1",
-                                 {"pid": 4242, "start": "x", "boot_id": "b" * 32},
+                                 {"pid": os.getpid(), "start": procs.lstart_of(os.getpid()), "boot_id": "b" * 32},
                                  lead_state.owner_tuple(agent, model[agent], "high" if agent == "claude" else "", 1))
         if phase != "active":
             doc = lead_state.open_request(doc, {"agent": target, "model": model[target], "effort": "high" if target == "claude" else ""},

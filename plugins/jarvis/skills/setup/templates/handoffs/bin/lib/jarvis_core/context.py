@@ -100,7 +100,10 @@ def primary_lead(config):
 
 def effective_lead(ctx):
     """lead_state.effective_owner for this checkout plus "primary": [agent, model, effort].
-    Cached per context while lead-owner.json keeps its inode, size and mtime."""
+    An active owner counts only while the supervisor it records still runs (ps unable to tell
+    counts as running): with none, nothing managed runs and jarvis.conf's lead stands again,
+    source "primary" with stale True. Cached per context while lead-owner.json keeps its
+    inode, size and mtime."""
     try:
         st = os.stat(lead_state.owner_path(ctx.state))
         key = (st.st_ino, st.st_size, st.st_mtime_ns)
@@ -111,6 +114,25 @@ def effective_lead(ctx):
     if cached is not None and cached[0] == key and cached[1] == primary:
         return dict(cached[2])
     eff = lead_state.effective_owner(ctx.state, primary)
+    if eff["source"] == "runtime" and eff["phase"] == "active" and not _supervisor_runs(ctx):
+        a, m, e = primary
+        eff.update(source="primary", agent=a, model=m, effort=e, generation=None, deliver=True, stale=True,
+                   reason="no live supervisor: the managed owner's state is stale")
     eff["primary"] = list(primary)
     ctx._lead = (key, primary, eff)
     return dict(eff)
+
+
+def _supervisor_runs(ctx):
+    """The supervisor lead-owner.json records is still that process (True when ps can't tell)."""
+    from jarvis_core import procs  # here: most commands never ask about the lead
+    try:
+        sup = (lead_state.load(ctx.state) or {}).get("supervisor")
+    except lead_state.StateError:
+        return True  # effective_owner read it a moment ago: the caller sees the state it got
+    if not sup:
+        return False
+    try:
+        return procs.same_proc(sup["pid"], sup["start"], strict=True)
+    except procs.Unknown:
+        return True
