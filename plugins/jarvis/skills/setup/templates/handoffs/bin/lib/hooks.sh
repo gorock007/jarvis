@@ -226,11 +226,26 @@ vision_denied() { # $1 = the command, $2 = 1 in a worker's session
     }'
 }
 
-# This terminal (a headless worker: its run), or nothing
+# This terminal (a headless worker: its run; a managed headless lead: its jl-… id), or nothing
 hook_self() {
   if [ "${JARVIS_ROLE:-}" = worker ] && hl_id "${JARVIS_RUN:-}" && [ -n "${JARVIS_HEADLESS_INVOCATION:-}" ]; then printf '%s' "$JARVIS_RUN"
+  elif hook_lead_jl; then :
   elif [ -n "$HOST" ] && type "${HOST}_self" >/dev/null 2>&1; then "${HOST}_self"
   fi
+}
+
+# A managed lead on the headless host has no terminal: the supervisor gives it a logical id,
+# jl-<16 hex>, in JARVIS_LEAD_TERMINAL. Printed only from a lead's own environment (no worker
+# markers, inherited or not) while supervisor.json names that terminal and that boot; the
+# lead-hook fence still checks the generation, the agent and the phase.
+hook_lead_jl() {
+  local t=${JARVIS_LEAD_TERMINAL:-} b=${JARVIS_LEAD_BOOT:-}
+  [ "${JARVIS_ROLE:-}" = lead ] && [ -z "${JARVIS_RUN:-}${JARVIS_BRIEF:-}${JARVIS_HEADLESS_INVOCATION:-}${JARVIS_HEADLESS_EVENTS:-}" ] || return 1
+  case "$t" in jl-????????????????) case "${t#jl-}" in *[!0-9a-f]*) return 1 ;; esac ;; *) return 1 ;; esac
+  case "$b" in *[!0-9a-f]*|"") return 1 ;; esac
+  [ ${#b} = 32 ] && command -v jq >/dev/null 2>&1 || return 1
+  [ "$(jq -r '[.terminal, .boot_id] | map(strings) | join(" ")' "$STATE/lead-run/supervisor.json" 2>/dev/null)" = "$t $b" ] || return 1
+  printf '%s' "$t"
 }
 
 # Whether a Claude session is Jarvis's own: on Jarvis's terminal, or an external lead's
@@ -352,7 +367,8 @@ hook_lead() {
         printf 'generation: %s\n' "$gen" >> "$STATE/lead-limit"
       fi
     fi
-    [ "$kind" != working ] || hook_lead_vision "$in"
+    # Vision's capture after the stamp and limit, the lock released first: up to 1 s, never holding it
+    [ "$kind" != working ] || { trap - EXIT; lead_unlock; hook_lead_vision "$in"; }
   else hook_lead_root "$kind" "$in" "$gen"; fi
   exit 0
 } >/dev/null 2>&1

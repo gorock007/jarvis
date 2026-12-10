@@ -15,6 +15,8 @@ the running supervisor over its socket.
   lead-primary     jarvis lead --primary with no supervisor: the configured primary owns
                    the lead again, after the orphan checks (codex and opencode: the managed
                    state archived and removed); --check: plain jarvis lead for those two
+  lead-host        host read/send/clear on the managed lead's terminal (lib/hosts.sh's
+                   overlay): over the supervisor's socket, with a generation, never the host
 
 A caller is a managed lead's own process (JARVIS_LEAD_GENERATION and JARVIS_LEAD_BOOT, set
 by the supervisor), a terminal user (none of those, no agent's or worker's markers), or a
@@ -22,6 +24,7 @@ worker (JARVIS_ROLE=worker: always refused). Exit codes: 0 done (a duplicate inc
 1 refused (wrong caller, unsafe state), 2 usage, 75 busy or not eligible now."""
 import contextlib
 import copy
+import errno
 import hashlib
 import json
 import os
@@ -1096,3 +1099,100 @@ def primary_check(ctx):
                   "it back to jarvis.conf's %s (jarvis handover --status shows the request)" % a, REFUSED)
     raise Die("a managed handover was in phase %s when its supervisor stopped: jarvis lead --recover first, then "
               "jarvis lead --primary hands the lead back to jarvis.conf's %s" % (doc["phase"], a), REFUSED)
+
+
+# ---------------------------------------------------------------- host read / send on the lead
+
+HOST_GONE, HOST_UNKNOWN, HOST_HELD, HOST_MOVED = 69, 74, 75, 76
+EXPECT = "JARVIS_LEAD_EXPECT_GENERATION"  # a caller's pin: refused once the lead has moved past it
+_FKEYS = {"f1": "\x1bOP", "f2": "\x1bOQ", "f3": "\x1bOR", "f4": "\x1bOS", "f5": "\x1b[15~", "f6": "\x1b[17~",
+          "f7": "\x1b[18~", "f8": "\x1b[19~", "f9": "\x1b[20~", "f10": "\x1b[21~", "f11": "\x1b[23~", "f12": "\x1b[24~"}
+_KEYS = dict(_FKEYS, enter="\r", esc="\x1b", escape="\x1b", tab="\t", space=" ", backspace="\x7f",
+             up="\x1b[A", down="\x1b[B", right="\x1b[C", left="\x1b[D", **{"shift+tab": "\x1b[Z"})
+
+
+def key_bytes(spec):
+    """Superset's key names, comma-separated (lib/hosts.sh), as the bytes a terminal sends."""
+    out = []
+    for k in [x for x in spec.split(",") if x]:
+        if k in _KEYS:
+            out.append(_KEYS[k])
+        elif k.startswith("ctrl+") and len(k) == 6 and ("a" <= k[5].lower() <= "z" or k[5] in "@[\\]^_"):
+            out.append(chr(ord(k[5].upper()) & 0x1f))
+        elif k.startswith("alt+") and len(k) == 5:
+            out.append("\x1b" + k[4])
+        elif len(k) == 1:
+            out.append(k)
+        else:
+            raise Die("lead-host: no key %r (enter, esc, tab, shift+tab, space, up, down, left, right, backspace, "
+                      "ctrl+X, alt+X, f1-f12 or one character)" % k, USAGE)
+    if not out:
+        raise Die("lead-host: --keys needs at least one key", USAGE)
+    return "".join(out)
+
+
+def lead_host_call(ctx, term, action, **fields):
+    """One read or send to the supervisor running the lead in terminal term, at the caller's
+    pinned generation (EXPECT) or else the current one. The reply, or Die with the exit code
+    the caller acts on: HOST_GONE (no supervisor runs that lead: nothing was sent), HOST_HELD (it runs,
+    but input is held, a handover in flight, or it is busy: try later), HOST_MOVED (the pinned
+    generation is no longer the lead's), HOST_UNKNOWN (sent, no answer: never resend as unsent),
+    REFUSED (anything else)."""
+    doc = load(ctx)
+    if doc is None or doc["terminal"] != term:
+        raise Die("lead-host: no managed lead owns terminal %s [absent]" % term, HOST_GONE)
+    info = live_info(ctx, doc)
+    if info is None or info.get("terminal") != term:
+        raise Die("lead-host: no lead supervisor runs the lead in %s [absent]" % term, HOST_GONE)
+    pin = os.environ.get(EXPECT, "")
+    if pin and not _GEN.fullmatch(pin):
+        raise Die("lead-host: %s=%s is not a generation" % (EXPECT, pin), USAGE)
+    gen = int(pin) if pin else lead_supervisor.current_generation(doc)
+    req = dict(fields, action=action, boot=info["boot_id"], id=secrets.token_hex(16), generation=gen)
+    try:
+        rep = lead_supervisor.call(info["socket"], req)
+    except OSError as e:
+        if e.errno in (errno.ENOENT, errno.ECONNREFUSED, errno.ENOTSOCK, errno.ENOTDIR):
+            raise Die("lead-host: the supervisor of %s can't be reached (%s) [absent]" % (term, e.strerror or e), HOST_GONE)
+        raise Die("lead-host: no answer from the supervisor of %s (%s): whether the %s arrived is unknown [unknown]"
+                  % (term, e, action), HOST_UNKNOWN)
+    if rep.get("ok"):
+        return rep
+    code = rep.get("code")
+    rc = {"held": HOST_HELD, "busy": HOST_HELD, "generation": HOST_MOVED, "boot": HOST_MOVED, "absent": HOST_GONE}.get(code, REFUSED)
+    raise Die("lead-host: %s on %s (generation %d): %s [%s]" % (action, term, gen, rep.get("error"), code), rc)
+
+
+def cmd_lead_host(ctx, args):
+    """_core lead-host is ID | read ID LINES | send ID TEXT | send ID --keys K,K: lib/hosts.sh's host
+    ops on the managed lead's terminal, over its supervisor's socket (is: whether they go there). Text is typed and Enter
+    pressed (a newline in it becomes a space, as on tmux); keys are pressed as their bytes.
+    Exit codes: lead_host_call's."""
+    if len(args) == 2 and args[0] == "is":
+        # 0: the overlay's (a state that can't be trusted included: it fails closed there);
+        # 1: the host's: not the lead's terminal, or a stale owner (active, its supervisor gone),
+        # whose terminal is a legacy lead's again, as context.effective_lead and the hooks have it
+        try:
+            doc = lead_state.load(ctx.state)
+        except lead_state.StateError:
+            return OK
+        if doc is None or doc["terminal"] != args[1]:
+            return REFUSED
+        return REFUSED if doc["phase"] == "active" and not context._supervisor_runs(ctx) else OK
+    if len(args) == 3 and args[0] == "read":
+        if not args[2].isdigit():
+            raise Die("lead-host: read takes a number of lines", USAGE)
+        n = int(args[2])
+        rep = lead_host_call(ctx, args[1], "read", bytes=min(lead_supervisor.READ_MAX, max(4096, n * 512)))
+        lines = [x.rstrip() for x in rep.get("text", "").split("\n")]
+        while lines and not lines[-1]:
+            lines.pop()
+        sys.stdout.write("".join(x + "\n" for x in lines[-n:] if n))
+        return OK
+    if len(args) == 4 and args[0] == "send" and args[2] == "--keys":
+        lead_host_call(ctx, args[1], "send", text=key_bytes(args[3]), enter=False)
+        return OK
+    if len(args) == 3 and args[0] == "send" and args[2] != "--keys":
+        lead_host_call(ctx, args[1], "send", text=args[2].replace("\r\n", " ").replace("\n", " "), enter=True)
+        return OK
+    raise Die("usage: jarvis _core lead-host is ID | read ID LINES | send ID TEXT | send ID --keys K,K", USAGE)

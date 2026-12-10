@@ -581,6 +581,17 @@ EOT
         && grep -qx 'Jarvis session: jarvis-t · agy/gemini-4-neon-high' handoffs/OPEN.md && [ "$rid" = 5 ]
       check "…no --exec by the grace deadline: the handover written from OPEN.md (mode: emergency), generation 5 on agy accepted" $?
 
+      # the lead's terminal on Superset: read and typed into through its supervisor (lib/hosts.sh), never the host
+      mg_screen() { $J read jarvis-t 200 2>/dev/null | grep -q SCREEN-MARK; }
+      JARVIS_SEND_CHECK_SEC=0 $J send jarvis-t '!echo via-send > via-send.out; echo SCREEN-MARK > /dev/tty' >/dev/null 2>&1 \
+        && wait_until 10 test -s via-send.out && wait_until 10 mg_screen
+      check "jarvis read and jarvis send on the managed lead's terminal reach generation 5 through its supervisor" $?
+      JARVIS_LEAD_EXPECT_GENERATION=4 $J _bridge host send jarvis-t '!touch stale.out' >/dev/null 2>&1; rc=$?; sleep 1
+      [ $rc = 76 ] && [ ! -e stale.out ]; check "…a send pinned to generation 4 is refused (exit 76) and types nothing" $?
+      grep -q '^superset terminals list' "$FAKE_LOG" && ! grep -q -- '--terminal jarvis-t' "$FAKE_LOG" \
+        && ! grep -Eq '^superset (terminals|agents) (create|close)' "$FAKE_LOG"
+      check "Superset: four handovers, the lead's reads and sends: no host read or send of jarvis-t, no create or close" $?
+
       $J _core lead-supervisor rpc stop '{}' >/dev/null; wait "$sup"; rc=$?; sup=""
       [ $rc = 0 ] && jq -e '.supervisor == null and .phase == "active" and .active.agent == "agy"' $S/lead-owner.json >/dev/null \
         && [ "$(ls $S/launch/lead | grep -c '^m-')" -le 5 ] && ! $J _core lead-supervisor rpc status >/dev/null 2>&1
@@ -620,6 +631,24 @@ L.update(s, lambda d: L.fail(d, r, "test"))' "$tpl/handoffs/bin/lib" "$S"
       out=$($J lead --primary 2>&1); [ $? = 0 ] && [ -f "$fd/codex.ran" ] && [ ! -e $S/lead-owner.json ] && ls $S/lead-run/lead-owner.*.json >/dev/null 2>&1 \
         && [ -z "$($J _core lead-projection)" ]
       check "…jarvis lead --primary (codex): the managed state archived and removed, codex started unmanaged" $?
+
+      # headless (no host in the environment): jarvis lead --detach starts the supervisor in an OS session of its own
+      # and returns once it has registered; the lead's id is jl-…, which read and send reach through the supervisor
+      conf agy; hj() { env -u SUPERSET_WORKSPACE_ID -u SUPERSET_TERMINAL_ID JARVIS_SEND_CHECK_SEC=0 "$J" "$@"; }
+      rm -f "$fd/pid-1"; out=$(hj lead --detach 2>&1); rc=$?
+      dpid=$(printf '%s\n' "$out" | sed -n 's/.*runs detached: pid \([0-9]*\), terminal jl-.*/\1/p')
+      jl=$(printf '%s\n' "$out" | sed -n 's/.*runs detached: pid [0-9]*, terminal \(jl-[0-9a-f]*\), log .*/\1/p')
+      [ -z "$dpid" ] || sup=$dpid   # the trap stops it by its PID
+      [ $rc = 0 ] && [ -n "$jl" ] && [ "$(jq -r .pid $S/lead-run/supervisor.json)" = "$dpid" ] && [ "$(jq -r .terminal $S/lead-owner.json)" = "$jl" ] \
+        && [ -f "$S/launch/lead/$(jq -r .boot_id $S/lead-run/supervisor.json)/supervisor.log" ] \
+        && python3 -I -c 'import os, sys; p = int(sys.argv[1]); sys.exit(os.getsid(p) != p)' "$dpid" && wait_until 20 test -s "$fd/pid-1"
+      check "jarvis lead --detach (headless): registered before it returns, its PID and jl id printed, its own session, its log under launch/lead/<boot>" $?
+      hj send "$jl" '!handoffs/bin/jarvis start >/dev/null' >/dev/null 2>&1 \
+        && wait_until 10 grep -qx "Jarvis session: $jl · agy/gemini-4-neon-high" handoffs/OPEN.md && hj read "$jl" 40 | grep -q 'jarvis start'
+      check "…its own jarvis start writes the jl row; jarvis read and send reach it" $?
+      hj _core lead-supervisor rpc stop '{}' >/dev/null; wait_until 20 sh -c "! kill -0 $dpid 2>/dev/null"; rc=$?; sup=""
+      [ $rc = 0 ] && jq -e --arg t "$jl" '.supervisor == null and .terminal == $t' $S/lead-owner.json >/dev/null
+      check "…it stops with an rpc stop; the owner keeps its jl id with no supervisor" $?
       [ ! -e "$fd/unexpected" ] && [ -z "$(find "$tpl" "$here" -name __pycache__ 2>/dev/null)" ]; check "no unexpected CLI call, no bytecode left" $?
     ) 2>&1
 } | tee "$tmp/leads.out"

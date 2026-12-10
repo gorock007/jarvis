@@ -3,13 +3,15 @@
 # coordinator spends its turns on judgement instead of bookkeeping.
 #
 #   jarvis start                       claim this terminal as Jarvis in OPEN.md, then status
-#   jarvis lead [--print] [--force] [--primary | --recover]
+#   jarvis lead [--print] [--force] [--detach] [--primary | --recover]
 #                                      (the user) start Jarvis in this terminal on the agent
 #                                      jarvis.conf's JARVIS_LEAD_AGENT names: its hooks, its
 #                                      model and the start prompt. agy and claude run managed,
 #                                      under a supervisor that can hand the lead over in this
 #                                      terminal; --primary asks for jarvis.conf's lead back,
-#                                      --recover cleans up after a supervisor that died
+#                                      --recover cleans up after a supervisor that died.
+#                                      Headless: the managed lead's id is jl-…; --detach runs it
+#                                      with no terminal, back once its supervisor has registered
 #   jarvis handover [--to agy|claude [--model ID] [--effort LEVEL]]
 #                                      hand a managed lead over (to the configured fallback,
 #                                      or the one named); --status [--json] shows where it is.
@@ -34,7 +36,8 @@
 #   jarvis lessons status|propose|show|apply|reject|retire|select
 #                                      reviewed lessons from merged handoffs (jarvis-lessons.py,
 #                                      handoffs/LESSONS.md); propose makes one Sonnet call
-#   jarvis read <terminal> [<lines>]   the bottom of a worker's screen (headless: of its log)
+#   jarvis read <terminal> [<lines>]   the bottom of a worker's screen (headless: of its log; a
+#                                      managed lead's, read and sent to through its supervisor)
 #   jarvis send <terminal> <text>      type into a worker's terminal and press Enter (headless: resume
 #                                      its conversation with the text once its turn has exited)
 #   jarvis send <terminal> --keys <k,k> press keys: enter, esc, tab, shift+tab, up, 1, y, ctrl+c…

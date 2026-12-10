@@ -26,6 +26,11 @@
 #                                        with its cwd in SPAWN_CWD, a worker's own git
 #                                        worktree (a `worktree: yes` brief); without it, or
 #                                        when it fails, such a spawn is refused
+#   lead_supervised                      optional, a custom host's: succeeds when a managed lead
+#                                        (agy, claude) may run under the lead supervisor here: its
+#                                        self id stays the same for the terminal's lifetime and
+#                                        each worker runs in a process session of its own.
+#                                        Without it `jarvis lead` refuses a managed lead, saying why
 # Built in: superset, ultron, rex, tmux and headless (lib/host-headless.sh: no terminal; a
 # worker's id is its run, hl-…, its screen its log, a send resumes its conversation after
 # its turn exits). Another (an IDE, a remote box) defines the same functions in
@@ -63,9 +68,42 @@ host_worktree() { # $1 = agent: whether $HOST can start it in a worker worktree 
   type "${HOST}_worktree" >/dev/null 2>&1 && "${HOST}_worktree" "$1"
 }
 
+# Whether a managed lead may run on $HOST: the built-in hosts, or a custom one declaring it
+lead_host_supervised() {
+  case "$HOST" in superset|ultron|rex|tmux|headless) return 0 ;; esac
+  type "${HOST}_lead_supervised" >/dev/null 2>&1 && "${HOST}_lead_supervised"
+}
+
+jl_id() { # $1 = a managed headless lead's logical terminal id: jl-<16 hex>
+  case "$1" in jl-????????????????) case "${1#jl-}" in *[!0-9a-f]*) return 1 ;; esac ;; *) return 1 ;; esac
+}
+
+# The managed lead's terminal: exactly the id lead-owner.json names, and any jl-… id (only a
+# managed headless lead has one). Its read, send and clear go to the lead supervisor over its
+# socket (lib/jarvis_core/lead_cli.py's lead-host), never to the host and never to headless:
+# with the supervisor gone mid-handover or its generation moved on they fail, and close is
+# refused. A stale owner (phase active, its supervisor gone) leaves its terminal to the host:
+# a legacy lead's again, as the effective lead and the hooks already have it.
+lead_host_is() { # $1 = a terminal id
+  case "${1:-}" in "") return 1 ;; jl-*) return 0 ;; esac
+  [ -e "$STATE/lead-owner.json" ] || [ -L "$STATE/lead-owner.json" ] || return 1
+  if have jq; then [ "$(jq -r '.terminal // empty | strings' "$STATE/lead-owner.json" 2>/dev/null)" = "$1" ] || return 1; fi
+  core_py lead-host is "$1" 2>/dev/null
+}
+
+lead_host() { # $1 = read | send | clear | close, $2 = the lead's terminal, then the op's arguments
+  case "$1" in
+    read) core_py lead-host read "$2" "${3:-80}" ;;
+    send) shift; core_py lead-host send "$@" ;;
+    clear) core_py lead-host send "$2" "$(lead_attr CLEAR)" ;;   # the agent's own clear, typed
+    *) echo "$2 is the managed lead's terminal: jarvis doesn't $1 it (jarvis handover replaces the lead in place)" >&2; return 1 ;;
+  esac
+}
+
 host() { # $1 = op, then its arguments
   local op=$1 h=$HOST
   shift
+  case "$op" in read|send|close|clear) if lead_host_is "${1:-}"; then lead_host "$op" "$@"; return; fi ;; esac
   # a headless run is read, sent to and closed on headless, whatever host this runs on now
   case "$op" in read|send|close) hl_is "${1:-}" && h=headless ;; esac
   [ "$h" = headless ] || need_host

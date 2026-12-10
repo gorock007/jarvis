@@ -23,6 +23,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shlex
 import shutil
@@ -1136,27 +1137,28 @@ class SupTemp(Temp):
     def behave(self, **b):
         self.write(os.path.join(self.d, "behaviour.json"), json.dumps(b))
 
-    def env(self):
+    def env(self, host="fakeh"):
         env = {"PATH": "/usr/bin:/bin", "HOME": self.tmp, "LC_ALL": "C"}
         for k in context.CORE:
             env["JARVIS_CORE_" + k] = ""
         env.update(JARVIS_CORE_ROOT=self.root, JARVIS_CORE_ROOTP=self.root, JARVIS_CORE_OPEN="handoffs/OPEN.md",
                    JARVIS_CORE_JHOME=self.sjhome, JARVIS_CORE_LIB=str(LIB), JARVIS_CORE_TEAM_ROLE="lead",
-                   JARVIS_CORE_HOST="fakeh", JARVIS_LEAD_HANDOVER_READY_SEC="90")
+                   JARVIS_CORE_HOST=host, JARVIS_LEAD_HANDOVER_READY_SEC="90")
         return env
 
-    def start_sup(self, agent="agy", model="gemini-4-neon-high", effort="", step="0.5", protect=(), wait=True):
+    def start_sup(self, agent="agy", model="gemini-4-neon-high", effort="", step="0.5", protect=(), wait=True,
+                  terminal="jt-1", host="fakeh"):
         tm, ts = os.openpty()
         self.fds += [tm, ts]
         self.ts, self.tm = ts, tm
         self.attrs = termios.tcgetattr(ts)
-        argv = [PY, "-I", "-B", str(MAIN), "lead-supervisor", "run", "--terminal", "jt-1", "--agent", agent,
+        argv = [PY, "-I", "-B", str(MAIN), "lead-supervisor", "run", "--terminal", terminal, "--agent", agent,
                 "--model", model, "--effort", effort, "--step-sec", step]
         for p in protect:
             argv += ["--protect", str(p)]
         argv += ["--", PY, "-I", "-B", self.prep, self.d]
         err = open(os.path.join(self.tmp, "sup.err"), "ab")
-        p = subprocess.Popen(argv, stdin=ts, stdout=ts, stderr=err, env=self.env(), cwd=self.root, start_new_session=True)
+        p = subprocess.Popen(argv, stdin=ts, stdout=ts, stderr=err, env=self.env(host), cwd=self.root, start_new_session=True)
         err.close()
         self.sups.append(p)
         self.sup = p
@@ -2720,6 +2722,299 @@ class HookFenceTest(Temp):
         self.hook("prompt", JARVIS_ROLE="", TMUX_PANE="%2")
         self.assertEqual(Path(self.state, "sessions/%2").read_text().strip(), "test-session")
         self.assertEqual(Path(self.state, "session.json").read_bytes(), before)
+
+
+    def test_agy_working_releases_lead_lock_before_vision(self):
+        self.doc = live_owner("agy")
+        lead_state.write_atomic(self.owner_file(), lead_state.dumps(self.doc))
+        self.write(os.path.join(self.state, "lead.launch"), "agent: agy\nterminal: %1\ngeneration: 1\n")
+        self.env["JARVIS_LEAD_LAUNCHED_AGENT"] = "agy"
+        # Vision can take a second: it must never run while lead.lock is held
+        self.write(self.vision, '#!/bin/sh\nif [ -d %s ]; then echo held; else echo free; fi >> "$JARVIS_HOME/vision-lock"\n'
+                   'cat >> "$JARVIS_HOME/vision"\n' % shlex.quote(os.path.join(self.state, "lead.lock")), 0o755)
+        self.payload = {"conversationId": "agy-session", "invocationNum": 0, "lastUserInput": "Make it blue"}
+        self.hook("lead", "working", "agy", "1")
+        self.assertEqual(Path(self.jhome, "vision").read_text(), "Make it blue")
+        self.assertEqual(Path(self.jhome, "vision-lock").read_text(), "free\n")
+        self.assertEqual(Path(self.state, "lead.stamp").read_text().split()[1:], ["working", "generation:", "1"],
+                         "the stamp was written under the lock before Vision")
+        self.assertFalse(Path(self.state, "lead.lock").exists())
+
+    def test_headless_lead_is_its_jl_id_from_the_supervisor_environment(self):
+        jl = "jl-0123456789abcdef"
+        conf = os.path.join(self.root, "handoffs/jarvis.conf")
+        self.write(conf, Path(conf).read_text().replace("JARVIS_HOST=tmux", "JARVIS_HOST=headless"))
+        self.doc = dict(live_owner("claude"), host="headless", terminal=jl)
+        lead_state.write_atomic(self.owner_file(), lead_state.dumps(self.doc))
+        lead_state.write_atomic(os.path.join(lead_supervisor.run_dir(self.state), "supervisor.json"),
+                                lead_state.dumps(dict(self.doc["supervisor"], socket="unused", terminal=jl)))
+        self.write(os.path.join(self.state, "lead.launch"), "agent: claude\nterminal: %s\ngeneration: 1\n" % jl)
+        open_path = os.path.join(self.root, "handoffs/OPEN.md")
+        self.write(open_path, "# Open\nJarvis session: %s · claude/claude-opus-5-5\n" % jl)
+        del self.env["TMUX_PANE"]
+        self.env["JARVIS_LEAD_TERMINAL"] = jl
+        before = self.protected()
+        for env in [{"JARVIS_LEAD_TERMINAL": "jl-fedcba9876543210"}, {"JARVIS_LEAD_TERMINAL": "external"},
+                    {"JARVIS_LEAD_BOOT": "c" * 32}]:
+            for args in [("prompt",), ("lead", "stop", "claude", "1"), ("event", "stop")]:
+                self.hook(*args, **env)
+                self.assertEqual(self.protected(), before, (args, env))
+        self.hook("prompt")
+        session = json.loads(Path(self.state, "session.json").read_text())
+        self.assertEqual((session["terminal"], session["generation"]), (jl, 1))
+        self.hook("lead", "stop", "claude", "1")
+        self.assertEqual(Path(self.state, "lead.stamp").read_text().split()[1:], ["stop", "generation:", "1"])
+        self.hook("event", "stop")
+        self.assertIn("callback-event", Path(self.state, "lead.state").read_text(), "the early event branch bound it by its jl id")
+
+        def start(**over):
+            env = dict(self.env, JARVIS_LEAD_LAUNCHED_AGENT="claude", JARVIS_LEAD_AGENT="claude", **over)
+            return subprocess.run([BASH, self.jarvis, "start"], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  cwd=self.root, env=env, timeout=120)
+        self.write(open_path, "# Open\nJarvis session: external · claude/default\n")
+        r = start(JARVIS_LEAD_TERMINAL="jl-fedcba9876543210")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("can't claim it", r.stderr)
+        r = start()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(Path(open_path).read_text().splitlines()[1], "Jarvis session: %s · claude/claude-opus-5-5" % jl)
+
+
+# ---------------------------------------------------------------- the managed lead's terminal on each host
+
+FAKE_HOST = r"""#!/bin/sh
+n=${0##*/}
+printf '%s\n' "$n $*" >> "$FAKE_HOST_LOG"
+case "$n $1 $2" in
+  "superset terminals read") echo '{"text":"worker screen"}' ;;
+  "superset terminals send") echo '{"terminalId":"x","submitted":true}' ;;
+  "superset terminals list") echo '{"sessions":[]}' ;;
+  "ultron term get") echo '{"transport":"pty"}' ;;
+  "ultron term read") echo '{"screen":"worker screen"}' ;;
+  "ultron term list") echo '[]' ;;
+  "rex capture -b"|"tmux capture-pane -p") echo "worker screen" ;;
+esac
+exit 0
+"""
+HOSTS = {  # host: (its environment in the terminals the tests run in, the lead's id, a worker's id)
+    "rex": ({"REX_BLOCK": "block:0198aa-lead", "REX_SERVER": "unix:///nonexistent"}, "0198aa-lead", "0198aa-work"),
+    "superset": ({"SUPERSET_WORKSPACE_ID": "ws", "SUPERSET_TERMINAL_ID": "lead-t"}, "lead-t", "work-t"),
+    "tmux": ({"TMUX": "/nonexistent/tmux,1,0", "TMUX_PANE": "%1"}, "%1", "%7"),
+    "ultron": ({"ULTRON_SESSION_ID": "u-lead"}, "u-lead", "u-work"),
+}
+CREATE_CLOSE = re.compile(r"\b(create|close|clear|new|new-window|kill-pane|kill-window|respawn-pane|split-window|split)\b")
+
+
+class LeadHostTest(SupTemp):
+    """lib/hosts.sh's overlay through the real bin/jarvis: the managed lead's terminal is read
+    and typed into over its supervisor's socket, never through the host, whose fake binaries
+    (rex, superset, tmux, ultron) log every call; a worker's terminal still goes to the host; a
+    handover makes no host call and keeps every id. On headless the lead's jl-… id never
+    reaches the headless worker ops. The supervisors are real (fake CLI, fake prepare)."""
+
+    def setUp(self):
+        super().setUp()
+        shutil.copytree(TPL / "handoffs", Path(self.root) / "handoffs", dirs_exist_ok=True)
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        self.jarvis = os.path.join(self.root, "handoffs/bin/jarvis")
+        self.bin = os.path.join(self.tmp, "hostbin")
+        for n in ("rex", "superset", "tmux", "ultron"):
+            self.write(os.path.join(self.bin, n), FAKE_HOST, 0o755)
+        self.hlog = os.path.join(self.tmp, "host.log")
+
+    def conf(self, host):
+        self.write(os.path.join(self.root, "handoffs/jarvis.conf"),
+                   "JARVIS_HOST=%s\nJARVIS_LEAD_AGENT=agy\nJARVIS_AGY_QUOTA_REFRESH_MIN=0\n" % host)
+
+    def jv(self, *args, **env):
+        e = {"PATH": self.bin + ":" + os.environ["PATH"], "HOME": self.tmp, "JARVIS_HOME": self.sjhome, "LC_ALL": "C",
+             "FAKE_HOST_LOG": self.hlog, "JARVIS_SEND_CHECK_SEC": "0", "JARVIS_MODELS_REFRESH_H": "0"}
+        e.update(env)
+        return subprocess.run([BASH, self.jarvis] + list(args), cwd=self.root, env=e, text=True,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+
+    def host_log(self):
+        try:
+            with open(self.hlog) as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    def open_text(self, lead, worker, who="agy/gemini-4-neon-high"):
+        return ("# Open\nJarvis session: %s · %s\n## Running workers\n"
+                "- 2026-12-10 · w1 · codex/gpt · term %s · handoffs/briefs/x.md\n" % (lead, who, worker))
+
+    def to_claude(self):
+        rid = self.request()
+        self.assertTrue(self.rpc("prepare", request_id=rid, text="prepare the handover", idle=True)["sent"])
+        lead_state.update(self.state, lambda d: lead_state.mark_ready(d, rid, 1, "a" * 64, "b" * 64, time.time()))
+        self.assertTrue(self.rpc("handover", request_id=rid)["ok"])
+        self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2 accepted")
+
+    def host_case(self, host):
+        env, lead, worker = HOSTS[host]
+        self.conf(host)
+        self.write(self.open, self.open_text(lead, worker))
+        self.behave(gen2="accept")
+        self.start_sup(terminal=lead, host=host)
+        self.wait_state(lambda d: d["phase"] == "active", "active")
+        until(lambda: "ready gen 1" in self.rpc("read")["text"], what="the screen tail")
+
+        r = self.jv("read", lead, "20", **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("ready gen 1", r.stdout)
+        r = self.jv("send", lead, "hello there", **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        until(lambda: "hello there" in (self.fake("in", 1) or ""), what="a send over the socket")
+        r = self.jv("send", lead, "--keys", "y,enter", **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        until(lambda: "\ny\n" in (self.fake("in", 1) or ""), what="keys over the socket")
+        r = self.jv("send", lead, "--keys", "ctrl+c", **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        until(lambda: "INT" in (self.fake("sig", 1) or ""), what="ctrl+c as its byte")
+        self.assertEqual(self.jv("send", lead, "--keys", "nokey", **env).returncode, 2, "an unknown key sends nothing")
+        r = self.jv("_bridge", "host", "clear", lead, **env)  # the watcher's clear, whatever the host's own clear does
+        self.assertEqual(r.returncode, 0, r.stderr)
+        until(lambda: "/clear" in (self.fake("in", 1) or ""), what="the clear typed by the supervisor")
+        r = self.jv("read", worker, "5", **env)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "worker screen"), r.stderr)
+        self.assertIn(worker, self.host_log(), "a worker's terminal still goes to the host")
+
+        self.to_claude()
+        # the watcher's path keeps the overlay's exit code; jarvis send says why and exits 1
+        r = self.jv("_bridge", "host", "send", lead, "stale words", JARVIS_LEAD_EXPECT_GENERATION="1", **env)
+        self.assertEqual(r.returncode, lead_cli.HOST_MOVED, r.stderr)
+        r = self.jv("send", lead, "stale words", JARVIS_LEAD_EXPECT_GENERATION="1", **env)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("[generation]", r.stderr)
+        r = self.jv("send", lead, "fresh words", **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        until(lambda: "fresh words" in (self.fake("in", 2) or ""), what="a send to generation 2")
+        time.sleep(0.3)
+        self.assertNotIn("stale words", (self.fake("in", 1) or "") + (self.fake("in", 2) or ""), "never into another generation")
+        r = self.jv("read", lead, "20", **env)
+        self.assertIn("ready gen 2", r.stdout)
+        r = self.jv("_bridge", "host", "close", lead, **env)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("managed lead's terminal", r.stderr)
+
+        log = self.host_log()
+        self.assertNotIn(lead, log, "the lead's terminal never reached the host")
+        self.assertIsNone(CREATE_CLOSE.search(log), "no host create, close or clear: %s" % log)
+        with open(self.open) as f:
+            self.assertEqual(f.read(), self.open_text(lead, worker, "claude/claude-opus-5-5"), "the lead's and the worker's ids kept")
+        self.assertEqual(self.live_clis(), [2])
+
+    def test_rex(self):
+        self.host_case("rex")
+
+    def test_superset(self):
+        self.host_case("superset")
+
+    def test_tmux(self):
+        self.host_case("tmux")
+
+    def test_ultron(self):
+        self.host_case("ultron")
+
+    def test_a_stale_owner_leaves_its_terminal_to_the_host(self):
+        env, lead, worker = HOSTS["tmux"]
+        self.conf("tmux")
+        self.write(self.open, self.open_text(lead, worker))
+        p = self.start_sup(terminal=lead, host="tmux")
+        self.wait_state(lambda d: d["phase"] == "active", "active")
+        self.assertEqual(self.jv("_bridge", "host", "read", lead, "5", **env).returncode, 0)
+        self.assertNotIn(lead, self.host_log())
+        self.assertTrue(self.rpc("stop")["ok"])
+        self.wait_exit(p)
+        self.assertEqual(lead_state.load(self.state)["supervisor"], None, "active, its supervisor gone: stale")
+        r = self.jv("read", lead, "5", **env)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "worker screen"), r.stderr)
+        self.assertIn("capture-pane -p -J -t %s " % lead, self.host_log(), "a legacy lead's terminal again: the host's")
+
+    def test_headless_jl_never_reaches_the_headless_worker_ops(self):
+        jl, hl = "jl-0123456789abcdef", "hl-0123456789abcdef"
+        self.conf("headless")
+        self.write(os.path.join(self.root, "handoffs/bin/hosts/headless.sh"),
+                   'headless_read() { echo "HEADLESS read $*" >> "$FAKE_HOST_LOG"; echo "worker log"; }\n'
+                   'headless_send() { echo "HEADLESS send $*" >> "$FAKE_HOST_LOG"; }\n'
+                   'headless_close() { echo "HEADLESS close $*" >> "$FAKE_HOST_LOG"; }\n')
+        self.write(os.path.join(self.state, "runs", hl), "run: %s\nhost: headless\nstate: running\n" % hl)
+        for args, rc in [(("read", jl, "5"), lead_cli.HOST_GONE), (("send", jl, "hi"), 1),
+                         (("_bridge", "host", "send", jl, "hi"), lead_cli.HOST_GONE),
+                         (("_bridge", "host", "send", jl, "--keys", "esc"), lead_cli.HOST_GONE),
+                         (("_bridge", "host", "clear", jl), lead_cli.HOST_GONE), (("_bridge", "host", "close", jl), 1)]:
+            r = self.jv(*args)
+            self.assertEqual(r.returncode, rc, (args, r.stderr))
+        self.assertEqual(self.host_log(), "", "no managed lead: a jl id is refused, never a headless run")
+        bad = subprocess.run([PY, "-I", "-B", str(MAIN), "lead-supervisor", "run", "--terminal", "external", "--agent", "agy",
+                              "--model", "m", "--", PY, self.prep, self.d], env=self.env("headless"), cwd=self.root,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
+        self.assertEqual(bad.returncode, 2, bad.stderr)
+        self.assertIn("jl-<16 hex>", bad.stderr)
+        self.write(self.open, self.open_text(jl, hl))
+        self.start_sup(terminal=jl, host="headless")
+        self.wait_state(lambda d: d["phase"] == "active", "active")
+        until(lambda: "ready gen 1" in self.rpc("read")["text"], what="the screen tail")
+        r = self.jv("read", jl, "20")
+        self.assertIn("ready gen 1", r.stdout, r.stderr)
+        self.assertEqual(self.jv("send", jl, "hello headless").returncode, 0)
+        until(lambda: "hello headless" in (self.fake("in", 1) or ""), what="a send over the socket")
+        self.assertEqual(self.jv("read", hl, "5").stdout.strip(), "worker log")
+        self.assertEqual(self.jv("_bridge", "host", "read", "jl-fedcba9876543210", "5").returncode, lead_cli.HOST_GONE,
+                         "another jl id: refused")
+        r = self.jv("status")
+        self.assertIn("a managed lead with no terminal (%s)" % jl, r.stdout, r.stderr)
+        log = self.host_log()
+        self.assertEqual(log, "HEADLESS read %s 5\n" % hl, "only the worker's run went to headless")
+
+    def test_detach_registers_in_a_session_of_its_own(self):
+        jl = "jl-00000000000000aa"
+        argv = [PY, "-I", "-B", str(MAIN), "lead-supervisor", "run", "--detach", "--terminal", jl, "--agent", "agy",
+                "--model", "gemini-4-neon-high", "--step-sec", "0.5", "--", PY, "-I", "-B", self.prep, self.d]
+        r = subprocess.run(argv, env=self.env("headless"), cwd=self.root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, text=True, timeout=120)
+        m = re.search(r"pid ([0-9]+), terminal (\S+), log (.+)", r.stdout)
+        self.assertTrue(r.returncode == 0 and m, r.stdout + r.stderr)
+        pid, log = int(m.group(1)), m.group(3)
+        self.own(pid)
+        self.assertEqual(m.group(2), jl)
+        info = lead_supervisor.read_info(self.state)
+        self.assertEqual((info["pid"], info["terminal"]), (pid, jl), "registered before the command returned")
+        self.assertEqual(log, os.path.join(self.state, "launch/lead", info["boot_id"], "supervisor.log"))
+        self.assertEqual(os.getsid(pid), pid, "a new OS session")
+        self.assertNotEqual(os.getsid(pid), os.getsid(0))
+        if shutil.which("lsof"):
+            out = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "0", "-Fn"], stdout=subprocess.PIPE, text=True).stdout
+            self.assertIn("n/dev/null", out, "no input")
+        until(lambda: self.pid_of(1), what="generation 1")
+        until(lambda: "ready gen 1" in Path(log).read_text(errors="replace"), what="the lead's screen in its log")
+        self.assertEqual([n for n in os.listdir(os.path.join(self.state, "launch/lead")) if n.startswith("detach.")], [])
+        self.assertEqual(lead_state.load(self.state)["terminal"], jl)
+        again = subprocess.run(argv, env=self.env("headless"), cwd=self.root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True, timeout=120)
+        self.assertNotEqual(again.returncode, 0, again.stdout)
+        self.assertNotIn("runs detached", again.stdout)
+        self.assertEqual([n for n in os.listdir(os.path.join(self.state, "launch/lead")) if n.startswith("detach.")], [],
+                         "a supervisor that never registered leaves no log behind")
+        self.assertTrue(alive(pid), "the first one untouched")
+        self.assertTrue(self.rpc("stop")["ok"])
+        until(lambda: not lead_supervisor.procs.lstart_of(pid), what="the detached supervisor's exit")
+        self.assertIsNone(lead_state.load(self.state)["supervisor"])
+        self.assertEqual(subprocess.run(argv[:5] + ["run", "--detach", "--terminal", jl, "--agent", "agy", "--model", "m", "--", "x"],
+                                        env=self.env("tmux"), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, cwd=self.root, timeout=30).returncode, 2, "--detach: headless only")
+
+    def test_custom_host_without_lead_supervised_gets_a_diagnostic(self):
+        self.conf("mine")
+        self.write(os.path.join(self.root, "handoffs/bin/hosts/mine.sh"),
+                   'mine_self() { echo m-1; }\nmine_list() { echo m-1; }\nmine_read() { :; }\nmine_send() { :; }\n')
+        r = self.jv("lead")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("doesn't declare lead-supervised", r.stderr)
+        self.assertFalse(os.path.exists(self.owner_file()))
+        self.assertIsNone(lead_supervisor.read_info(self.state))
+        self.assertFalse(os.path.exists(os.path.join(self.d, "prep.log")), "nothing started")
 
 
 class SectionsTest(unittest.TestCase):

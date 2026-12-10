@@ -153,7 +153,7 @@ EOF
           ultron) actual=${ULTRON_SESSION_ID:-} ;;
           rex) actual=${REX_BLOCK:+${REX_BLOCK#block:}} ;;
           tmux) actual=${TMUX_PANE:-} ;;
-          headless) actual=external ;;
+          headless) actual=$(hook_lead_jl) ;;   # its logical jl-… id, from the supervisor's environment
           *) actual="" ;;
         esac
         hook_lead_fence "event-$k" claude "${JARVIS_LEAD_GENERATION:-}" "$actual"

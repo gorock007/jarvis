@@ -58,6 +58,7 @@ COMMANDS = {
     "lead-hook": ("lead_cli", "cmd_lead_hook"),
     "lead-projection": ("lead_cli", "cmd_lead_projection"),
     "lead-primary": ("lead_cli", "cmd_lead_primary"),
+    "lead-host": ("lead_cli", "cmd_lead_host"),
 }
 
 

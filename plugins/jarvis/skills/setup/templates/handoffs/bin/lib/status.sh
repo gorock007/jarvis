@@ -43,7 +43,7 @@ start_managed() {
   local me who
   [ -e "$STATE/lead-owner.json" ] || [ -L "$STATE/lead-owner.json" ] || return 1
   [ "${JARVIS_ROLE:-}" != worker ] || die "a worker can't start as Jarvis (JARVIS_ROLE=worker)"
-  if [ "$HOST" = headless ]; then me=external; else me=$(host self); fi
+  if [ "$HOST" = headless ]; then me=$(hook_lead_jl) || me=external; else me=$(host self); fi   # headless: its jl-… id
   [ -n "$me" ] || me=-
   who=$(core_py lead-start --terminal "$me") || exit 1
   [ -n "$who" ] || return 1
@@ -271,6 +271,7 @@ status_jarvis_terminal() {
 lead_status() {
   local a m e t idle why launched
   jarvis_external && echo "jarvis: external (headless host): no automatic wake, clear or reset; the watcher's alerts wait here until jarvis watch --ack"
+  ! jl_id "$(jarvis_terminal)" || echo "jarvis: a managed lead with no terminal ($(jarvis_terminal)): jarvis read, jarvis send and the watcher reach it through its supervisor"
   { [ -e "$STATE/lead-owner.json" ] || [ -L "$STATE/lead-owner.json" ]; } && core_py lead-handover --status --line 2>/dev/null
   case "${JARVIS_LEAD_AGENT:-claude}" in
     claude|agy|codex|opencode) ;;
@@ -299,7 +300,7 @@ lead_status() {
     "$(date -r "${t:-0}" +%H:%M 2>/dev/null || date -d "@${t:-0}" +%H:%M 2>/dev/null)" "$a" "${m:-?}" "$(lead_attr ADVICE)"
 }
 
-# jarvis lead [--print] [--force] [--primary | --recover]: Jarvis on its lead agent, in this
+# jarvis lead [--print] [--force] [--detach] [--primary | --recover]: Jarvis on its lead agent, in this
 # terminal, launched as JARVIS_AGENT_<cli> launches a worker, through its row's PREPARE
 # (lib/lead.sh): Jarvis's own hooks, which name this launch's generation, and the start prompt
 # that tells it it is Jarvis. --print writes a preview of the launch (handoffs/.jarvis/launch/
@@ -313,14 +314,18 @@ lead_status() {
 # opencode run as before: the agent's own launch script, exec'd here. A managed state left
 # behind doesn't change that: an active owner with no supervisor is stale, --primary archives
 # it, and a handover left unfinished is refused with what to run.
+# On headless a managed lead's terminal is a logical jl-… id (OPEN.md's row and host() name it,
+# lib/hosts.sh routes it to the supervisor); --detach runs that supervisor with no terminal at
+# all. A custom host that doesn't declare lead-supervised gets a diagnostic and nothing else.
 cmd_lead() {
-  local x print=0 force=0 primary=0 recover=0 a cli m e cmd why out d gen launch prompt me old
+  local x print=0 force=0 primary=0 recover=0 detach=0 a cli m e cmd why out d gen launch prompt me old
   for x; do
-    case "$x" in --print) print=1 ;; --force) force=1 ;; --primary) primary=1 ;; --recover) recover=1 ;;
-      *) die "usage: jarvis lead [--print] [--force] [--primary | --recover]" ;; esac
+    case "$x" in --print) print=1 ;; --force) force=1 ;; --primary) primary=1 ;; --recover) recover=1 ;; --detach) detach=1 ;;
+      *) die "usage: jarvis lead [--print] [--force] [--detach] [--primary | --recover]" ;; esac
   done
-  if [ $((primary + recover)) -gt 1 ] || { [ $print = 1 ] && [ $((primary + recover)) = 1 ]; }; then
-    die "usage: jarvis lead [--print] [--force] [--primary | --recover]"
+  if [ $((primary + recover)) -gt 1 ] || { [ $print = 1 ] && [ $((primary + recover + detach)) -ge 1 ]; } \
+     || { [ $detach = 1 ] && [ $recover = 1 ]; }; then
+    die "usage: jarvis lead [--print] [--force] [--detach] [--primary | --recover]"
   fi
   case "${JARVIS_LEAD_AGENT:-claude}" in
     claude|agy|codex|opencode) ;;
@@ -329,6 +334,11 @@ cmd_lead() {
   if [ $print = 0 ]; then
     [ -z "${CLAUDECODE:-}${ANTIGRAVITY_AGENT:-}${OPENCODE:-}${CODEX_THREAD_ID:-}${CODEX_SHELL:-}${JARVIS_LEAD_GENERATION:-}" ] && [ "${JARVIS_ROLE:-}" != worker ] \
       || die "this runs inside an agent: the user runs jarvis lead in a terminal of their own (--print shows the launch)"
+    # a custom host runs a managed lead only once it declares it can (lib/hosts.sh): never a guess
+    if ! lead_host_supervised && lead_managed "${JARVIS_LEAD_AGENT:-claude}"; then
+      die "host $HOST doesn't declare lead-supervised (${HOST}_lead_supervised in $BIN/hosts/$HOST.sh): a managed lead (agy, claude) needs a terminal whose id stays the same and workers in process sessions of their own. Nothing started; run it on Superset, Ultron, Rex, tmux or headless, or set JARVIS_LEAD_AGENT=codex or opencode"
+    fi
+    [ $detach = 0 ] || [ "$HOST" = headless ] || die "jarvis lead --detach is for the headless host (no terminal); on $HOST, run jarvis lead in the terminal the lead keeps"
     [ $recover = 0 ] || core_exec lead-supervisor recover
     if [ -e "$STATE/lead-owner.json" ] && core_py lead-supervisor rpc status >/dev/null 2>&1; then
       [ $primary = 0 ] || core_exec lead-handover --primary
@@ -352,6 +362,7 @@ cmd_lead() {
   a=$(lead_agent)
   [ "$a" != none ] || die "the last handover failed and no lead owns this checkout: jarvis handover --status shows it; jarvis handover --retry <id> or jarvis lead --primary"
   [ $primary = 0 ] || lead_managed "$a" || [ ! -e "$STATE/lead-owner.json" ] || die "jarvis lead --primary: $a doesn't run managed (agy and claude do)"
+  [ $detach = 0 ] || lead_managed "$a" || die "jarvis lead --detach: $a doesn't run managed (agy and claude do)"
   cli=$(lead_attr CLI "$a"); m=$(lead_model); e=$(lead_effort)
   if lead_managed "$a"; then
     [ -n "$m" ] || m=$(lead_attr DEFAULT_MODEL "$a")
@@ -368,8 +379,17 @@ cmd_lead() {
     fi
     need_host
     me=$(host self)
-    # headless: this plain terminal, with no id; the lead's start marks it external
-    [ "$HOST" = headless ] && me=external
+    # headless: this plain terminal, with no id. A managed lead gets a logical one, jl-<16 hex>,
+    # for as long as its owner state lasts (the last supervisor's, else a new one); an
+    # unmanaged one is external, as its start marks it
+    if [ "$HOST" = headless ]; then
+      me=external
+      if lead_managed "$a"; then
+        me=$(jq -r '.terminal // empty | strings' "$STATE/lead-owner.json" 2>/dev/null)
+        jl_id "$me" || me="jl-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+        jl_id "$me" || die "can't make a terminal id for the headless lead"
+      fi
+    fi
     [ -n "$me" ] || die "host $HOST gives no id for this terminal — run jarvis lead in a Superset terminal, an Ultron session, a Rex tab or a tmux pane"
     old=$(jarvis_terminal)
     if [ -n "$old" ] && [ "$old" != "$me" ] && host list | grep -qxF "$old"; then
@@ -378,7 +398,11 @@ cmd_lead() {
     if lead_managed "$a"; then
       # the supervisor runs this terminal from here: it claims or creates lead-owner.json and
       # runs _lead-prepare (lib/lead.sh's lead_prepare_job) for each generation's launch
-      core_exec lead-supervisor run --terminal "$me" --agent "$a" --model "$m" --effort "$e" -- "$BASH" "$(core_runner)" _lead-prepare
+      # --detach (headless): the supervisor in an OS session of its own, its log under
+      # launch/lead/<boot>/; this returns once it has registered
+      set -- --terminal "$me" --agent "$a" --model "$m" --effort "$e" -- "$BASH" "$(core_runner)" _lead-prepare
+      [ $detach = 0 ] || set -- --detach "$@"
+      core_exec lead-supervisor run "$@"
     fi
     gen="$(now)-$$-${RANDOM:-0}"
     launch="$STATE/launch/lead.sh"

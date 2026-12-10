@@ -41,7 +41,9 @@ import signal
 import socket
 import stat
 import struct
+import subprocess
 import sys
+import tempfile
 import termios
 import time
 import tty
@@ -62,6 +64,10 @@ DEDUPE = 64                    # request ids remembered
 CONN_SEC = 5.0                 # a client gets this long to send its request
 TICK = 0.25                    # the state machine's period
 SUN_PATH_MAX = 103             # macOS: sun_path is 104 bytes with its NUL (Linux 108)
+LOG_MAX = 1024 * 1024          # a detached supervisor's log (its lead's screen): emptied past this
+DETACH_SEC = 60.0              # jarvis lead --detach waits this long for the supervisor to register
+DETACH_SIZE = struct.pack("HHHH", 50, 200, 0, 0)  # a detached lead's PTY: no terminal to copy a size from
+_JL = re.compile(r"jl-[0-9a-f]{16}")
 RUN_DIR = "lead-run"
 LOCK = "lead-supervisor.lock"
 INFO = "supervisor.json"
@@ -783,7 +789,7 @@ class Supervisor:
 
     def __init__(self, state, checkout, open_, jhome, terminal, host, primary, prepare_argv, env=None,
                  stdin=0, stdout=1, step=STEP_SEC, ready_sec=90, protected=None, clock=time.time,
-                 job_sec=JOB_SEC):
+                 job_sec=JOB_SEC, log_max=None):
         self.state, self.checkout, self.open, self.jhome = state, checkout, open_, jhome
         self.terminal, self.host, self.primary = terminal, host, primary
         self.prepare_argv = list(prepare_argv)
@@ -791,6 +797,7 @@ class Supervisor:
         self.stdin, self.stdout, self.step, self.ready_sec = stdin, stdout, step, ready_sec
         self.protected = protected if protected is not None else (lambda: set())
         self.clock, self.job_sec = clock, job_sec
+        self.log_max = log_max       # detached: stdout is a log file, emptied past this size
         self.boot = secrets.token_hex(16)
         self.lock = LifetimeLock(state)
         self.child = None
@@ -1072,7 +1079,7 @@ class Supervisor:
         try:
             return fcntl.ioctl(self.stdin, termios.TIOCGWINSZ, b"\0" * 8)
         except OSError:
-            return None
+            return DETACH_SIZE if self.log_max else None
 
     # -------------------------------------------------- the transition, one tick at a time
 
@@ -1605,6 +1612,8 @@ class Supervisor:
             self.out.clear()
             return
         del self.out[:n]
+        if self.log_max and n:
+            with_suppress(_bound, self.stdout, self.log_max)
 
     def _write_child(self, c):
         try:
@@ -1708,6 +1717,12 @@ def _reap_wait(c, timeout=2.0):
     end = time.monotonic() + timeout
     while c.poll() is None and time.monotonic() < end:
         time.sleep(0.01)
+
+
+def _bound(fd, limit):
+    """A detached supervisor's log (O_APPEND) emptied once it passes limit: it stays bounded."""
+    if os.fstat(fd).st_size > limit:
+        os.ftruncate(fd, 0)
 
 
 def with_suppress(fn, *args):
@@ -1852,8 +1867,9 @@ def _protect(vals, ctx):
 
 
 def cmd_lead_supervisor(ctx, args):
-    """_core lead-supervisor run --terminal ID --agent A --model M [--effort E] [--step-sec N]
+    """_core lead-supervisor run [--detach] --terminal ID --agent A --model M [--effort E] [--step-sec N]
                                 [--protect PID]... -- PREPARE_ARGV...
+         (--detach, headless: in a new OS session, logged under launch/lead/<boot>/; back once registered)
        _core lead-supervisor recover [--step-sec N] [--protect PID]...
        _core lead-supervisor rpc ACTION [JSON]"""
     if not args or args[0] not in ("run", "recover", "rpc"):
@@ -1861,7 +1877,8 @@ def cmd_lead_supervisor(ctx, args):
     sub, args = args[0], args[1:]
     if sub == "rpc":
         return _cmd_rpc(ctx, args)
-    vals, rest = _opts(args, ("--terminal", "--agent", "--model", "--effort", "--step-sec", "--protect"))
+    vals, rest = _opts(args, ("--terminal", "--agent", "--model", "--effort", "--step-sec", "--protect", "--registered-fd",
+                              "--log"), ("--detach",))
     try:
         step = float(_one(vals, "--step-sec", str(STEP_SEC)))
     except ValueError:
@@ -1885,17 +1902,109 @@ def cmd_lead_supervisor(ctx, args):
         raise Die("lead-supervisor: %s" % e, REFUSED)
     if lead_state.supported_scope(ctx):
         raise Die(lead_state.supported_scope(ctx), REFUSED)
+    if ctx.host == "headless" and not _JL.fullmatch(terminal):
+        raise Die("lead-supervisor: on headless a managed lead's terminal is a jl-<16 hex> id, not %s" % terminal, USAGE)
+    if vals.get("--detach"):
+        if ctx.host != "headless":
+            raise Die("lead-supervisor: --detach is for the headless host", USAGE)
+        i = args.index("--detach")  # an option: before any "--"
+        return detach(ctx, args[:i] + args[i + 1:], terminal)
+    reg = _one(vals, "--registered-fd")
+    if reg is not None and not reg.isdigit():
+        raise Die("lead-supervisor: --registered-fd takes a descriptor", USAGE)
     sup = Supervisor(ctx.state, ctx.root, ctx.open, ctx.jhome, terminal, ctx.host or "none", (agent, model, effort), rest,
                      env=bridge.bridge_env(os.environ), step=step, ready_sec=lead_quota.Settings.from_ctx(ctx).ready_sec,
-                     protected=_protect(vals, ctx))
+                     protected=_protect(vals, ctx), log_max=LOG_MAX if reg is not None else None)
     try:
         gen = sup.start()
     except (SupervisorError, lead_state.StateError, lead_state.Conflict, lead_state.Busy) as e:
         raise Die("lead-supervisor: %s" % getattr(e, "msg", e), getattr(e, "code", REFUSED))
+    if reg is not None:
+        _registered(ctx, sup, int(reg), _one(vals, "--log"))
     try:
         return sup.run(gen)
     finally:
         sup.close()
+
+
+def detach(ctx, args, terminal):
+    """jarvis lead --detach: the same supervisor (args, less --detach) in a new OS session with
+    stdin /dev/null and stdout and stderr a log file, started from here; this returns 0 once it
+    has registered (socket open, owner state claimed, supervisor.json written), printing its
+    PID, terminal and log; else its log's tail and its exit status (one still unregistered at
+    DETACH_SEC is stopped: this started it)."""
+    launch = os.path.join(ctx.state, "launch", "lead")
+    try:
+        private_dir(os.path.join(ctx.state, "launch"))
+        private_dir(launch)
+    except SupervisorError as e:
+        raise Die("lead-supervisor: %s" % e.msg, REFUSED)
+    fd, pre = tempfile.mkstemp(prefix="detach.", suffix=".log", dir=launch)
+    r, w = os.pipe()
+    argv = [sys.executable, "-I", "-B", "-X", "utf8", os.path.join(os.path.dirname(os.path.abspath(__file__)), "__main__.py"),
+            "lead-supervisor", "run", "--registered-fd", str(w), "--log", pre] + list(args)
+    try:
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, cwd=ctx.root, start_new_session=True,
+                             pass_fds=(w,))
+    finally:
+        os.close(w)
+        os.close(fd)
+    got, end = b"", time.monotonic() + DETACH_SEC
+    try:
+        while not got.endswith(b"\n") and time.monotonic() < end:
+            if not select.select([r], [], [], 0.2)[0]:
+                continue
+            chunk = os.read(r, 4096)
+            if not chunk:
+                break
+            got += chunk
+    finally:
+        os.close(r)
+    m = re.fullmatch(r"registered ([0-9]+) ([0-9a-f]{32}) (.+)\n", got.decode("utf-8", "replace"))
+    if m and int(m.group(1)) == p.pid:
+        print("jarvis: the lead supervisor runs detached: pid %d, terminal %s, log %s" % (p.pid, terminal, m.group(3)))
+        print("jarvis: jarvis read %s and jarvis send %s reach its lead; it stops with its lead, or with "
+              "jarvis _core lead-supervisor rpc stop" % (terminal, terminal))
+        return OK
+    if p.poll() is None:  # ours, never registered: stopped by its PID
+        p.terminate()
+        try:
+            p.wait(10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+    try:
+        with open(pre, "rb") as f:
+            tail = f.read()[-4096:].decode("utf-8", "replace").strip()
+    except OSError:
+        tail = ""
+    with_suppress(os.unlink, pre)
+    if tail:
+        sys.stderr.write(tail + "\n")
+    raise Die("lead-supervisor: the detached supervisor didn't register (exit %s)" % p.returncode,
+              p.returncode if p.returncode and p.returncode > 0 else REFUSED)
+
+
+def _registered(ctx, sup, fd, pre):
+    """The detached supervisor, registered: its log moved under launch/lead/<boot>/ (older boots'
+    logs pruned to the newest 4), then "registered <pid> <boot> <log>" to the waiting parent."""
+    log = pre or "-"
+    if pre:
+        d = os.path.join(ctx.state, "launch", "lead", sup.boot)
+        try:
+            private_dir(d)
+            os.rename(pre, os.path.join(d, "supervisor.log"))
+            log = os.path.join(d, "supervisor.log")
+        except (SupervisorError, OSError):
+            pass
+        top = os.path.dirname(d)
+        old = sorted((n for n in os.listdir(top) if _BOOT.fullmatch(n) and n != sup.boot),
+                     key=lambda n: with_suppress(os.path.getmtime, os.path.join(top, n)) or 0)
+        for n in old[:-4]:
+            with_suppress(os.unlink, os.path.join(top, n, "supervisor.log"))
+            with_suppress(os.rmdir, os.path.join(top, n))
+    with_suppress(os.write, fd, ("registered %d %s %s\n" % (os.getpid(), sup.boot, log)).encode("utf-8", "surrogateescape"))
+    with_suppress(os.close, fd)
 
 
 def _cmd_rpc(ctx, args):
