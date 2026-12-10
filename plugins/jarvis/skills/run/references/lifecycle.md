@@ -301,7 +301,7 @@ see "Headless workers".
 | `min` | 90 | **Working minutes**: watcher ticks in which the worker's screen changed. A worker idle at its prompt, such as one waiting for answers, adds nothing. |
 | `usd` | 15 | An API-equivalent estimate of its transcripts, subagents included (list prices, not a bill) |
 | `ctx` | 600000 | The context of its last turn |
-| `tests` | 6 | Failed test runs, counted as `jarvis usage` counts them |
+| `tests` | 6 | Failed test runs, counted as `jarvis usage` counts them: a failed Bash call with a segment that starts with a test runner (`pytest`, `npm test`, `go test`, `make check`, a `*test*.sh` or `*_test.py` script…), wrappers such as `cd x &&`, `timeout`, `jarvis lock … --` or `bash` stripped; `shellcheck`, `bash -n`, `grep` or `cat` on a test file doesn't count |
 | `attempts` | 2 | Runs of one brief, in any state: a per-brief limit, checked at spawn |
 
 A brief overrides the defaults with a line in its header, above the first

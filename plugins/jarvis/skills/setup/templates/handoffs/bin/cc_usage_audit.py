@@ -39,7 +39,15 @@ LONG_CTX = 150_000      # the threshold /usage calls out
 RELOAD_TOKENS = 40_000  # a cache write this big mid-session means the context was rewritten
 CACHE_TTL_MIN = 60      # subscription prompt cache TTL (5 min on API keys / usage credits)
 WINDOW_H = 5
-DEFAULT_TEST_RE = r"test|pytest|vitest|jest|selftest|cargo test|go test"
+# A test runner, matched at the start of a command segment (see is_test_run); --test-regex replaces it.
+DEFAULT_TEST_RE = (r"(?:pytest|python3?\s+(?:-\S+\s+)*-m\s+(?:pytest|unittest)|(?:npx\s+)?(?:vitest|jest)"
+                   r"|(?:npm|pnpm|yarn|bun)\s+test|npm\s+run\s+test\S*|go\s+test|cargo\s+test|make\s+(?:test|check)"
+                   r"|(?:\S*/)?(?:[^\s/]*test[^\s/]*\.sh|[^\s/]*_test\.py|test_[^\s/]*\.py|selftest[^\s/]*))(?=\s|$)")
+SEGMENT_SPLIT_RE = re.compile(r"&&|\|\|?|;|\n")
+RUNNER_PREFIX_RE = re.compile(r"[({!]\s*|env\s+|[A-Za-z_]\w*=\S*\s+|timeout\s+(?:-\S+\s+)*\S+\s+"
+                              r"|(?:\S*/)?jarvis\s+lock\s+\S+\s+(?:--reuse\s+)?--\s+"
+                              r"|(?:\S*/)?bash\s+(?!-n\b)|python3?(?:\s+-I)?\s+(?!-)")
+NOT_RUNNER_RE = re.compile(r"(?:shellcheck|bash\s+-n|grep|rg|cat|sed|head|tail|ls|git)(?:\s|$)")
 WORKER_PROMPT_RE = re.compile(r"^You are a Jarvis worker")
 BRIEF_RE = re.compile(r"handoffs/briefs/([^\s\"'`]+\.md)")
 
@@ -50,6 +58,22 @@ BASH_CATEGORIES = [
     ("tests/build",     r"pytest|\bnpm (test|run)|pnpm|yarn|cargo (test|build)|go test|swift (build|test)|xcodebuild|\bmake\b|tsc\b"),
     ("read/search",     r"^\s*(cat|head|tail|sed -n|less|ls|find|grep|rg|wc)\b"),
 ]
+
+def is_test_run(command, runner_re):
+    """True when a Bash command runs a test runner: some segment of it (split on &&, ||, ;, |
+    and newlines) starts with a match of runner_re once wrappers such as `(`, `env VAR=x`,
+    `timeout N`, `jarvis lock <class> --`, `bash` or `python3 -I` are stripped. A segment that
+    starts with shellcheck, bash -n, grep, cat, git and the like never counts, whatever its
+    arguments, so reading or linting a test file isn't a test run."""
+    for seg in SEGMENT_SPLIT_RE.split(command or ""):
+        seg = seg.strip()
+        m = RUNNER_PREFIX_RE.match(seg)
+        while m and m.end():
+            seg = seg[m.end():].lstrip()
+            m = RUNNER_PREFIX_RE.match(seg)
+        if seg and not NOT_RUNNER_RE.match(seg) and runner_re.match(seg):
+            return True
+    return False
 
 def model_price(model, prices):
     m = re.sub(r"-\d{8}$", "", model or "")
@@ -332,7 +356,7 @@ def budget_read(path, st, prices, test_re):
             continue
         for c in m.get("content") or []:
             if (main_thread and isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "Bash"
-                    and c.get("id") and test_re.search((c.get("input") or {}).get("command", ""))):
+                    and c.get("id") and is_test_run((c.get("input") or {}).get("command", ""), test_re)):
                 tests.add(c["id"])
         cc = u.get("cache_creation") or {}
         w5, w1 = cc.get("ephemeral_5m_input_tokens", 0), cc.get("ephemeral_1h_input_tokens", 0)
@@ -402,7 +426,8 @@ def main():
     ap.add_argument("--redact", action="store_true", help="hide project names and prompt text (for screenshots)")
     ap.add_argument("--top", type=int, default=10, help="rows in top-N tables (default 10)")
     ap.add_argument("--test-regex", default=DEFAULT_TEST_RE,
-                    help="regex identifying test commands whose failed results are counted")
+                    help="regex for a test runner, matched at the start of each command segment; "
+                         "failed runs are counted")
     ap.add_argument("--json", action="store_true", help="print the aggregates as JSON instead of text")
     ap.add_argument("--now", help="ISO date/time standing for now (reproducible reports)")
     ap.add_argument("--lead-agent", help="the agent Jarvis runs on (its cost is unpriced unless claude)")
@@ -495,7 +520,7 @@ def main():
                  "last_t": meta["last_t"],
                  "failed_tests": sum(1 for c in meta["bash_calls"]
                                      if c["t"] >= since and c["t"] <= until and c["failed"] and
-                                     test_re.search(c["command"]))}
+                                     is_test_run(c["command"], test_re))}
             for r in rs:
                 r["session"] = s
                 r["kind"] = "subagent" if r["sidechain"] else "main"

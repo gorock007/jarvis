@@ -91,7 +91,13 @@ prompt_a = "You are a Jarvis worker. Read AGENTS.md, then do the task in handoff
 records = [user(prompt_a, stamp(minutes=50))]
 for i, (mins, ctx, cmd) in enumerate(((49, 12000, "bash eval/selftest.sh"),
                                       (45, 160000, "pytest -q"),
-                                      (40, 175000, "npm test"))):
+                                      (40, 175000, "npm test"),
+                                      (39, 175000, "shellcheck eval/selftest.sh"),
+                                      (38, 175000, "grep -n foo eval/x_test.py"),
+                                      (37, 175000, "bash -n eval/budgettest.sh"),
+                                      (36, 175000, "handoffs/bin/jarvis lock selftest --reuse -- /bin/bash eval/selftest.sh"),
+                                      (36, 175000, "cd x && python3 -m pytest -q"),
+                                      (36, 175000, "eval/selftest.sh 2>&1 | tail -40"))):
     tid = "tool-a-%s" % i
     records += [assistant("req-a-%s" % i, stamp(minutes=mins), ctx, (tid, cmd)),
                 result(tid, stamp(minutes=mins - 1))]
@@ -136,7 +142,7 @@ assert next(x for x in r["workers"] if x["brief"] == "gamma")["outcome"] == "los
 assert not next(x for x in r["workers"] if x["brief"] == "delta")["abandoned"]
 assert r["repeated_attempts"]["briefs"] == 1 and r["repeated_attempts"]["extra_sessions"] == 1
 assert r["repeated_attempts"]["extra_usd"] > 0
-assert r["failed_test_runs"] == [{"brief": "alpha", "session": "alpha-on", "count": 3}]
+assert r["failed_test_runs"] == [{"brief": "alpha", "session": "alpha-on", "count": 6}], r["failed_test_runs"]
 assert r["context_growth"]["worker_usd_above_150k_share"] > 0
 assert r["context_growth"]["peak_ctx_p90"] == 175000
 assert any(x["name"] == "beta" for x in r["stale_open_sessions"])
@@ -163,7 +169,7 @@ out=$(
 printf '%s' "$out" | grep -q '^API-equivalent estimate at list prices (not your subscription usage):' \
   && printf '%s' "$out" | grep -q '^subscription usage: 5h 42% · 7d 61%' \
   && printf '%s' "$out" | grep -q 'Most expensive briefs:' \
-  && printf '%s' "$out" | grep -q 'failed test runs (workers with 3+): alpha 3'; check "jarvis usage is the labelled one-screen report" $?
+  && printf '%s' "$out" | grep -q 'failed test runs (workers with 3+): alpha 6'; check "jarvis usage is the labelled one-screen report" $?
 printf '%s' "$out" | grep -q '^    wake-ups (this repo): no watcher log yet$'; check "jarvis usage says when there is no watcher log" $?
 printf '%s\n' "$out" | grep -q '^    claude · claude-sonnet-4-6 · worker: 2 runs started (3 observed, 0 open) · 1 merged · respawns 2 · median wall 15m · active n/a (incomplete) · hit budget 1 · \$[0-9.]*$' \
   && printf '%s\n' "$out" | grep -A1 '^    claude · claude-sonnet-4-6 · worker:' | grep -q '^      merges: clean 0 · corrected 1 (checks 1) · escalated 0 · respawned 0 · unrecorded 0 · handoffs: done 1, partial 0, blocked 0 · '
