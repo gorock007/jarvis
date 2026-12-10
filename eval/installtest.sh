@@ -188,7 +188,7 @@ only_listings; check "it called no agent CLI beyond tmux -V and opencode models"
 home_clean; check "it wrote nothing to the home folder (user config untouched)" $?
 no_paths; check "no local path in anything it wrote" $?
 J > "$tmp/help" 2>&1; [ $? = 2 ] && grep -q 'jarvis lead' "$tmp/help" && ! grep -q 're-run jarvis:setup' "$tmp/help"; check "handoffs/bin/jarvis with no arguments loads every lib file and prints its help" $?
-J lead --print >/dev/null 2>&1; [ $? = 1 ]; check "jarvis lead --print refuses a Claude lead, as it should" $?
+J lead --print > "$tmp/lp" 2>&1 && grep -q '^managed: ' "$tmp/lp" && grep -q 'command claude --settings' "$tmp/lp"; check "jarvis lead --print previews a managed Claude lead" $?
 echo '{}' | J hook prompt > "$tmp/hp" 2>&1 && [ ! -s "$tmp/hp" ]; check "jarvis hook prompt: exit 0, prints nothing" $?
 inst "$F" --yes; [ $RC = 1 ] && said "already set up"; check "a second run is refused" $?
 

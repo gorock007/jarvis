@@ -7,6 +7,7 @@ cmd_start() {
   [ -f "$OPEN" ] || [ -z "$TEAM_CONF" ] || open_new || die "can't write $OPEN"
   [ -f "$OPEN" ] || die "no $OPEN — run jarvis:setup first"
   need_host
+  start_managed "$@" && return
   # a non-Claude Jarvis: OPEN.md names its agent and model after the terminal id; Claude
   # Code here would be a second Jarvis the config doesn't run
   if ! lead_is_claude; then
@@ -30,6 +31,24 @@ cmd_start() {
   if ! lead_is_claude && lead_launch_stale; then
     if lead_lock; then lead_stamp unknown; lead_unlock; else lead_stamp unknown; fi
   fi
+  provider_start_binding
+  cmd_status
+}
+
+# A managed lead (lib/jarvis_core/lead_cli.py's lead-start): while its supervisor runs, only its
+# current generation, in its terminal, may start, and the row is "<terminal> · <agent>/<model>",
+# as the supervisor writes it at a handover; anyone else is refused, --force or not. 1: no
+# managed lead runs, jarvis start's own rules apply.
+start_managed() {
+  local me who
+  [ -e "$STATE/lead-owner.json" ] || [ -L "$STATE/lead-owner.json" ] || return 1
+  [ "${JARVIS_ROLE:-}" != worker ] || die "a worker can't start as Jarvis (JARVIS_ROLE=worker)"
+  if [ "$HOST" = headless ]; then me=external; else me=$(host self); fi
+  [ -n "$me" ] || me=-
+  who=$(core_py lead-start --terminal "$me") || exit 1
+  [ -n "$who" ] || return 1
+  open_set "Jarvis session" "$me · $who" || die "can't write $OPEN"
+  mkdir -p "$STATE"
   provider_start_binding
   cmd_status
 }
@@ -252,11 +271,12 @@ status_jarvis_terminal() {
 lead_status() {
   local a m e t idle why launched
   jarvis_external && echo "jarvis: external (headless host): no automatic wake, clear or reset; the watcher's alerts wait here until jarvis watch --ack"
+  { [ -e "$STATE/lead-owner.json" ] || [ -L "$STATE/lead-owner.json" ]; } && core_py lead-handover --status --line 2>/dev/null
   case "${JARVIS_LEAD_AGENT:-claude}" in
-    claude) return 0 ;;
-    agy|codex|opencode) ;;
+    claude|agy|codex|opencode) ;;
     *) echo "JARVIS_LEAD_AGENT=$JARVIS_LEAD_AGENT is not claude, agy, codex or opencode: Jarvis is treated as Claude, and jarvis lead won't start it"; return 0 ;;
   esac
+  case "$(lead_agent)" in claude|none) return 0 ;; esac   # the effective lead (lead-owner.json's when managed)
   a=$(lead_agent); m=$(lead_model); e=$(lead_effort)
   idle=$(jarvis_idle_min)
   printf 'jarvis: %s/%s%s · not counted toward the Claude caps%s\n' "$a" "${m:-(no model)}" "${e:+ $e}" "${idle:+ · idle $idle min}"
@@ -279,27 +299,57 @@ lead_status() {
     "$(date -r "${t:-0}" +%H:%M 2>/dev/null || date -d "@${t:-0}" +%H:%M 2>/dev/null)" "$a" "${m:-?}" "$(lead_attr ADVICE)"
 }
 
-# jarvis lead [--print] [--force]: Jarvis on JARVIS_LEAD_AGENT (agy, codex or opencode), in
-# this terminal, launched as JARVIS_AGENT_<cli> launches a worker, through its row's
-# PREPARE (lib/lead.sh): Jarvis's own hooks, which name this launch's generation, and
-# the start prompt that tells it it is Jarvis. --print writes a preview of the launch
-# (handoffs/.jarvis/launch/lead/preview, never the running one's files) and shows it;
-# --force skips only the check that agy has the jarvis plugin.
+# jarvis lead [--print] [--force] [--primary | --recover]: Jarvis on its lead agent, in this
+# terminal, launched as JARVIS_AGENT_<cli> launches a worker, through its row's PREPARE
+# (lib/lead.sh): Jarvis's own hooks, which name this launch's generation, and the start prompt
+# that tells it it is Jarvis. --print writes a preview of the launch (handoffs/.jarvis/launch/
+# lead/preview, never the running one's files) and shows it; --force skips only the check that
+# agy has the jarvis plugin.
+# agy and claude run managed (lead_managed): this terminal becomes the lead supervisor's
+# (lib/jarvis_core/lead_supervisor.py), which runs each generation's launch script in a PTY
+# and can replace it in place at a handover (jarvis handover). A supervisor already running
+# is reported, not doubled; --primary asks it for jarvis.conf's lead back (with none running,
+# that lead starts); --recover verifies and stops what a dead supervisor left. codex and
+# opencode run as before: the agent's own launch script, exec'd here.
 cmd_lead() {
-  local x print=0 force=0 a cli m e cmd why out d gen launch prompt me old
-  for x; do case "$x" in --print) print=1 ;; --force) force=1 ;; *) die "usage: jarvis lead [--print] [--force]" ;; esac; done
+  local x print=0 force=0 primary=0 recover=0 a cli m e cmd why out d gen launch prompt me old
+  for x; do
+    case "$x" in --print) print=1 ;; --force) force=1 ;; --primary) primary=1 ;; --recover) recover=1 ;;
+      *) die "usage: jarvis lead [--print] [--force] [--primary | --recover]" ;; esac
+  done
+  if [ $((primary + recover)) -gt 1 ] || { [ $print = 1 ] && [ $((primary + recover)) = 1 ]; }; then
+    die "usage: jarvis lead [--print] [--force] [--primary | --recover]"
+  fi
   case "${JARVIS_LEAD_AGENT:-claude}" in
-    claude) die "$H/jarvis.conf runs Jarvis on Claude Code (JARVIS_LEAD_AGENT=claude): the user opens Claude Code as usual. jarvis lead starts a Jarvis on agy, codex or opencode: set JARVIS_LEAD_AGENT there first" ;;
-    agy|codex|opencode) ;;
+    claude|agy|codex|opencode) ;;
     *) die "JARVIS_LEAD_AGENT=$JARVIS_LEAD_AGENT in $H/jarvis.conf: give claude, agy, codex or opencode" ;;
   esac
-  a=$(lead_agent); cli=$(lead_attr CLI); m=$(lead_model); e=$(lead_effort)
+  if [ $print = 0 ]; then
+    [ -z "${CLAUDECODE:-}${ANTIGRAVITY_AGENT:-}${OPENCODE:-}${CODEX_THREAD_ID:-}${CODEX_SHELL:-}${JARVIS_LEAD_GENERATION:-}" ] && [ "${JARVIS_ROLE:-}" != worker ] \
+      || die "this runs inside an agent: the user runs jarvis lead in a terminal of their own (--print shows the launch)"
+    [ $recover = 0 ] || core_exec lead-supervisor recover
+    if [ -e "$STATE/lead-owner.json" ] && core_py lead-supervisor rpc status >/dev/null 2>&1; then
+      [ $primary = 0 ] || core_exec lead-handover --primary
+      echo "jarvis: a managed lead already runs here ($(core_py lead-handover --status --line 2>/dev/null | head -n 1)): nothing started. jarvis lead --primary asks it for $H/jarvis.conf's lead back"
+      return 0
+    fi
+    if [ $primary = 1 ] && [ -e "$STATE/lead-owner.json" ]; then
+      core_py lead-primary || exit $?
+      lead_eff_init
+    fi
+  fi
+  a=$(lead_agent)
+  [ "$a" != none ] || die "the last handover failed and no lead owns this checkout: jarvis handover --status shows it; jarvis handover --retry <id> or jarvis lead --primary"
+  [ $primary = 0 ] || lead_managed "$a" || die "jarvis lead --primary: $a doesn't run managed (agy and claude do)"
+  cli=$(lead_attr CLI "$a"); m=$(lead_model); e=$(lead_effort)
+  if lead_managed "$a"; then
+    [ -n "$m" ] || m=$(lead_attr DEFAULT_MODEL "$a")
+    [ -n "$e" ] || e=$(lead_attr DEFAULT_EFFORT "$a")
+  fi
   why=$(lead_validate) || die "$why"
   cmd=$(agent_cmd "$cli") || die "no launch line for $cli: JARVIS_AGENT_$cli is empty"
   why=$(lead_instructions) || die "$why: a $a Jarvis reads its instructions from there. Re-run jarvis:setup (or its upgrade) to copy them"
   if [ $print = 0 ]; then
-    [ -z "${CLAUDECODE:-}${ANTIGRAVITY_AGENT:-}${OPENCODE:-}${CODEX_THREAD_ID:-}${CODEX_SHELL:-}" ] && [ "${JARVIS_ROLE:-}" != worker ] \
-      || die "this runs inside an agent: the user runs jarvis lead in a terminal of their own (--print shows the launch)"
     have "$cli" || die "no $cli on PATH: install it first"
     if [ "$a" = agy ] && [ $force = 0 ] && have jq && out=$(agy plugin list --json 2>/dev/null) \
        && ! printf '%s' "$out" | jq -e 'any(.[]?; .name == "jarvis" and .enabled != false)' >/dev/null 2>&1; then
@@ -314,6 +364,11 @@ cmd_lead() {
     if [ -n "$old" ] && [ "$old" != "$me" ] && host list | grep -qxF "$old"; then
       die "another Jarvis ($old) is still open — close it first, or ask it to; jarvis lead doesn't take it over"
     fi
+    if lead_managed "$a"; then
+      # the supervisor runs this terminal from here: it claims or creates lead-owner.json and
+      # runs _lead-prepare (lib/lead.sh's lead_prepare_job) for each generation's launch
+      core_exec lead-supervisor run --terminal "$me" --agent "$a" --model "$m" --effort "$e" -- "$BASH" "$(core_runner)" _lead-prepare
+    fi
     gen="$(now)-$$-${RANDOM:-0}"
     launch="$STATE/launch/lead.sh"
     # agy keeps its hooks where they always were; the others' files go in a folder per launch
@@ -322,6 +377,17 @@ cmd_lead() {
     gen=preview; d="$STATE/launch/lead/preview"; launch="$d/lead.sh"
   fi
   mkdir -p "$d" || die "can't make $d"
+  prompt="$(lead_role) run handoffs/bin/jarvis start, then tell the user what is open."
+  if lead_managed "$a"; then # --print: the managed launch script as the supervisor would run it
+    # shellcheck disable=SC2034 # read by lead_agent, lead_model and lead_effort
+    LEAD_EFF_AGENT=$a LEAD_EFF_MODEL=$m LEAD_EFF_EFFORT=$e
+    lead_write_launch "$d" "$gen" "$a" "$m" "$e" "$prompt" || die "can't write the launch for $a ($launch)"
+    printf 'JARVIS_MODEL=%s JARVIS_EFFORT=%s %s\n' "$m" "$e" "$launch"
+    printf 'managed: the lead supervisor runs it (this is the preview generation; a real one gets a folder of its own)\n'
+    sed 's/^/  /' "$launch"
+    printf 'prompt: %s\n' "$prompt"
+    return 0
+  fi
   # a subshell: a PREPARE that fails (it says why) leaves no launch script behind
   (
     echo "# written by jarvis lead: Jarvis on $a, in the terminal that ran it"
@@ -330,7 +396,6 @@ cmd_lead() {
     "$(lead_attr PREPARE)" "$ROOT/$d" "$gen" "$(tmux_sq "$ROOT/$BIN/jarvis")" || exit 1
     echo "$cmd"
   ) > "$launch.$$" && mv "$launch.$$" "$launch" || { rm -f "$launch.$$"; die "can't write the launch for $a ($launch)"; }
-  prompt="$(lead_role) run handoffs/bin/jarvis start, then tell the user what is open."
   if [ $print = 1 ]; then
     printf 'JARVIS_MODEL=%s JARVIS_EFFORT=%s sh %s\n' "$m" "$e" "$launch"
     sed 's/^/  /' "$launch"

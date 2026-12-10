@@ -409,10 +409,19 @@ class MainTest(Temp):
         p = subprocess.run([PY, "-I", "-B", str(MAIN), "lead-effective", "--json"], env=env, stdout=subprocess.PIPE)
         self.assertEqual(json.loads(p.stdout)["source"], "primary")
         for argv, code in ((["lead-supervisor"], 2), (["lead-supervisor", "run"], 2), (["lead-supervisor", "rpc", "nope"], 2),
-                           (["lead-supervisor", "rpc", "status"], 75), (["lead-supervisor", "recover"], 0)):
+                           (["lead-supervisor", "rpc", "status"], 75), (["lead-supervisor", "recover"], 0),
+                           (["lead-handover", "--status"], 0), (["lead-handover", "--bogus"], 2),
+                           (["lead-handover", "--to", "claude"], 1), (["lead-prepare"], 2), (["lead-prepare", "bind"], 2),
+                           (["lead-prepare", "check", "--request", "a" * 32], 0), (["lead-start", "--terminal", "t"], 0),
+                           (["lead-start"], 2), (["lead-projection"], 0), (["lead-primary"], 0)):
             p = subprocess.run([PY, "-I", "-B", str(MAIN)] + argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                stdin=subprocess.DEVNULL)
             self.assertEqual(p.returncode, code, (argv, p.stdout, p.stderr))
+        p = subprocess.run([PY, "-I", "-B", str(MAIN), "lead-handover", "--to", "claude"], env=dict(env, JARVIS_ROLE="worker"),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+        self.assertEqual((p.returncode, b"JARVIS_ROLE=worker" in p.stderr), (1, True), "a worker never hands the lead over")
+        p = subprocess.run([PY, "-I", "-B", str(MAIN), "lead-projection"], env=env, stdout=subprocess.PIPE)
+        self.assertEqual(p.stdout, b"", "no owner state: jarvis.conf's lead, nothing projected")
 
     def test_lightweight_command_imports_only_its_dependencies(self):
         handoff_file = self.path("handoff.md")

@@ -239,7 +239,9 @@ VLINE='Vision: this message was queued as feedback — if it states a reusable j
 echo "capture from an agy Jarvis (acceptance test 3)"
 (
   mkdir -p "$tmp/lead/bin" && cd "$tmp/lead" || exit 1
-  export FAKE_LOG="$tmp/lead.log" JARVIS_HOME="$tmp/jh-lead" PATH="$tmp/lead/bin:$PATH"
+  # a short JARVIS_HOME: an agy lead runs under the lead supervisor, whose socket path has a limit
+  jhl=$(mktemp -d /tmp/jl.XXXXXX) || exit 1; trap 'rm -rf "$jhl"' EXIT
+  export FAKE_LOG="$tmp/lead.log" JARVIS_HOME="$jhl" PATH="$tmp/lead/bin:$PATH"
   unset CLAUDECODE ANTIGRAVITY_AGENT OPENCODE CODEX_THREAD_ID CODEX_SHELL JARVIS_ROLE
   fails=0
   printf '#!/bin/sh\n[ "$1" = plugin ] && { printf "%%s\\n" "${FAKE_AGY_PLUGINS:-[]}"; exit 0; }\necho "agy $*" >> "$FAKE_LOG"\n' > bin/agy
@@ -250,9 +252,9 @@ echo "capture from an agy Jarvis (acceptance test 3)"
   echo a > a.txt; git add -A; git commit -qm init
   root=$(git rev-parse --show-toplevel)
   $J start >/dev/null && FAKE_AGY_PLUGINS='[{"name":"jarvis","enabled":true}]' $J lead >/dev/null 2>&1
-  hj=handoffs/.jarvis/launch/lead/.agents/hooks.json
+  ld=$(ls -d handoffs/.jarvis/launch/lead/m-1-* 2>/dev/null | head -n 1); hj=$ld/.agents/hooks.json   # a managed lead: a folder per generation
   [ -f "$hj" ] && ! jq -r '."jarvis-lead".PreInvocation[0].command' "$hj" | grep -q '/dev/null'; check "agy's PreInvocation callback now reads its payload (no </dev/null)" $?
-  lh() { (cd handoffs/.jarvis/launch/lead/.agents && sh -c "$(jq -r '."jarvis-lead".PreInvocation[0].command' hooks.json)"); } # as agy runs it
+  lh() { (cd "$ld/.agents" && sh -c "$(jq -r '."jarvis-lead".PreInvocation[0].command' hooks.json)"); } # as agy runs it
   pl() { jq --arg u "$1" --argjson n "${2:-0}" '.lastUserInput = $u | .invocationNum = $n' "$here/hook-payloads/agy-pre-invocation.json"; }
   kind() { awk '{print $2}' handoffs/.jarvis/lead.stamp 2>/dev/null; }
   cid=$(jq -r .conversationId "$here/hook-payloads/agy-pre-invocation.json")

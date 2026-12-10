@@ -89,7 +89,9 @@ EOT
     # watcher clears it with agy's /clear, and a 429 on its screen or in its Stop is loud
     (
       mkdir -p "$tmp/lead/bin" && cd "$tmp/lead" || exit 1
-      export FAKE_LOG="$tmp/lead.log" JARVIS_HOME="$tmp/jh-lead" PATH="$tmp/lead/bin:$PATH"
+      # a short JARVIS_HOME: an agy lead runs under the supervisor, whose socket path has a limit
+      jhl=$(mktemp -d /tmp/jl.XXXXXX) || exit 1; trap 'rm -rf "$jhl"' EXIT
+      export FAKE_LOG="$tmp/lead.log" JARVIS_HOME="$jhl" PATH="$tmp/lead/bin:$PATH"
       unset CLAUDECODE ANTIGRAVITY_AGENT OPENCODE CODEX_THREAD_ID CODEX_SHELL JARVIS_ROLE
       cat > bin/agy <<'EOT'
 #!/bin/sh
@@ -98,9 +100,13 @@ echo "agy $*" >> "$FAKE_LOG"
 EOT
       chmod +x bin/agy
       git init -q; cp -R "$tpl/handoffs" .; sed -e 's/{{MAX_CLAUDE}}/3/' -e 's/{{AMBER}}/50/' -e 's/{{RED}}/75/' "$tpl/handoffs/jarvis.conf" > handoffs/jarvis.conf
-      printf '%s\n' JARVIS_BATCH_SEC=0 JARVIS_AMBER_GLOBAL=4 >> handoffs/jarvis.conf
+      printf '%s\n' JARVIS_BATCH_SEC=0 JARVIS_AMBER_GLOBAL=4 JARVIS_AGY_QUOTA_REFRESH_MIN=0 >> handoffs/jarvis.conf   # status's background agy -p /quota would race the checks that agy never ran
       echo a > a.txt; git add -A; git commit -qm init
-      $J lead --print >/dev/null 2>&1; [ $? = 1 ]; check "lead=claude: jarvis lead refuses (it starts only an agy Jarvis)" $?
+      out=$($J lead --print 2>&1) && printf '%s' "$out" | grep -q '^managed: ' && grep -q "^  command claude --settings '.*/launch/lead/preview/claude-settings.json' --dangerously-skip-permissions" handoffs/.jarvis/launch/lead/preview/lead.sh \
+        && grep -q 'export JARVIS_AGENT=.claude. JARVIS_MODEL=.claude-opus-5-5. JARVIS_EFFORT=.high.' handoffs/.jarvis/launch/lead/preview/lead.sh \
+        && jq -e '.hooks | (.UserPromptSubmit[0].hooks[0].command | test("hook lead working claude preview")) and (.Stop[0].hooks[0].command | test("hook lead stop claude preview")) and (.SessionEnd[0].hooks[0].command | test("hook lead unknown claude preview"))' handoffs/.jarvis/launch/lead/preview/claude-settings.json >/dev/null \
+        && [ ! -e handoffs/.jarvis/lead-owner.json ] && [ ! -e handoffs/.jarvis/lead.launch ]
+      check "lead=claude: jarvis lead --print previews a managed Claude (its own settings hooks, opus/high), and owns nothing" $?
       $J hook lead stop < "$here/hook-payloads/agy-stop.json"; [ ! -e handoffs/.jarvis/lead.stamp ]; check "…and jarvis hook lead writes nothing" $?
       echo 'JARVIS_LEAD_AGENT=agy' >> handoffs/jarvis.conf
       $J start >/dev/null && grep -qx 'Jarvis session: jarvis-t · agy/gemini-4-neon-high' handoffs/OPEN.md; check "lead=agy: start records the terminal, agent and model in OPEN.md" $?
@@ -111,12 +117,14 @@ EOT
       out=$($J spawn handoffs/briefs/l4.md 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q '3 running Claude worker(s) (Jarvis runs on agy)'; check "…a fourth is refused, and the message says why" $?
       out=$($J lead 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'agy has no jarvis plugin' && ! grep -q '^agy -' "$FAKE_LOG"; check "jarvis lead: refused while agy lacks the jarvis plugin" $?
       FAKE_AGY_PLUGINS='[{"name":"jarvis","enabled":true}]' $J lead >/dev/null 2>&1
-      grep -F -- "agy --add-dir $(git rev-parse --show-toplevel)/handoffs/.jarvis/launch/lead --settings {\"trustedWorkspaces\":[\"" "$FAKE_LOG" \
+      ld=$(ls -d handoffs/.jarvis/launch/lead/m-1-*)   # a managed lead: a folder per generation
+      grep -F -- "agy --add-dir $(git rev-parse --show-toplevel)/$ld --settings {\"trustedWorkspaces\":[\"" "$FAKE_LOG" \
         | grep -F -- '--dangerously-skip-permissions --model gemini-4-neon-high -i You are Jarvis, on agy' | grep -q 'run handoffs/bin/jarvis start' \
         && ! grep '^agy ' "$FAKE_LOG" | grep -q -- '--effort' \
-        && jq -e '."jarvis-lead" | (.PreInvocation[0].command | test("hook lead working")) and (.Stop[0].command | test("hook lead stop"))' handoffs/.jarvis/launch/lead/.agents/hooks.json >/dev/null
-      check "…with it: agy with Jarvis's hooks dir, session trust, the model (its effort in the id) and the start prompt" $?
-      lh() { (cd handoffs/.jarvis/launch/lead/.agents && sh -c "$(jq -r --arg e "$1" '."jarvis-lead"[$e][0].command' hooks.json)"); } # run one, as agy does
+        && jq -e '."jarvis-lead" | (.PreInvocation[0].command | test("hook lead working agy 1")) and (.Stop[0].command | test("hook lead stop agy 1"))' "$ld/.agents/hooks.json" >/dev/null \
+        && jq -e '.phase == "active" and .active.agent == "agy" and .active.generation == 1 and .supervisor == null' handoffs/.jarvis/lead-owner.json >/dev/null
+      check "…with it: agy under the supervisor (gone with it), its hooks dir for generation 1, session trust, the model and the start prompt" $?
+      lh() { (cd "$ld/.agents" && sh -c "$(jq -r --arg e "$1" '."jarvis-lead"[$e][0].command' hooks.json)"); } # run one, as agy does
       lh PreInvocation </dev/null && grep -q ' working$' handoffs/.jarvis/lead.stamp && $J status | grep -qx 'jarvis: agy/gemini-4-neon-high · not counted toward the Claude caps · idle 0 min'
       check "its PreInvocation hook stamps working; status shows it idle 0 min" $?
       lh Stop < "$here/hook-payloads/agy-stop.json" && grep -q ' stop$' handoffs/.jarvis/lead.stamp; check "…its Stop hook stamps stop" $?
@@ -249,7 +257,7 @@ EOF
         export JARVIS_HOME="$tmp/jh-ld-$1"
       }
 
-      grep -c '^JARVIS_LEAD_CLI_' "$tpl/handoffs/bin/lib/lead.sh" | grep -qx 3; check "lead table: exactly three non-Claude rows" $?
+      grep -c '^JARVIS_LEAD_CLI_' "$tpl/handoffs/bin/lib/lead.sh" | grep -qx 4; check "lead table: exactly four rows (three non-Claude, and Claude for a managed lead)" $?
       mkrepo typo JARVIS_LEAD_AGENT=gemini
       out=$($J status 2>&1); printf '%s' "$out" | grep -q 'JARVIS_LEAD_AGENT=gemini is not claude, agy, codex or opencode: Jarvis is treated as Claude' \
         && printf '%s' "$out" | grep -q '^claude sessions:'; check "lead=unknown: status warns and counts it as Claude" $?
@@ -437,6 +445,7 @@ EOF
       fi
 
       mkrepo agy JARVIS_LEAD_AGENT=agy; $J start >/dev/null
+      jhl=$(mktemp -d /tmp/jl.XXXXXX) || exit 1; trap 'rm -rf "$jhl"' EXIT; export JARVIS_HOME="$jhl"   # the supervisor's socket: a short path
       $J lead >/dev/null 2>&1; grep '^agy ' "$FAKE_LOG" | grep -q -- '--dangerously-skip-permissions' && ! grep '^agy ' "$FAKE_LOG" | grep -q -- '--mode accept-edits'
       check "lead=agy, PERMISSIONS=full: skip-permissions" $?
       : > "$FAKE_LOG"; echo JARVIS_LEAD_PERMISSIONS=ask >> handoffs/jarvis.conf; $J lead >/dev/null 2>&1
@@ -444,10 +453,136 @@ EOF
       printf '%s\n' JARVIS_LEAD_PERMISSIONS=sometimes >> handoffs/jarvis.conf; out=$($J lead 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'full or ask'; check "…anything else refuses" $?
       printf '%s\n' JARVIS_LEAD_PERMISSIONS=full JARVIS_LEAD_EFFORT=high >> handoffs/jarvis.conf; out=$($J lead 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'takes no effort setting'; check "…an agy Jarvis takes no effort" $?
       echo JARVIS_LEAD_EFFORT= >> handoffs/jarvis.conf; : > "$FAKE_LOG"; $J lead >/dev/null 2>&1; g=$(gen)
-      sh -c "$(jq -r '."jarvis-lead".PreInvocation[0].command' handoffs/.jarvis/launch/lead/.agents/hooks.json)"; [ "$(kind)" = working ]
+      sh -c "$(jq -r '."jarvis-lead".PreInvocation[0].command' handoffs/.jarvis/launch/lead/m-"$g"-*/.agents/hooks.json)"; [ "$(kind)" = working ]
       $J hook lead stop < "$here/hook-payloads/agy-stop.json"; [ "$(kind)" = working ]; check "agy: the old one-argument hook is dropped once a launch is recorded" $?
       FAKE_SCREEN=$(printf 'Model unavailable\n\033[2KRESOURCE_EXHAUSTED (code 429)\n>') $J watch --once >/dev/null; grep -qx 'source: screen' handoffs/.jarvis/lead-limit
       check "watch: an erase-line escape right before agy's 429 on its screen still raises the limit" $?
+    ) 2>&1
+
+    # Managed leads: agy and Claude under the lead supervisor (lib/jarvis_core/lead_supervisor.py),
+    # started by jarvis lead in this "terminal" and handed over in place through jarvis handover:
+    # agy -> Claude -> agy -> Claude with --to (each outgoing lead's own --exec, each incoming
+    # one's --accept), then jarvis lead --primary back to agy through the grace deadline (the
+    # handover written from OPEN.md). The fakes run what is typed into their PTY as !<command>,
+    # log their argv and lead environment, and fail loudly on any other call. The checkout's
+    # path has a space, quotes, a # and a $.
+    (
+      unset CLAUDECODE ANTIGRAVITY_AGENT OPENCODE CODEX_THREAD_ID CODEX_SHELL JARVIS_ROLE CLAUDE_CODE_SESSION_ID
+      jhl=$(mktemp -d /tmp/jl.XXXXXX) || exit 1   # short: the supervisor's socket path has a limit
+      fd="$tmp/mg-fake"; mkdir -p "$fd/bin"; sup=""
+      # this block's own processes only: the supervisor it started (its TERM stops its child), then
+      # any fake still alive, by the PID it wrote and only while that PID still runs our fake
+      trap 'if [ -n "$sup" ]; then kill -TERM "$sup" 2>/dev/null; wait "$sup" 2>/dev/null; fi
+        for f in "$fd"/pid-*; do p=$(cat "$f" 2>/dev/null) && ps -p "$p" -o command= 2>/dev/null | grep -q "$fd/bin/" && kill -KILL "$p" 2>/dev/null; done
+        rm -rf "$jhl"' EXIT
+      export JARVIS_HOME="$jhl" FAKE_DIR="$fd" PATH="$fd/bin:$PATH" FAKE_LOG="$tmp/mg.log"
+      cat > "$fd/bin/agy" <<'EOT'
+#!/bin/sh
+# a fake agy or claude for a managed lead
+n=${0##*/}
+case "$n ${1:-}" in "agy plugin") printf '[{"name":"jarvis","enabled":true}]\n'; exit 0 ;; esac
+[ -n "${JARVIS_LEAD_GENERATION:-}" ] || { echo "UNEXPECTED $n $*" >> "$FAKE_DIR/unexpected"; exit 99; }
+g=$JARVIS_LEAD_GENERATION
+for a; do printf '%s\n' "$a"; done > "$FAKE_DIR/$n-$g.argv"
+env | grep -E '^(JARVIS_ROLE|JARVIS_LEAD_[A-Z_]*|JARVIS_AGENT|CLAUDECODE|CLAUDE_CODE_SESSION_ID|ANTIGRAVITY_AGENT)=' | sort > "$FAKE_DIR/$n-$g.env"
+case "$*" in *"handover --accept "*)
+  [ "$n" != claude ] || export CLAUDE_CODE_SESSION_ID="fake-sess-$g"
+  rid=$(printf '%s' "$*" | sed -n 's/.*handover --accept \([0-9a-f]*\).*/\1/p')
+  handoffs/bin/jarvis handover --accept "$rid" > "$FAKE_DIR/accept-$g" 2>&1; echo "rc=$?" >> "$FAKE_DIR/accept-$g" ;;
+esac
+echo $$ > "$FAKE_DIR/pid-$g"
+while IFS= read -r line; do
+  case "$line" in '!'*) sh -c "${line#!}" >> "$FAKE_DIR/out-$g" 2>&1; echo "rc=$?" >> "$FAKE_DIR/out-$g" ;; esac
+done
+EOT
+      chmod +x "$fd/bin/agy"; cp "$fd/bin/agy" "$fd/bin/claude"
+      r="$tmp/mg o'q\"#\$x/repo"; mkdir -p "$r" && cd "$r" || exit 1
+      git init -q; cp -R "$tpl/handoffs" .; sed -e 's/{{MAX_CLAUDE}}/3/' -e 's/{{AMBER}}/50/' -e 's/{{RED}}/75/' "$tpl/handoffs/jarvis.conf" > handoffs/jarvis.conf
+      printf '%s\n' JARVIS_LEAD_AGENT=agy JARVIS_AGY_QUOTA_REFRESH_MIN=0 JARVIS_LEAD_HANDOVER_GRACE_SEC=10 >> handoffs/jarvis.conf
+      echo a > a.txt; git add -A; git commit -qm init
+      now=$(date +%s)   # both agents fresh and healthy, an intact (empty) provider ledger: the target checks pass
+      echo "{\"five_hour\":{\"used_percentage\":10,\"resets_at\":$((now + 3600))},\"seven_day\":{\"used_percentage\":10,\"resets_at\":$((now + 86400))},\"ts\":$now}" > "$JARVIS_HOME/usage.json"
+      printf '{"schema":1,"ts":%s,"gemini":{"five_hour":{"remaining_pct":80,"resets":null},"weekly":{"remaining_pct":80,"resets":null}}}\n' "$now" > "$JARVIS_HOME/agy-quota.json"
+      mkdir -m 700 -p "$JARVIS_HOME/telemetry" && : > "$JARVIS_HOME/telemetry/events.jsonl"
+      root=$(git rev-parse --show-toplevel); S=handoffs/.jarvis
+      send() { $J _core lead-supervisor rpc send "$(jq -cn --arg t "$1" '{text: $t, enter: true}')" >/dev/null; }
+      body() { { echo '# Lead handover'; for h in 'Current objective' 'User decisions and authorization' 'Work completed and evidence' \
+          'Next actions in order' 'Running workers and ownership' 'Pending questions and external actions' 'Files and unfinished changes' \
+          'Processes and long-running operations' 'Recovery limits'; do printf '## %s\n%s\n' "$h" "$1"; done; } > "$S/lead body #\$x.md"; }
+      # the outgoing lead's whole handover, typed into generation $1: the request, then --exec twice (the second a
+      # duplicate), its body at a path with a space, a # and a $
+      handover() { body "$3"; send '!rid=$(handoffs/bin/jarvis handover --to '"$2"' | sed -n "s/^handover \([0-9a-f]*\) requested.*/\1/p") && echo "rid=$rid" && handoffs/bin/jarvis handover --exec "$rid" --body "handoffs/.jarvis/lead body #\$x.md" && handoffs/bin/jarvis handover --exec "$rid" --body "handoffs/.jarvis/lead body #\$x.md"'; }
+      accepted() { wait_until 40 grep -sqx rc=0 "$fd/accept-$1" && wait_until 10 jq -e --argjson g "$1" '.phase == "active" and .active.generation == $g' $S/lead-owner.json >/dev/null; }
+      st() { $J handover --status --json | jq -r "$1"; }
+
+      : > "$FAKE_LOG"; $J lead --print > "$tmp/mg-print" 2>&1 && grep -q '^managed: ' "$tmp/mg-print" && [ -f $S/launch/lead/preview/lead.sh ] \
+        && [ ! -e $S/lead-owner.json ] && [ ! -e $S/lead.launch ] && ! ls -d $S/launch/lead/m-* >/dev/null 2>&1 && [ ! -e "$fd/unexpected" ]
+      check "managed lead --print: preview files only (no owner state, no lead.launch, no generation folder), nothing run" $?
+
+      CLAUDE_CODE_SESSION_ID=stale-sid $J lead > "$tmp/mg-sup" 2>&1 &
+      sup=$!
+      wait_until 20 test -s "$fd/pid-1"
+      d1=$(ls -d $S/launch/lead/m-1-*)
+      [ "$(sed -n 2p "$fd/agy-1.argv")" = "$root/$d1" ] && [ "$(sed -n 1p "$fd/agy-1.argv")" = --add-dir ] \
+        && [ "$(sed -n 4p "$fd/agy-1.argv")" = "$(jq -cn --arg r "$root" '{trustedWorkspaces: [$r]}')" ] \
+        && grep -qx -- --dangerously-skip-permissions "$fd/agy-1.argv" && grep -qx gemini-4-neon-high "$fd/agy-1.argv" \
+        && tail -n 1 "$fd/agy-1.argv" | grep -q '^You are Jarvis, on agy.*run handoffs/bin/jarvis start' \
+        && grep -qx JARVIS_ROLE=lead "$fd/agy-1.env" && grep -qx JARVIS_LEAD_GENERATION=1 "$fd/agy-1.env" && ! grep -q CLAUDE_CODE_SESSION_ID "$fd/agy-1.env" \
+        && [ "$(stat -c %a "$d1" 2>/dev/null || stat -f %Lp "$d1")" = 700 ]
+      check "jarvis lead (agy, managed): generation 1 in its own folder, exact arguments in a path with quotes, # and \$, no inherited session id" $?
+      out=$($J lead 2>&1); [ $? = 0 ] && printf '%s' "$out" | grep -q 'a managed lead already runs here' && [ "$(ls "$fd"/pid-* | wc -l | tr -d ' ')" = 1 ] \
+        && [ "$(st .supervisor.pid)" = "$(jq -r .supervisor.pid $S/lead-owner.json)" ]
+      check "…a second jarvis lead reports the running supervisor and starts nothing" $?
+      send '!handoffs/bin/jarvis start >/dev/null'
+      wait_until 10 grep -qx 'Jarvis session: jarvis-t · agy/gemini-4-neon-high' handoffs/OPEN.md; check "…its own jarvis start writes the row as the supervisor writes it" $?
+      out=$($J start --force 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q -- '--force included' && grep -qx 'Jarvis session: jarvis-t · agy/gemini-4-neon-high' handoffs/OPEN.md
+      check "…jarvis start --force from anyone else can't take the managed lead" $?
+      out=$(JARVIS_ROLE=worker $J handover --to claude 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'JARVIS_ROLE=worker' && [ "$(st .phase)" = active ]
+      check "…a worker's jarvis handover is refused" $?
+
+      echo '{"session_id":"agy-was-here"}' > $S/session.json
+      handover 1 claude 'Ship the parser.'
+      accepted 2; check "handover --to claude from agy: the old lead's --exec, the stop, generation 2 launched, its --accept" $?
+      rid=$(sed -n 's/^rid=//p' "$fd/out-1")
+      d2=$(ls -d $S/launch/lead/m-2-*); ho="$S/handovers/$rid/handover.md"
+      grep -qx 'Jarvis session: jarvis-t · claude/claude-opus-5-5' handoffs/OPEN.md && grep -c 'already ready with this content' "$fd/out-1" | grep -qx 1 \
+        && [ "$(st '.effective.agent + " " + .effective.model + " " + (.effective.generation|tostring)')" = 'claude claude-opus-5-5 2' ] \
+        && [ "$(jq -r .active.native_session $S/lead-owner.json)" = fake-sess-2 ] && [ -f "$S/handovers/$rid/request.json" ]
+      check "…OPEN's row is claude's, --exec twice is one handover, the session --accept bound, the request archived" $?
+      [ "$(sed -n 1p "$fd/claude-2.argv")" = --settings ] && [ "$(sed -n 2p "$fd/claude-2.argv")" = "$root/$d2/claude-settings.json" ] \
+        && grep -qx -- --dangerously-skip-permissions "$fd/claude-2.argv" && grep -qx claude-opus-5-5 "$fd/claude-2.argv" && grep -qx high "$fd/claude-2.argv" \
+        && tail -n 1 "$fd/claude-2.argv" | grep -q "^You are Jarvis, on claude (a handover from agy made you the lead in this terminal).*Your first command, before anything else: handoffs/bin/jarvis handover --accept $rid\. .*$ho" \
+        && jq -e '.hooks | (.UserPromptSubmit[0].hooks[0].command | test("hook lead working claude 2$")) and (.Stop[0].hooks[0].command | test("hook lead stop claude 2$"))' "$d2/claude-settings.json" >/dev/null \
+        && grep -qx "JARVIS_LEAD_REQUEST=$rid" "$fd/claude-2.env" && ! grep -q CLAUDE_CODE_SESSION_ID "$fd/claude-2.env" && ! grep -q '^CLAUDECODE' "$fd/claude-2.env"
+      check "…claude: its settings hooks for generation 2, opus/high, the prompt: --accept first, then the handover file; no session id carried" $?
+      grep -qx 'mode: graceful' "$ho" && grep -A1 -x '## Current objective' "$ho" | grep -qx 'Ship the parser.' \
+        && [ ! -e $S/session.json ] && grep -q agy-was-here "$d2/previous/session.json" && grep -qx 'generation: 1' "$d2/previous/lead.launch" \
+        && grep -qx 'agent: claude' $S/lead.launch && grep -qx 'generation: 2' $S/lead.launch && [ -f "$d1/.agents/hooks.json" ]
+      check "…projections: the old ones archived in generation 2's folder (session.json no longer live), generation 1's folder kept" $?
+
+      handover 2 agy 'Back to agy.'
+      accepted 3; check "handover --to agy from claude: generation 3 accepted" $?
+      grep -qx 'Jarvis session: jarvis-t · agy/gemini-4-neon-high' handoffs/OPEN.md && [ "$(st .effective.agent)" = agy ] \
+        && tail -n 1 "$fd/agy-3.argv" | grep -q 'You are Jarvis, on agy (a handover from claude' && [ ! -e "$fd/claude-2.unexpected" ] \
+        && ! ps -p "$(cat "$fd/pid-2")" >/dev/null 2>&1 && ! ps -p "$(cat "$fd/pid-1")" >/dev/null 2>&1
+      check "…OPEN's row is agy's again, and no earlier generation still runs" $?
+      handover 3 claude 'Claude again.'
+      accepted 4; check "…and agy to claude again: generation 4" $?
+
+      out=$($J lead --primary 2>&1); [ $? = 0 ] && printf '%s' "$out" | grep -q 'requested: claude/claude-opus-5-5 generation 4 -> agy/gemini-4-neon-high (primary)' \
+        && printf '%s' "$out" | grep -q "queued for the lead's next stop"
+      check "jarvis lead --primary with a supervisor running: a handover request to jarvis.conf's agy, not a second supervisor" $?
+      accepted 5; rid=$(st '.effective.generation'); p=$(ls -t $S/handovers/*/handover.md | head -n 1)
+      grep -qx 'mode: emergency' "$p" && grep -qx 'reason: primary' "$p" && grep -q 'no handover published by the deadline' "$p" \
+        && grep -qx 'Jarvis session: jarvis-t · agy/gemini-4-neon-high' handoffs/OPEN.md && [ "$rid" = 5 ]
+      check "…no --exec by the grace deadline: the handover written from OPEN.md (mode: emergency), generation 5 on agy accepted" $?
+
+      $J _core lead-supervisor rpc stop '{}' >/dev/null; wait "$sup"; rc=$?; sup=""
+      [ $rc = 0 ] && jq -e '.supervisor == null and .phase == "active" and .active.agent == "agy"' $S/lead-owner.json >/dev/null \
+        && [ "$(ls $S/launch/lead | grep -c '^m-')" -le 5 ] && ! $J _core lead-supervisor rpc status >/dev/null 2>&1
+      check "stop: the supervisor ends its lead and exits 0; the owner stays agy with no supervisor; old folders pruned to the newest" $?
+      out=$($J lead --recover 2>&1); [ $? = 0 ] && printf '%s' "$out" | grep -q 'recover: recovered'; check "jarvis lead --recover with nothing left running" $?
+      [ ! -e "$fd/unexpected" ] && [ -z "$(find "$tpl" "$here" -name __pycache__ 2>/dev/null)" ]; check "no unexpected CLI call, no bytecode left" $?
     ) 2>&1
 } | tee "$tmp/leads.out"
 n=$(grep -c '^  FAIL' "$tmp/leads.out"); fails=$((fails + n))

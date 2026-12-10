@@ -3,9 +3,19 @@
 # coordinator spends its turns on judgement instead of bookkeeping.
 #
 #   jarvis start                       claim this terminal as Jarvis in OPEN.md, then status
-#   jarvis lead [--print] [--force]    (the user) start Jarvis in this terminal on the agent
-#                                      jarvis.conf's JARVIS_LEAD_AGENT names (agy, codex or
-#                                      opencode): its hooks, its model and the start prompt
+#   jarvis lead [--print] [--force] [--primary | --recover]
+#                                      (the user) start Jarvis in this terminal on the agent
+#                                      jarvis.conf's JARVIS_LEAD_AGENT names: its hooks, its
+#                                      model and the start prompt. agy and claude run managed,
+#                                      under a supervisor that can hand the lead over in this
+#                                      terminal; --primary asks for jarvis.conf's lead back,
+#                                      --recover cleans up after a supervisor that died
+#   jarvis handover [--to agy|claude [--model ID] [--effort LEVEL]]
+#                                      hand a managed lead over (to the configured fallback,
+#                                      or the one named); --status [--json] shows where it is.
+#                                      The leads' own: --exec ID --body PATH (the outgoing one),
+#                                      --accept ID (the incoming one). The user's: --retry ID,
+#                                      --cancel ID
 #   jarvis status                      band, workers, new handoffs, git — one short screen
 #   jarvis spawn <brief.md> [--after <partial-handoff>] [--attach <file>]... [--force] [--worktree]
 #                                      lint, enforce the band and the Claude caps (machine-wide,
@@ -242,6 +252,9 @@ HOST=$(host_pick)
 [ -n "$HOST" ] && [ -f "$BIN/hosts/$HOST.sh" ] && . "$BIN/hosts/$HOST.sh"
 # shellcheck disable=SC1090
 for JARVIS_M in telemetry band status spawn leftovers runs merge doctor budget watch fable hooks usage lock; do . "$JARVIS_LIB/$JARVIS_M.sh" || exit 1; done
+# the effective lead, after the config and the host (lib/core.sh); commands that never ask skip it,
+# and so does a lib/ without it (a test's stubs)
+case "${1:-}" in statusline|_core|lessons|vision|lock|_verify-lock|_verify-class|_run-set|resources) ;; *) ! type lead_eff_init >/dev/null 2>&1 || lead_eff_init ;; esac
 
 # ---------------------------------------------------------------- main
 
@@ -251,6 +264,8 @@ cmd="${1:-}"
 case "$cmd" in
   start) cmd_start "$@" ;;
   lead) cmd_lead "$@" ;;
+  handover) core_exec lead-handover "$@" ;; # lib/jarvis_core/lead_cli.py
+  _lead-prepare) lead_prepare_job "$@" ;; # the lead supervisor's launch and recheck (lib/lead.sh)
   status) cmd_status ;;
   log) cmd_log "$@" ;;
   lessons) exec python3 -I "$BIN/jarvis-lessons.py" "$@" ;;

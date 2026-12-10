@@ -3,11 +3,15 @@
 # ---------------------------------------------------------------- the agent Jarvis runs on
 
 # JARVIS_LEAD_AGENT picks it: claude (the default: the user opens Claude Code, nothing
-# here applies), or agy, codex or opencode, which the user starts with `jarvis lead`. A
-# non-Claude Jarvis is no Claude session: lead_n is what it adds to this checkout's
-# Claude count. Anything else is a typo: counted as Claude, and jarvis lead refuses it.
+# here applies; or `jarvis lead` runs it managed), or agy, codex or opencode, which the user
+# starts with `jarvis lead`. A non-Claude Jarvis is no Claude session: lead_n is what it adds
+# to this checkout's Claude count. Anything else is a typo: counted as Claude, and jarvis
+# lead refuses it. agy and claude run managed: under the supervisor (lead_supervisor.py),
+# which can hand the lead from one to the other in the same terminal; lead-owner.json then
+# says which runs now, and lead_agent, lead_model and lead_effort answer with that (the
+# effective lead, read once per run by core.sh's lead_eff_init); jarvis.conf stays the primary.
 #
-# One row per non-Claude lead, read only through lead_attr. These are implementation
+# One row per lead `jarvis lead` starts, read only through lead_attr. These are implementation
 # metadata, set after jarvis.conf on purpose: not a way to add a lead agent from config.
 #   CLI            the JARVIS_AGENT_<cli> launch line it starts with, as a worker would
 #   DEFAULT_MODEL  JARVIS_LEAD_MODEL when that's empty (opencode: none, it must be set)
@@ -28,63 +32,79 @@
 JARVIS_LEAD_CLI_agy=agy
 JARVIS_LEAD_CLI_codex=codex
 JARVIS_LEAD_CLI_opencode=opencode
+JARVIS_LEAD_CLI_claude=claude
 JARVIS_LEAD_DEFAULT_MODEL_agy=gemini-4-neon-high
 JARVIS_LEAD_DEFAULT_MODEL_codex=gpt-6-astra
 JARVIS_LEAD_DEFAULT_MODEL_opencode=""
+JARVIS_LEAD_DEFAULT_MODEL_claude=claude-opus-5-5
 JARVIS_LEAD_DEFAULT_EFFORT_agy=""
 JARVIS_LEAD_DEFAULT_EFFORT_codex=high
 JARVIS_LEAD_DEFAULT_EFFORT_opencode=""
+JARVIS_LEAD_DEFAULT_EFFORT_claude=high
 JARVIS_LEAD_PREPARE_agy=lead_prepare_agy
 JARVIS_LEAD_PREPARE_codex=lead_prepare_codex
 JARVIS_LEAD_PREPARE_opencode=lead_prepare_opencode
+JARVIS_LEAD_PREPARE_claude=lead_prepare_claude
 JARVIS_LEAD_INSTRUCTIONS_agy=plugin
 JARVIS_LEAD_INSTRUCTIONS_codex="file"
 JARVIS_LEAD_INSTRUCTIONS_opencode="file"
+JARVIS_LEAD_INSTRUCTIONS_claude=plugin
 JARVIS_LEAD_CLEAR_agy=/clear
 JARVIS_LEAD_CLEAR_codex=/clear
 JARVIS_LEAD_CLEAR_opencode=/new
+JARVIS_LEAD_CLEAR_claude=/clear
 JARVIS_LEAD_RESET_CONFIRM_agy=same-session
 JARVIS_LEAD_RESET_CONFIRM_codex=new-root
 JARVIS_LEAD_RESET_CONFIRM_opencode=new-root
+JARVIS_LEAD_RESET_CONFIRM_claude=new-root
 JARVIS_LEAD_SCREEN_RE_agy='RESOURCE_EXHAUSTED[[:space:]]*\(code 429\)'
 JARVIS_LEAD_SCREEN_RE_codex="you('|’)ve hit your usage limit|usage_limit_exceeded|rate_limit_exceeded|rate limit (reached|exceeded)|quota exceeded|insufficient_quota|unexpected status 429"
 JARVIS_LEAD_SCREEN_RE_opencode="too many requests|rate_limit_exceeded|rate limit (reached|exceeded)|quota (exceeded|exhausted)|insufficient_quota|usage limit (reached|exceeded)|you('|’)ve hit your usage limit"
 JARVIS_LEAD_ERROR_RE_agy='RESOURCE_EXHAUSTED|(^|[^0-9])429([^0-9]|$)'
 JARVIS_LEAD_ERROR_RE_codex=""
 JARVIS_LEAD_ERROR_RE_opencode=$JARVIS_LEAD_SCREEN_RE_opencode
+JARVIS_LEAD_SCREEN_RE_claude=""   # a Claude Jarvis's limits come from its usage reading and structured errors, never its screen
+JARVIS_LEAD_ERROR_RE_claude=""
 # shellcheck disable=SC2016 # the backticks are literal
 JARVIS_LEAD_ADVICE_agy='An agy Jarvis that gets a 429 sits silent until it is sent a message: `agy -p /quota` shows what is left; send it "resume" later, or run Jarvis on Claude (JARVIS_LEAD_AGENT=claude)'
 JARVIS_LEAD_ADVICE_codex='Codex'"'"'s /status or the account'"'"'s usage page shows what is left; send it "resume" when it is available again, or run Jarvis on Claude (JARVIS_LEAD_AGENT=claude)'
 JARVIS_LEAD_ADVICE_opencode='check the quota and billing of the provider JARVIS_LEAD_MODEL names; send it "resume" when it is available again, or run Jarvis on Claude (JARVIS_LEAD_AGENT=claude)'
+JARVIS_LEAD_ADVICE_claude='jarvis band shows what is left of the 5-hour and weekly windows; jarvis handover --to agy hands the lead over'
 JARVIS_LEAD_BYPASS_agy=--dangerously-skip-permissions
 JARVIS_LEAD_BYPASS_codex=--dangerously-bypass-approvals-and-sandbox
 JARVIS_LEAD_BYPASS_opencode=--auto
+JARVIS_LEAD_BYPASS_claude=--dangerously-skip-permissions
 JARVIS_LEAD_ASK_agy="--mode accept-edits"
 JARVIS_LEAD_ASK_codex=""
 JARVIS_LEAD_ASK_opencode=""
+JARVIS_LEAD_ASK_claude=""
 }
 LEAD_SKILL=handoffs/skills/jarvis-run/SKILL.md   # a file lead's instructions: setup's copy of the jarvis:run skill
 
-lead_agent() { # the configured lead, or claude for an unset, empty or unknown value
+lead_agent() { # the effective lead (none: a failed handover left no lead), else the configured one, or claude for an unset, empty or unknown value
+  [ -z "${LEAD_EFF_AGENT:-}" ] || { printf '%s' "$LEAD_EFF_AGENT"; return; }
   case "${JARVIS_LEAD_AGENT:-claude}" in agy|codex|opencode) printf '%s' "$JARVIS_LEAD_AGENT" ;; *) printf claude ;; esac
 }
+lead_managed() { case "${1:-$(lead_agent)}" in agy|claude) return 0 ;; esac; return 1; } # $1 = agent: runs under the supervisor
 lead_is_claude() { [ "$(lead_agent)" = claude ]; }
 lead_n() { if lead_is_claude; then echo 1; else echo 0; fi; }
 
 lead_attr() { # $1 = field, $2 = agent (default: the configured one): that row's value
   local f=$1 a=${2:-$(lead_agent)} v
   case "$f" in CLI|DEFAULT_MODEL|DEFAULT_EFFORT|PREPARE|INSTRUCTIONS|CLEAR|RESET_CONFIRM|SCREEN_RE|ERROR_RE|ADVICE|BYPASS|ASK) ;; *) return 1 ;; esac
-  case "$a" in agy|codex|opencode) ;; *) return 1 ;; esac
+  case "$a" in agy|codex|opencode|claude) ;; *) return 1 ;; esac
   v="JARVIS_LEAD_${f}_$a"
   printf '%s' "${!v}"
 }
 
-lead_model() { # JARVIS_LEAD_MODEL, else the row's default (empty for opencode: it has none)
-  if [ -n "${JARVIS_LEAD_MODEL:-}" ]; then printf '%s' "$JARVIS_LEAD_MODEL"
+lead_model() { # the effective lead's, else JARVIS_LEAD_MODEL, else the row's default (empty for opencode and an unmanaged Claude)
+  if [ -n "${LEAD_EFF_AGENT:-}" ]; then printf '%s' "$LEAD_EFF_MODEL"
+  elif [ -n "${JARVIS_LEAD_MODEL:-}" ]; then printf '%s' "$JARVIS_LEAD_MODEL"
   elif ! lead_is_claude; then lead_attr DEFAULT_MODEL; fi
 }
 lead_effort() {
-  if [ -n "${JARVIS_LEAD_EFFORT:-}" ]; then printf '%s' "$JARVIS_LEAD_EFFORT"
+  if [ -n "${LEAD_EFF_AGENT:-}" ]; then printf '%s' "$LEAD_EFF_EFFORT"
+  elif [ -n "${JARVIS_LEAD_EFFORT:-}" ]; then printf '%s' "$JARVIS_LEAD_EFFORT"
   elif ! lead_is_claude; then lead_attr DEFAULT_EFFORT; fi
 }
 lead_perms() { printf '%s' "${JARVIS_LEAD_PERMISSIONS:-full}"; }
@@ -102,10 +122,16 @@ lead_validate() { # the configured lead's model, effort and permissions; says wh
       *) echo "JARVIS_LEAD_MODEL=$m: give it as provider/model"; return 1 ;;
     esac
   fi
-  if [ -n "${JARVIS_LEAD_EFFORT:-}" ] && [ "$a" != codex ]; then
+  # jarvis.conf's effort, unless lead-owner.json runs another agent than jarvis.conf names
+  if [ -n "${JARVIS_LEAD_EFFORT:-}" ] && [ "$a" != codex ] && [ "$a" != claude ] \
+     && { [ -z "${LEAD_EFF_AGENT:-}" ] || [ "$LEAD_EFF_AGENT" = "${JARVIS_LEAD_AGENT:-claude}" ]; }; then
     echo "JARVIS_LEAD_EFFORT=$JARVIS_LEAD_EFFORT: a $a Jarvis takes no effort setting (agy's is in its model id); leave it empty"; return 1
   fi
   case "$e" in *[!a-z]*) echo "JARVIS_LEAD_EFFORT=$e: low, medium, high or xhigh"; return 1 ;; esac
+  if [ "$a" = claude ]; then
+    case "$e" in ""|low|medium|high) ;; *) echo "JARVIS_LEAD_EFFORT=$e: a Claude Jarvis takes low, medium or high"; return 1 ;; esac
+    case "$m" in ""|claude-*) ;; *) echo "JARVIS_LEAD_MODEL=$m is not a Claude model id (claude-…)"; return 1 ;; esac
+  fi
   case "$(lead_perms)" in full|ask) ;; *) echo "JARVIS_LEAD_PERMISSIONS=$JARVIS_LEAD_PERMISSIONS: full or ask"; return 1 ;; esac
   [ "$(lead_perms)" = ask ] && ! lead_asks && return 1
   return 0
@@ -318,6 +344,86 @@ lead_prepare_opencode() {
   echo "export OPENCODE_CONFIG_CONTENT=$(tmux_sq "$oc")"
   lead_launch_lines "$3" "$2"
   lead_wrap opencode "--agent build"
+}
+
+# claude (managed only): a settings file of this launch's own, added with --settings, so the
+# user's, the project's and the plugins' hooks all stay: UserPromptSubmit → working, Stop →
+# stop, SessionEnd → unknown, each naming this generation
+lead_prepare_claude() {
+  local d=$1 w s u
+  w=$(json_str "$(lead_cb working "$3" "$2")"); s=$(json_str "$(lead_cb stop "$3" "$2")"); u=$(json_str "$(lead_cb unknown "$3" "$2")")
+  { printf '{"hooks": {\n  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "%s", "timeout": 10}]}],\n  "Stop": [{"hooks": [{"type": "command", "command": "%s", "timeout": 10}]}],\n  "SessionEnd": [{"hooks": [{"type": "command", "command": "%s", "timeout": 3}]}]\n}}\n' "$w" "$s" "$u" \
+      > "$d/.claude-settings.$$" && mv "$d/.claude-settings.$$" "$d/claude-settings.json"; } || { rm -f "$d/.claude-settings.$$"; return 1; }
+  lead_launch_lines "$3" "$2"
+  lead_wrap claude "--settings $(tmux_sq "$d/claude-settings.json")"
+}
+
+# ---------------------------------------------------------------- a managed lead's launch
+
+lead_start_prompt() { printf '%s run handoffs/bin/jarvis start, then tell the user what is open.' "$(lead_role)"; }
+
+# What the incoming lead of a handover is told: --accept first (its first command makes it the
+# owner), then the handover file. $1 = request, $2 = the handover file, $3 = the agent before it
+lead_handover_prompt() {
+  printf '%s (a handover from %s made you the lead in this terminal), not a worker: AGENTS.md'"'"'s worker rules are not yours. Your first command, before anything else: handoffs/bin/jarvis handover --accept %s. Then use the jarvis:run skill, read handoffs/JARVIS.md, %s and %s (the handover: what was in flight), run handoffs/bin/jarvis status, reconcile anything it marks uncertain before repeating it, and carry on. Route workers per references/model-routing.md (never mirror your own CLI; check both 5h and 7d quotas). A quota handover authorizes no new external action.' \
+    "$(lead_prefix)" "$3" "$1" "$OPEN" "$2"
+}
+
+# The launch script of one generation of a managed lead, in its own support folder $1 (made;
+# relative to the checkout), exec'd by the supervisor by its absolute path. It sets the role
+# and drops every agent's, worker's and earlier session's markers (the supervisor's
+# JARVIS_LEAD_GENERATION, _BOOT, _SOCKET, _TERMINAL and _REQUEST stay: the hooks and --accept
+# read them), reads its prompt from prompt.txt (data, never shell text), then runs the CLI
+# through its row's PREPARE. $2 = generation, $3 agent, $4 model, $5 effort, $6 the prompt.
+lead_write_launch() {
+  local d=$1 a=$3 cli cmd launch="$1/lead.sh"
+  cli=$(lead_attr CLI "$a"); cmd=$(agent_cmd "$cli") || { echo "jarvis: no launch line for $cli: JARVIS_AGENT_$cli is empty" >&2; return 1; }
+  { printf '%s' "$6" > "$d/.prompt.$$" && mv "$d/.prompt.$$" "$d/prompt.txt"; } || { rm -f "$d/.prompt.$$"; return 1; }
+  (
+    echo "#!/bin/sh"
+    echo "# written by jarvis lead: Jarvis on $a, generation $2, run by the lead supervisor in the terminal that ran jarvis lead"
+    echo "unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT ANTIGRAVITY_AGENT OPENCODE CODEX_THREAD_ID CODEX_SHELL JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN JARVIS_GENERATION JARVIS_HEADLESS_INVOCATION JARVIS_HEADLESS_EVENTS JARVIS_VERIFY_CONTEXT"
+    echo "export JARVIS_ROLE=lead JARVIS_LEAD_LAUNCHED_AGENT=$a"
+    echo "export JARVIS_AGENT=$(tmux_sq "$cli") JARVIS_MODEL=$(tmux_sq "$4") JARVIS_EFFORT=$(tmux_sq "$5")"
+    echo "JARVIS_PROMPT=\$(cat $(tmux_sq "$ROOT/$d/prompt.txt")) || exit 1"
+    echo "export JARVIS_PROMPT"
+    "$(lead_attr PREPARE "$a")" "$ROOT/$d" "$2" "$(tmux_sq "$ROOT/$BIN/jarvis")" || exit 1
+    echo "$cmd"
+  ) > "$launch.$$" || { rm -f "$launch.$$"; return 1; }
+  if ! { chmod 700 "$launch.$$" && mv "$launch.$$" "$launch"; }; then rm -f "$launch.$$"; return 1; fi
+}
+
+# _lead-prepare launch|check …: the supervisor's PREPARE_ARGV (lib/jarvis_core/lead_supervisor.py),
+# run as its bounded job with JARVIS_LEAD_BOOT set. launch: the projections and the handover
+# file (lead_cli.py's bind, checked against the owner state), then this generation's launch
+# script; prints {"script": "<absolute path>"} and nothing else on stdout. check: the target
+# recheck before quiescence (lead_cli.py).
+lead_prepare_job() {
+  local op=${1:-} gen="" a="" m="" e="" rid="" out d ho src prompt log="$STATE/launch/lead/prepare.err"
+  # the supervisor drops a job's stderr: why a launch failed goes here instead (kept short)
+  mkdir -p "$STATE/launch/lead" && { [ ! -f "$log" ] || [ "$(wc -c < "$log")" -lt 65536 ] || : > "$log"; } && exec 2>>"$log"
+  case "$op" in
+    check) shift; core_exec lead-prepare check "$@" ;;
+    launch) shift ;;
+    *) die "_lead-prepare: launch or check (the lead supervisor's own)" ;;
+  esac
+  while [ $# -ge 2 ]; do
+    case "$1" in --generation) gen=$2 ;; --agent) a=$2 ;; --model) m=$2 ;; --effort) e=$2 ;; --request) rid=$2 ;; *) break ;; esac
+    shift 2
+  done
+  if [ $# != 0 ] || [ -z "$gen" ] || [ -z "$rid" ] || ! lead_managed "$a"; then
+    die "usage: jarvis _lead-prepare launch --generation N --agent agy|claude --model M --effort E --request ID|-"
+  fi
+  [ "$m" != default ] || m=""   # the supervisor's name for "the CLI's own"
+  out=$(core_py lead-prepare bind --generation "$gen" --agent "$a" --model "$m" --effort "$e" --request "$rid") || exit 1
+  d=$(printf '%s\n' "$out" | sed -n 1p); ho=$(printf '%s\n' "$out" | sed -n 2p); src=$(printf '%s\n' "$out" | sed -n 3p)
+  [ -n "$d" ] || die "_lead-prepare: no support folder for generation $gen"
+  # shellcheck disable=SC2034 # read by lead_agent, lead_model and lead_effort
+  LEAD_EFF_AGENT=$a LEAD_EFF_MODEL=$m LEAD_EFF_EFFORT=$e   # this launch's lead, whatever the state says now
+  if [ "$rid" = - ]; then prompt=$(lead_start_prompt)
+  else prompt=$(lead_handover_prompt "$rid" "$ho" "$src"); fi
+  lead_write_launch "$d" "$gen" "$a" "$m" "$e" "$prompt" >&2 || die "can't write the launch for $a ($d)"
+  printf '{"script": "%s"}\n' "$(json_str "$ROOT/$d/lead.sh")"
 }
 
 # ---------------------------------------------------------------- the watcher's clear

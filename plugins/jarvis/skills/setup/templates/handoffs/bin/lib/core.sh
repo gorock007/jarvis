@@ -38,6 +38,20 @@ core_exec() { # a whole command handed to the core: same PID, its signals and it
   have python3 || die "no python3 on PATH: Jarvis needs python3 3.9 or newer"
   core_env; exec python3 -I -B -X utf8 "$JARVIS_LIB/jarvis_core/__main__.py" "$@"
 }
+# The effective lead (lib/lead.sh's lead_agent, lead_model, lead_effort answer with it): what
+# lead-owner.json says runs now, read once per run, and only when that file is there, through
+# lib/jarvis_core/lead_cli.py's lead-projection (never sourced). Empty: jarvis.conf's lead.
+# shellcheck disable=SC2034 # read by lib/lead.sh
+LEAD_EFF_AGENT=""; LEAD_EFF_MODEL=""; LEAD_EFF_EFFORT=""
+# shellcheck disable=SC2034
+lead_eff_init() {
+  LEAD_EFF_AGENT=""; LEAD_EFF_MODEL=""; LEAD_EFF_EFFORT=""
+  { [ -e "$STATE/lead-owner.json" ] || [ -L "$STATE/lead-owner.json" ]; } && [ -z "${JARVIS_CORE_DEPTH:-}" ] && have python3 || return 0
+  { IFS= read -r LEAD_EFF_AGENT; IFS= read -r LEAD_EFF_MODEL; IFS= read -r LEAD_EFF_EFFORT; } <<EOF
+$(core_py lead-projection 2>/dev/null | tr '\0' '\n')
+EOF
+  case "$LEAD_EFF_AGENT" in agy|claude|none) ;; *) LEAD_EFF_AGENT=""; LEAD_EFF_MODEL=""; LEAD_EFF_EFFORT="" ;; esac
+}
 models_status_line() { core_py models status-line; } # status: lib/jarvis_core/models.py
 listed_files() { core_py handoff files "$1"; } # the paths under "## Files" in a handoff: lib/jarvis_core/handoff.py
 

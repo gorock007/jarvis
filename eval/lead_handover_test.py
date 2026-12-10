@@ -1,5 +1,7 @@
-"""Offline tests of automatic lead handover's state and policy layer (Phase 2A) and its
-supervisor (2B-1: lib/jarvis_core/lead_supervisor.py, through fake CLIs in test-owned PTYs):
+"""Offline tests of automatic lead handover's state and policy layer (Phase 2A), its
+supervisor (2B-1: lib/jarvis_core/lead_supervisor.py, through fake CLIs in test-owned PTYs)
+and the managed lead's command line (2B-2a: lib/jarvis_core/lead_cli.py, run in-process
+against those supervisors):
 lib/jarvis_core/lead_state.py (lead-owner.json, its lock, pure transitions, the effective-owner
 resolver, request archives) and lib/jarvis_core/lead_quota.py (settings, normalized quota
 readings, target admission, episodes, cooldown, decide, the bounded reader job).
@@ -13,8 +15,11 @@ workers. tearDown stops each by PID, re-verified by start time; nothing else is 
 
   python3 -I -B eval/lead_handover_test.py -v
 """
+import contextlib
 import copy
 import fcntl
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -38,7 +43,7 @@ LIB = TPL / "handoffs/bin/lib"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(LIB))
 
-from jarvis_core import context, lead_quota, lead_state, lead_supervisor  # noqa: E402
+from jarvis_core import Die, context, lead_cli, lead_quota, lead_state, lead_supervisor  # noqa: E402
 from jarvis_core.lead_quota import Settings  # noqa: E402
 from jarvis_core.lead_state import Busy, Conflict, StateError  # noqa: E402
 
@@ -1041,6 +1046,7 @@ except (OSError, ValueError):
 with open(os.path.join(d, "prep.log"), "a") as f:
     f.write(" ".join(args) + "\n")
 if args[0] == "check":
+    time.sleep(b.get("check_sleep", 0))
     print(json.dumps({"eligible": b.get("eligible", True), "reason": b.get("reason", "test says no")}))
     sys.exit(0)
 gen = args[args.index("--generation") + 1]
@@ -1932,6 +1938,401 @@ class HandleTest(Temp):
         sup.conns.append(x)
         sup._reply(x, {"ok": False, "error": "echoed \ud800"})
         self.assertEqual(json.loads(b.recv(65536))["error"], "echoed \ud800", "an unencodable reply goes escaped")
+
+
+# ---------------------------------------------------------------- the managed lead's command line (2B-2a)
+
+BODY = "# Lead handover\n" + "".join("## %s\n%s\n" % (h, "Ship the parser." if i == 0 else "none")
+                                     for i, h in enumerate(lead_cli.HEADINGS))
+
+
+class CliTemp(SupTemp):
+    """lead_cli's commands in-process, as the managed lead (JARVIS_LEAD_GENERATION/BOOT), the
+    terminal user (no markers) or a worker, against a supervisor this test runs."""
+
+    def ctx(self, **config):
+        c = make_ctx(self.root, **config)
+        c.jhome = self.sjhome
+        return c
+
+    def boot(self):
+        return lead_supervisor.read_info(self.state)["boot_id"]
+
+    def as_lead(self, gen, boot=None, rid=None, **extra):
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.tmp,
+               "JARVIS_LEAD_GENERATION": str(gen), "JARVIS_LEAD_BOOT": boot or self.boot(), "JARVIS_ROLE": "lead"}
+        if rid:
+            env["JARVIS_LEAD_REQUEST"] = rid
+        env.update(extra)
+        return env
+
+    def as_user(self, **extra):
+        return dict({"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.tmp}, **extra)
+
+    def cli(self, fn, env, *args, **config):
+        """(exit code, output) of lead_cli's fn(ctx, args) with os.environ as env."""
+        out = io.StringIO()
+        with unittest.mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out):
+            try:
+                code = fn(self.ctx(**config), list(args))
+            except Die as e:
+                return e.code, e.msg
+        return code, out.getvalue()
+
+    def body(self, text=BODY, name=lead_cli.BODY):
+        p = os.path.join(self.state, name)
+        self.write(p, text)
+        return p
+
+    def handover(self, env, *args):
+        return self.cli(lead_cli.cmd_lead_handover, env, *args)
+
+    def ready_request(self):
+        """A request whose source published a handover (with the state's own transitions)."""
+        rid = self.request()
+        lead_state.update(self.state, lambda d: lead_state.mark_ready(d, rid, 1, "a" * 64, "b" * 64, time.time()))
+        self.rpc("handover", request_id=rid)
+        return rid
+
+
+class ExecTest(CliTemp):
+    def test_exec_publishes_once_and_refuses_other_content(self):
+        self.behave(gen2="accept", check_sleep=4)
+        self.start_sup()
+        self.wait_state(lambda d: d["phase"] == "active", "active")
+        rid = self.request()
+        self.body()
+        self.assertEqual(self.handover(self.as_lead(2), "--exec", rid, "--body", lead_cli.BODY)[0], 1, "not the source generation")
+        self.assertEqual(self.handover(self.as_user(), "--exec", rid, "--body", lead_cli.BODY)[0], 1, "not a lead at all")
+        self.assertEqual(self.handover(self.as_lead(1, "c" * 32), "--exec", rid, "--body", lead_cli.BODY)[0], 1, "another boot")
+        code, out = self.handover(self.as_lead(1), "--exec", rid, "--body", "handoffs/.jarvis/" + lead_cli.BODY)
+        self.assertEqual(code, 0, out)
+        doc = lead_state.load(self.state)
+        ready = doc["request"]["ready"]
+        a = os.path.join(lead_state.archive_dir(self.state), rid)
+        with open(os.path.join(a, "handover.md"), "rb") as f:
+            data = f.read()
+        self.assertEqual(hashlib.sha256(data).hexdigest(), ready["sha256"])
+        with open(self.open, "rb") as f:
+            self.assertEqual(hashlib.sha256(f.read()).hexdigest(), ready["open_sha256"])
+        with open(os.path.join(a, "open.md"), "rb") as f:
+            self.assertEqual(hashlib.sha256(f.read()).hexdigest(), ready["open_sha256"], "OPEN's snapshot archived")
+        with open(os.path.join(self.state, lead_cli.CANON), "rb") as f:
+            self.assertEqual(f.read(), data)
+        self.assertEqual(doc["request"]["snapshot_relpath"], "handovers/%s/handover.md" % rid)
+        text = data.decode()
+        self.assertTrue(text.startswith("---\nschema: 1\nrequest-id: %s\nsource-generation: 1\nsource-agent: agy\n"
+                                        "target-agent: claude\nreason: low-7d\nmode: graceful\nprepared-at: " % rid), text)
+        self.assertIn("## Current objective\nShip the parser.\n\n## User decisions", text)
+        # the same content again: a duplicate, nothing rewritten; other content: refused
+        code, out = self.handover(self.as_lead(1), "--exec", rid, "--body", "handoffs/.jarvis/" + lead_cli.BODY)
+        self.assertEqual(code, 0, out)
+        self.assertIn("already", out)
+        self.body(BODY.replace("Ship the parser.", "Something else."))
+        code, out = self.handover(self.as_lead(1), "--exec", rid, "--body", "handoffs/.jarvis/" + lead_cli.BODY)
+        self.assertEqual(code, 1, out)
+        with open(os.path.join(a, "handover.md"), "rb") as f:
+            self.assertEqual(f.read(), data, "the published handover is immutable")
+        self.assertEqual(lead_state.load(self.state)["request"]["ready"], ready)
+        doc = self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2", 40)
+        self.assertEqual(doc["active"]["request_id"], rid)
+
+    def test_body_must_be_ours_and_complete(self):
+        self.behave(check_sleep=30)
+        self.start_sup()
+        rid = self.request()
+        lead = self.as_lead(1)
+        cases = {"missing": BODY.replace("## Recovery limits\nnone\n", ""),
+                 "empty": BODY.replace("## Recovery limits\nnone\n", "## Recovery limits\n\n"),
+                 "reordered": BODY.replace("## Current objective", "## Zcurrent").replace("## Zcurrent", "## Recovery x"),
+                 "prose first": "hello\n" + BODY}
+        for name, text in cases.items():
+            with self.subTest(name):
+                self.body(text)
+                self.assertEqual(self.handover(lead, "--exec", rid, "--body", "handoffs/.jarvis/" + lead_cli.BODY)[0], 2)
+        outside = os.path.join(self.tmp, "body.md")
+        self.write(outside, BODY)
+        self.assertEqual(self.handover(lead, "--exec", rid, "--body", outside)[0], 2, "outside handoffs/.jarvis")
+        os.symlink(outside, os.path.join(self.state, "link.md"))
+        self.assertEqual(self.handover(lead, "--exec", rid, "--body", "handoffs/.jarvis/link.md")[0], 2, "a symlink")
+        self.body("x" * (lead_cli.MAX + 1))
+        self.assertEqual(self.handover(lead, "--exec", rid, "--body", "handoffs/.jarvis/" + lead_cli.BODY)[0], 2, "oversize")
+        self.assertIsNone(lead_state.load(self.state)["request"]["ready"], "nothing published")
+        self.assertEqual(self.handover(lead, "--exec", "z" * 32, "--body", "x")[0], 2)
+
+
+class AcceptCancelRetryTest(CliTemp):
+    def test_accept_only_by_the_launched_generation(self):
+        self.behave(gen2="idle")
+        self.start_sup()
+        rid = self.ready_request()
+        self.wait_state(lambda d: d["phase"] == "starting" and d["request"]["launch_attempted"], "launched")
+        until(lambda: self.pid_of(2), what="generation 2")
+        self.assertEqual(self.handover(self.as_lead(1, rid=rid), "--accept", rid)[0], 1, "the old generation")
+        self.assertEqual(self.handover(self.as_lead(2, rid="d" * 32), "--accept", rid)[0], 1, "launched for another request")
+        self.assertEqual(self.handover(self.as_lead(2, "c" * 32, rid=rid), "--accept", rid)[0], 1, "another boot")
+        self.assertEqual(self.handover(self.as_user(), "--accept", rid)[0], 1, "the terminal user")
+        self.assertEqual(self.handover(self.as_lead(2, rid=rid, JARVIS_ROLE="worker"), "--accept", rid)[0], 1, "a worker")
+        code, out = self.handover(self.as_lead(2, rid=rid), "--accept", rid)
+        self.assertEqual(code, 0, out)
+        doc = lead_state.load(self.state)
+        self.assertEqual((doc["phase"], doc["active"]["generation"], doc["active"]["agent"]), ("active", 2, "claude"))
+        code, out = self.handover(self.as_lead(2, rid=rid), "--accept", rid)
+        self.assertEqual(code, 0, out)
+        self.assertIn("already", out)
+        self.assertEqual(lead_state.load(self.state)["revision"], doc["revision"], "the repeat changes nothing")
+
+    def test_cancel_while_preparing(self):
+        self.start_sup()
+        self.wait_state(lambda d: d["phase"] == "active", "active")
+        rid = self.request()
+        self.assertEqual(self.handover(self.as_lead(1, JARVIS_ROLE="worker"), "--cancel", rid)[0], 1)
+        self.assertEqual(self.handover(self.as_user(CLAUDECODE="1"), "--cancel", rid)[0], 1, "an agent is no terminal user")
+        code, out = self.handover(self.as_lead(1), "--cancel", rid)
+        self.assertEqual(code, 0, out)
+        doc = lead_state.load(self.state)
+        self.assertEqual((doc["phase"], doc["request"], doc["active"]["generation"]), ("active", None, 1))
+        with open(os.path.join(lead_state.archive_dir(self.state), rid, "request.json")) as f:
+            self.assertEqual(json.load(f)["error"], "cancelled")
+        self.assertEqual(self.handover(self.as_lead(1), "--cancel", rid)[0], 1, "nothing left to cancel")
+        rid2 = self.request()
+        self.assertEqual(self.handover(self.as_user(), "--cancel", rid2)[0], 0, "the terminal user cancels too")
+        self.assertEqual(self.launches(), ["1"], "nothing launched")
+
+    def test_retry_after_a_failure_launches_once(self):
+        self.behave(gen2="badinterp", gen3="accept")
+        self.start_sup()
+        rid = self.ready_request()
+        self.wait_state(lambda d: d["phase"] == "failed", "failed")
+        with unittest.mock.patch.object(lead_cli, "check", return_value=("target-low: 5h 3% left", None)):
+            self.assertEqual(self.handover(self.as_user(), "--retry", rid)[0], 75, "held by its target")
+        with unittest.mock.patch.object(lead_cli, "check", return_value=(None, None)):
+            self.assertEqual(self.handover(self.as_lead(2), "--retry", rid)[0], 1, "a lead can't retry")
+            self.assertEqual(self.handover(self.as_user(JARVIS_ROLE="lead"), "--retry", rid)[0], 1, "lead markers")
+            code, out = self.handover(self.as_user(), "--retry", rid)
+        self.assertEqual(code, 0, out)
+        doc = self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 3, "generation 3", 30)
+        self.assertNotEqual(doc["active"]["request_id"], rid)
+        self.assertEqual(self.launches(), ["1", "2", "3"], "one launch per request")
+        with open(os.path.join(lead_state.archive_dir(self.state), rid, "request.json")) as f:
+            self.assertEqual(json.load(f)["outcome"], "failed")
+        self.assertEqual(self.handover(self.as_user(), "--retry", rid)[0], 1, "an old request retries no more")
+
+
+class RequestStatusTest(CliTemp):
+    def test_requests(self):
+        self.start_sup()
+        self.wait_state(lambda d: d["phase"] == "active", "active")
+        self.assertEqual(self.handover(self.as_user(), "--to", "claude", "--model", "claude-fable-5-1")[0], 2, "Fable never leads")
+        self.assertEqual(self.handover(self.as_user(), "--model", "x")[0], 2)
+        self.assertEqual(self.handover(self.as_user(), "--to", "codex")[0], 2)
+        self.assertEqual(self.handover(self.as_user(JARVIS_ROLE="worker"), "--to", "claude")[0], 1, "a worker")
+        self.assertEqual(self.handover(self.as_lead(2), "--to", "claude")[0], 1, "a stale generation")
+        with unittest.mock.patch.object(lead_cli, "check", return_value=("target-red", None)):
+            self.assertEqual(self.handover(self.as_user(), "--to", "claude")[0], 75)
+        self.assertIsNone(lead_state.load(self.state)["request"], "a held request is no request")
+        with unittest.mock.patch.object(lead_cli, "check", return_value=(None, None)) as chk:
+            code, out = self.handover(self.as_user(), "--to", "agy")
+            self.assertEqual((code, chk.call_count), (0, 0), "already the lead: nothing to do")
+            code, out = self.handover(self.as_lead(1), "--to", "claude", "--effort", "medium")
+        self.assertEqual(code, 0, out)
+        doc = lead_state.load(self.state)
+        req = doc["request"]
+        self.assertEqual((doc["phase"], req["reason"], req["target"]["agent"], req["target"]["model"], req["target"]["effort"]),
+                         ("preparing", "manual", "claude", "claude-opus-5-5", "medium"))
+        self.assertTrue(req["prepare_sent"], "the source asked: its instructions are the output")
+        self.assertIn("handover --exec %s --body handoffs/.jarvis/lead-handover.body.md" % req["id"], out)
+        self.assertIsNone(self.fake("in", 1), "nothing typed into it")
+        with unittest.mock.patch.object(lead_cli, "check", return_value=(None, None)):
+            self.assertEqual(self.handover(self.as_user(), "--to", "claude")[0], 75, "one in flight")
+        code, out = self.handover(self.as_user(), "--status", "--json")
+        st = json.loads(out)
+        self.assertEqual((st["phase"], st["request"]["id"], st["supervisor"]["alive"], st["effective"]["agent"]),
+                         ("preparing", req["id"], True, "agy"))
+        code, out = self.handover(self.as_user(), "--status")
+        self.assertIn("phase preparing", out)
+        self.assertIn(req["id"], out)
+        self.assertEqual(self.handover(self.as_user(), "--status", "--yaml")[0], 2)
+
+    def test_a_user_request_is_queued_for_a_working_lead(self):
+        self.start_sup()
+        self.wait_state(lambda d: d["phase"] == "active", "active")
+        with unittest.mock.patch.object(lead_cli, "check", return_value=(None, None)):
+            code, out = self.handover(self.as_user(), "--to", "claude")
+        self.assertEqual(code, 0, out)
+        self.assertIn("queued for the lead's next stop", out)
+        st = self.rpc("status")
+        self.assertTrue(st["pending_prepare"])
+        self.assertFalse(lead_state.load(self.state)["request"]["prepare_sent"])
+
+    def test_no_supervisor_no_request(self):
+        lead_state.create(self.state, owner())
+        self.assertEqual(self.handover(self.as_user(), "--to", "claude")[0], 1)
+        code, out = self.handover(self.as_user(), "--status")
+        self.assertIn("pid 4242 not running", out)
+
+
+class StartProjectionTest(CliTemp):
+    def test_start_check(self):
+        start = lambda env, t="jt-1": self.cli(lead_cli.cmd_lead_start, env, "--terminal", t)  # noqa: E731
+        self.assertEqual(start(self.as_user()), (0, ""), "no managed lead: jarvis start's own rules")
+        self.start_sup()
+        self.wait_state(lambda d: d["phase"] == "active", "active")
+        self.assertEqual(start(self.as_lead(1)), (0, "agy/gemini-4-neon-high\n"))
+        row = lead_supervisor.session_row(self.open)
+        self.assertEqual(row, "jt-1 · " + start(self.as_lead(1))[1].strip(), "the row the supervisor writes")
+        for env, t in ((self.as_user(), "jt-1"), (self.as_lead(2), "jt-1"), (self.as_lead(1), "jt-9"),
+                       (self.as_lead(1, "c" * 32), "jt-1")):
+            code, msg = start(env, t)
+            self.assertEqual(code, 1, (env, t))
+            self.assertIn("--force included", msg)
+
+    def test_projection(self):
+        proj = lambda **c: self.cli(lead_cli.cmd_lead_projection, self.as_user(), **c)  # noqa: E731
+        self.assertEqual(proj(), (0, ""))
+        lead_state.create(self.state, owner("claude", 3))
+        self.assertEqual(proj(), (0, "claude\0claude-opus-5-5\0high\0"))
+        rid = lead_state.new_id()
+        lead_state.update(self.state, lambda d: lead_state.open_request(d, {"agent": "agy", "model": "gemini-4-neon-high"},
+                                                                         "zero", True, {}, NOW, 120, rid=rid))
+        lead_state.update(self.state, lambda d: lead_state.begin_start(d, rid))
+        self.assertEqual(proj(), (0, "agy\0gemini-4-neon-high\0\0"), "starting: its target")
+        lead_state.update(self.state, lambda d: lead_state.fail(d, rid, "x"))
+        self.assertEqual(proj(), (0, "none\0\0\0"), "failed: no lead")
+        self.write(self.owner_file(), "{")
+        self.assertEqual(proj(), (0, ""), "untrusted: jarvis.conf's")
+
+    def test_primary_without_a_supervisor(self):
+        lead_state.create(self.state, owner("agy", 2))
+        rid = lead_state.new_id()
+        lead_state.update(self.state, lambda d: lead_state.open_request(d, target_claude(), "zero", True, {}, NOW, 120, rid=rid))
+        lead_state.update(self.state, lambda d: lead_state.fail(d, rid, "quiescence unproven"))
+        prim = lambda env: self.cli(lead_cli.cmd_lead_primary, env, JARVIS_LEAD_AGENT="claude")  # noqa: E731
+        self.assertEqual(prim(self.as_lead(2, "b" * 32))[0], 1, "the terminal user's only")
+        code, out = prim(self.as_user())
+        self.assertEqual(code, 0, out)
+        doc = lead_state.load(self.state)
+        self.assertEqual((doc["phase"], doc["request"], doc["active"]["agent"], doc["active"]["model"], doc["active"]["generation"]),
+                         ("active", None, "claude", "claude-opus-5-5", 2))
+        with open(os.path.join(lead_state.archive_dir(self.state), rid, "request.json")) as f:
+            self.assertEqual(json.load(f)["outcome"], "replaced-by-primary")
+
+
+class BindTest(CliTemp):
+    """lead-prepare bind: the projections and the handover file, without a supervisor running
+    (supervisor.json and the owner state name the boot this test passes)."""
+
+    BOOT = "b" * 32
+
+    def setUp(self):
+        CliTemp.setUp(self)
+        lead_supervisor.private_dir(lead_supervisor.run_dir(self.state))
+        lead_state.write_atomic(os.path.join(lead_supervisor.run_dir(self.state), "supervisor.json"),
+                                lead_state.dumps({"boot_id": self.BOOT, "socket": "/nonexistent", "pid": 4242}))
+
+    def bind(self, gen, agent, rid=None, boot=None):
+        env = self.as_user(JARVIS_LEAD_BOOT=boot or self.BOOT)
+        return self.cli(lead_cli.cmd_lead_prepare, env, "bind", "--generation", str(gen), "--agent", agent,
+                        "--model", "m", "--effort", "", "--request", rid or "-")
+
+    def test_projections_move_to_the_new_generation(self):
+        lead_state.create(self.state, owner("agy", 1))
+        old = {"lead.launch": "agent: agy\nterminal: jt-1\ngeneration: 7\n", "session.json": '{"session_id": "old-sid"}',
+               "lead.external.json": '{"session_id": "old-sid"}', "lead-limit": "t: 1\nsource: screen\n",
+               "lead.state": "root: old-root\n", "claude-clear-pending": "70", "guard-old-sid": ""}
+        for name, text in old.items():
+            self.write(os.path.join(self.state, name), text)
+        olddir = os.path.join(self.state, "launch/lead/m-7-cccccccc")
+        self.write(os.path.join(olddir, ".agents/hooks.json"), "{}")
+        self.assertEqual(self.bind(2, "agy")[0], 1, "generation 2 is not the owner")
+        self.assertEqual(self.bind(1, "claude")[0], 1, "nor is claude")
+        self.assertEqual(self.bind(1, "agy", boot="c" * 32)[0], 1, "another supervisor's job")
+        code, out = self.bind(1, "agy")
+        self.assertEqual(code, 0, out)
+        d = out.split("\n")[0]
+        self.assertEqual(d, "handoffs/.jarvis/launch/lead/m-1-bbbbbbbb")
+        for name in ("session.json", "lead.external.json", "lead-limit", "lead.state", "claude-clear-pending", "guard-old-sid"):
+            self.assertFalse(os.path.exists(os.path.join(self.state, name)), name)
+        for name in ("session.json", "lead-limit", "lead.launch"):
+            with open(os.path.join(self.root, d, "previous", name)) as f:
+                self.assertEqual(f.read(), old[name], "archived, not lost")
+        with open(os.path.join(self.state, "lead.launch")) as f:
+            self.assertEqual(f.read(), "agent: agy\nterminal: /repo\ngeneration: 1\n".replace("/repo", owner()["terminal"]))
+        with open(os.path.join(self.state, "lead.stamp")) as f:
+            self.assertTrue(f.read().endswith(" unknown\n"))
+        self.assertTrue(os.path.isfile(os.path.join(olddir, ".agents/hooks.json")), "the old generation's folder stays")
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.root, d)).st_mode), 0o700)
+
+    def starting(self, ready=None):
+        lead_state.create(self.state, owner("agy", 1))
+        rid = lead_state.new_id()
+        lead_state.update(self.state, lambda d: lead_state.open_request(d, target_claude(), "low-7d", False, {}, NOW, 120, rid=rid))
+        if ready:
+            lead_state.update(self.state, lambda d: lead_state.mark_ready(d, rid, 1, ready, "b" * 64, NOW))
+        lead_state.update(self.state, lambda d: lead_state.begin_quiesce(d, rid))
+        lead_state.update(self.state, lambda d: lead_state.begin_start(d, rid))
+        return rid
+
+    def test_emergency_handover_written_from_local_state(self):
+        rid = self.starting()
+        self.write(self.open, "# Open\nJarvis session: jt-1 · agy/x\n## Questions for the user\n- which DB?\n"
+                              "## Running workers\n- w1 · codex/gpt · term r1\n## To-do\n- ship 2B-2b\n")
+        self.body("partial draft")
+        self.write(os.path.join(self.state, "watch.pending"), "opened: 1\nevents: handoff a.md; handoff b.md\n")
+        self.assertEqual(self.bind(2, "agy", rid)[0], 1, "the target is claude")
+        self.assertEqual(self.bind(3, "claude", rid)[0], 1, "generation 2 is the launch")
+        code, out = self.bind(2, "claude", rid)
+        self.assertEqual(code, 0, out)
+        d, ho, src = out.split("\n")[:3]
+        self.assertEqual((ho, src), ("handoffs/.jarvis/handovers/%s/handover.md" % rid, "agy"))
+        with open(os.path.join(self.root, ho)) as f:
+            text = f.read()
+        self.assertIn("mode: emergency\n", text)
+        for h in lead_cli.HEADINGS:
+            self.assertIn("## %s\n" % h, text)
+        for want in ("- which DB?", "- w1 · codex/gpt · term r1", "- ship 2B-2b", "- handoff a.md", "unknown — not recovered",
+                     "no handover published by the deadline"):
+            self.assertIn(want, text)
+        lead_cli.sections(text.split("---\n", 2)[2])  # the same format --exec takes
+        with open(os.path.join(self.root, os.path.dirname(ho), "draft.md")) as f:
+            self.assertEqual(f.read(), "partial draft", "the partial draft kept apart")
+
+    def test_published_handover_must_match(self):
+        data = b"published\n"
+        rid = self.starting(ready=hashlib.sha256(data).hexdigest())
+        a = os.path.join(lead_state.archive_dir(self.state), rid)
+        self.write(os.path.join(a, "handover.md"), "tampered\n")
+        code, msg = self.bind(2, "claude", rid)
+        self.assertEqual(code, 1, msg)
+        self.assertIn("doesn't match", msg)
+        with open(os.path.join(a, "handover.md"), "wb") as f:
+            f.write(data)
+        code, out = self.bind(2, "claude", rid)
+        self.assertEqual(code, 0, out)
+
+    def test_old_support_folders_pruned_only_when_dead(self):
+        lead_state.create(self.state, owner("agy", 9))
+        root = os.path.join(self.state, "launch/lead")
+        for g in range(1, 9):
+            os.makedirs(os.path.join(root, "m-%d-dddddddd" % g))
+        live = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (live.kill(), live.wait()))
+        lead_supervisor.write_record(self.state, {"boot_id": "d" * 32, "generation": 2, "pid": live.pid,
+                                                  "start": lead_supervisor.procs.lstart_of(live.pid), "ended_at": None})
+        self.assertEqual(self.bind(9, "agy")[0], 0)
+        left = sorted(os.listdir(root), key=lambda n: int(n.split("-")[1]))
+        self.assertEqual(left, ["m-2-dddddddd", "m-6-dddddddd", "m-7-dddddddd", "m-8-dddddddd", "m-9-bbbbbbbb"],
+                         "the newest four kept, and the one whose child may still run")
+
+
+class SectionsTest(unittest.TestCase):
+    def test_sections(self):
+        got = lead_cli.sections(BODY)
+        self.assertEqual(list(got), list(lead_cli.HEADINGS))
+        self.assertEqual(got["Current objective"], "Ship the parser.")
+        with self.assertRaises(Die):
+            lead_cli.sections(BODY + "## Extra\nx\n")
+        self.assertEqual(lead_cli.sections(BODY.replace("\n", "\r\n"))["Recovery limits"], "none")
 
 
 class ZZPycacheTest(unittest.TestCase):

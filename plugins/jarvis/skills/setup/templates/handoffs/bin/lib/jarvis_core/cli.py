@@ -52,6 +52,11 @@ COMMANDS = {
     "machine": ("machine", "cmd_machine"),
     "lead-supervisor": ("lead_supervisor", "cmd_lead_supervisor"),
     "lead-effective": ("lead_supervisor", "cmd_lead_effective"),
+    "lead-handover": ("lead_cli", "cmd_lead_handover"),
+    "lead-prepare": ("lead_cli", "cmd_lead_prepare"),
+    "lead-start": ("lead_cli", "cmd_lead_start"),
+    "lead-projection": ("lead_cli", "cmd_lead_projection"),
+    "lead-primary": ("lead_cli", "cmd_lead_primary"),
 }
 
 
