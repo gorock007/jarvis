@@ -338,6 +338,13 @@ cmd_lead() {
     if [ $primary = 1 ] && [ -e "$STATE/lead-owner.json" ]; then
       core_py lead-primary || exit $?
       lead_eff_init
+    elif [ -e "$STATE/lead-owner.json" ] && lead_managed "${JARVIS_LEAD_AGENT:-claude}" \
+         && have jq && jq -e --arg a "${JARVIS_LEAD_AGENT:-claude}" '.phase == "active" and .active.agent != $a' "$STATE/lead-owner.json" >/dev/null 2>&1 \
+         && [ -z "${LEAD_EFF_AGENT:-}" ]; then
+      # The effective projection is empty only when the configured primary stands.
+      # lead-primary rechecks the supervisor and orphan children before changing ownership.
+      core_py lead-primary || exit $?
+      lead_eff_init
     elif [ -e "$STATE/lead-owner.json" ] && ! lead_managed "${JARVIS_LEAD_AGENT:-claude}"; then
       core_py lead-primary --check || exit $? # codex, opencode: never the managed agent, silently
     fi

@@ -2,6 +2,62 @@
 # Sourced by bin/jarvis; not run on its own.
 # ---------------------------------------------------------------- hooks
 
+# Shared with the early event hook, before config loading. Configuration names such as
+# JARVIS_LEAD_AGENT are not launch markers; unmanaged launchers also set LAUNCHED_AGENT.
+hook_managed() {
+  [ -e "$STATE/lead-owner.json" ] || [ -L "$STATE/lead-owner.json" ] \
+    || [ -n "${JARVIS_LEAD_GENERATION:-}${JARVIS_LEAD_BOOT:-}${JARVIS_LEAD_TERMINAL:-}${JARVIS_LEAD_SOCKET:-}${JARVIS_LEAD_REQUEST:-}" ]
+}
+
+# Exactly one Python check per callback, also usable before core.sh/config are loaded.
+# Return 2 only for the no-state fast path or the core's explicit legacy response;
+# Python errors (including exit 2 without that response) drop managed callbacks.
+hook_lead_fence() { # kind, agent, generation, actual terminal
+  local reply rc
+  hook_managed || return 2
+  reply=$( (
+    command -v python3 >/dev/null 2>&1 || exit 1
+    for v in ROOT ROOTP OPEN HOST TEAM_ROLE TEAM_CONF JHOME CLAUDE_DIR BASH RUNNER CALLER_PWD LIB ENVKEYS; do
+      export "JARVIS_CORE_$v="
+    done
+    # shellcheck disable=SC2153 # ROOT is supplied by jarvis or the early event branch
+    export JARVIS_CORE_ROOT="$ROOT"
+    python3 -I -B -X utf8 "$JARVIS_LIB/jarvis_core/__main__.py" lead-hook \
+      "$1" "$3" "${JARVIS_LEAD_BOOT:-}" "$2" "${4:-external}"
+  ) 2>/dev/null ); rc=$?
+  case "$rc:$reply" in 0:) return 0 ;; 2:legacy) return 2 ;; *) return 1 ;; esac
+}
+
+hook_lead_hash() {
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256
+  elif command -v sha256sum >/dev/null 2>&1; then sha256sum
+  else return 1; fi
+}
+
+# Under lead.lock, suppress repeated deliveries of the same callback. The last payload
+# per hook stream (kind included) allows identical stops again after a new working event.
+# A native prompt/turn/event id gets its own receipt, so delayed duplicates also drop.
+# Receipts live in lead.state, which bind archives and clears at each generation change.
+hook_lead_once() { # stream, kind, payload
+  local key="callback-$1" hash old id
+  [ "$2" != launch ] || key="$key-launch"
+  id=$(printf '%s' "$3" | jq -r '(.prompt_id // .turn_id // .event_id // empty) | strings' 2>/dev/null)
+  if [ -n "$id" ]; then
+    hash=$(printf '%s\n%s' "$2" "$id" | hook_lead_hash) || return 1
+    key="$key-${hash%% *}"
+  fi
+  hash=$(printf '%s\n%s' "$2" "$3" | hook_lead_hash) || return 1
+  hash=${hash%% *}
+  old=$(awk -v k="$key" 'index($0, k ": ") == 1 {print substr($0, length(k) + 3); exit}' "$STATE/lead.state" 2>/dev/null)
+  [ "$hash" != "$old" ] || return 1
+  lead_put "$key" "$hash"
+}
+
+hook_managed_stamp() { # kind; keep the legacy first line for existing idle readers
+  printf '%s %s\ngeneration: %s\n' "$(now)" "$1" "$JARVIS_LEAD_GENERATION" > "$STATE/lead.stamp.$$" \
+    && mv "$STATE/lead.stamp.$$" "$STATE/lead.stamp"
+}
+
 # UserPromptSubmit, Jarvis's terminal only: after a long idle the prompt cache has
 # expired, and the next turn would write the whole context again. Stop the prompt
 # once and suggest /clear; sending it again goes through.
@@ -11,10 +67,22 @@
 # session is the one bound in lead.external.json (jarvis start binds the session it runs
 # in), and only that one's prompts count as Jarvis's.
 hook_prompt() {
-  local in sid tp prompt me ms ts vq=""
+  local in sid tp prompt me ms ts vq="" fence=2
   have jq || exit 0
   in=$(cat)
   me=$(hook_self)
+  if [ "${JARVIS_ROLE:-}" = worker ] || { [ -n "$me" ] && [ "$(run_get "$me" state)" = running ]; }; then
+    fence=1 # preserve worker accounting, never accept inherited lead markers
+  else
+    if hook_managed; then
+      [ -d "$STATE" ] || exit 0
+      lead_lock || exit 0
+      trap lead_unlock EXIT
+    fi
+    hook_lead_fence prompt claude "${JARVIS_LEAD_GENERATION:-}" "$me"; fence=$?
+    [ "$fence" != 1 ] || exit 0
+    [ "$fence" != 0 ] || hook_lead_once prompt working "$in" || exit 0
+  fi
   sid=$(printf '%s' "$in" | jq -r '.session_id // empty')
   # every terminal: which Claude sessions ran in it, so `jarvis leftovers` can
   # tell what a worker started even after it ran /clear (tmux pane ids are %N)
@@ -25,15 +93,15 @@ hook_prompt() {
        fi ;;
   esac
   hook_prompt_worker "$me" "$sid"
-  hook_jarvis "$me" "$sid" || exit 0
+  hook_jarvis "$me" "$sid" "$fence" || exit 0
   [ -n "$me" ] || me=external
   tp=$(printf '%s' "$in" | jq -r '.transcript_path // empty')
   prompt=$(printf '%s' "$in" | jq -r '.prompt // empty')
   [ -n "$sid" ] && [ -f "$tp" ] || exit 0
   mkdir -p "$STATE"
   # the watcher reads this to tell how long Jarvis has been idle
-  jq -n --arg t "$me" --arg s "$sid" --arg p "$tp" --argjson ts "$(now)" \
-    '{terminal: $t, session_id: $s, transcript_path: $p, ts: $ts}' > "$STATE/session.json"
+  jq -n --arg t "$me" --arg s "$sid" --arg p "$tp" --argjson ts "$(now)" --arg g "${JARVIS_LEAD_GENERATION:-}" \
+    '{terminal: $t, session_id: $s, transcript_path: $p, ts: $ts} + (if $g == "" then {} else {generation: ($g|tonumber)} end)' > "$STATE/session.json"
   case "$prompt" in /*) exit 0 ;; esac
   # Vision (JARVIS_VISION=1): the user's message, queued as feedback before the guard, so a
   # resend the guard lets through is the same message (Vision dedupes it)
@@ -42,10 +110,12 @@ hook_prompt() {
   # telemetry: Jarvis, verified just above, registered (or found) by its terminal and session,
   # its prompt, and the turn it starts unless the guard below stops the prompt
   ms=$(tm_ms); ts=$(tm_tok "$sid")
-  set -- s:source hook s:role lead s:agent claude n:observed_at_ms "$ms" j:binding "{\"native_session\":\"$ts\"}"
+  local binding="\"native_session\":\"$ts\""
+  [ "$fence" != 0 ] || binding="$binding,\"lead_generation\":\"$JARVIS_LEAD_GENERATION\""
+  set -- s:source hook s:role lead s:agent claude n:observed_at_ms "$ms" j:binding "{$binding}"
   if [ -n "$ts" ]; then
     tm_json s:event run.start s:source hook s:role lead s:agent claude \
-      j:binding "{\"verified\":true,\"native_session\":\"$ts\",\"association\":\"$(tm_tok "$me")\"}" | telemetry_emit
+      j:binding "{\"verified\":true,$binding,\"association\":\"$(tm_tok "$me")\"}" | telemetry_emit
     tm_json "$@" s:event claude.activity j:activity "{\"kind\":\"prompt\",\"evidence_at_ms\":$ms}" | telemetry_emit
   fi
   hook_guard "$tp" "$sid" && return 0
@@ -165,7 +235,13 @@ hook_self() {
 
 # Whether a Claude session is Jarvis's own: on Jarvis's terminal, or an external lead's
 # session bound in lead.external.json. Any other session in the checkout is a worker's.
-hook_jarvis() { # $1 = this terminal (hook_self), $2 = the session
+hook_jarvis() { # terminal, session, optional fence result already checked by hook_prompt
+  local fence=${3:-}
+  [ "${JARVIS_ROLE:-}" != worker ] || return 1
+  if [ -z "$fence" ]; then
+    hook_lead_fence jarvis claude "${JARVIS_LEAD_GENERATION:-}" "$1"; fence=$?
+  fi
+  case "$fence" in 0) return 0 ;; 1) return 1 ;; esac
   if [ "${JARVIS_ROLE:-}" != worker ] && [ -z "$1" ] && jarvis_external && [ -n "$2" ] \
      && [ "$(jq -r '.session_id // empty' "$STATE/lead.external.json" 2>/dev/null)" = "$2" ]; then
     return 0
@@ -211,7 +287,7 @@ hook_guard() { # $1 = the transcript, $2 = the session
   return 0
 }
 
-# A non-Claude Jarvis's own hooks (jarvis lead writes them; lib/lead.sh):
+# A launched Jarvis's own hooks (jarvis lead writes them; lib/lead.sh):
 #   jarvis hook lead <working|stop|unknown|limit|ok|launch> <agent> <generation>, the payload on stdin.
 # A callback whose agent or generation isn't the running launch's (lead.launch) is
 # dropped, as is a worker's. They stamp its last turn event, which the watcher reads for
@@ -231,26 +307,52 @@ hook_guard() { # $1 = the transcript, $2 = the session
 # root bind for a Jarvis launched before this), its turns, models seen, a quota error as
 # provider.limit with an allowlisted code, and provider.recovered after a verified turn.
 hook_lead() {
-  local kind=${1:-} agent=${2:-} gen=${3:-} cur in=""
+  local kind=${1:-} agent=${2:-} gen=${3:-} cur in="" fence
   case "$kind" in working|stop|unknown|limit|ok|launch) ;; *) exit 0 ;; esac
-  cur=$(lead_agent)
-  [ "$cur" != claude ] && [ "${JARVIS_ROLE:-}" != worker ] || exit 0
-  if [ -z "$agent" ]; then
-    [ "$cur" = agy ] && [ ! -f "$STATE/lead.launch" ] || exit 0
-    case "$kind" in working|stop) ;; *) exit 0 ;; esac
-  else
-    [ "$agent" = "$cur" ] && [ -n "$gen" ] || exit 0
-  fi
+  [ "${JARVIS_ROLE:-}" != worker ] || exit 0
   [ -t 0 ] || in=$(cat)
+  cur=$(lead_agent)
+  if hook_managed; then
+    [ -d "$STATE" ] || exit 0
+  elif [ "$cur" = claude ]; then exit 0
+  fi
   lead_lock || exit 0
   trap lead_unlock EXIT
-  # under the lock: a relaunch since this hook's launch makes it stale
+  hook_lead_fence "$kind" "$agent" "$gen" "$(hook_self)"; fence=$?
+  [ "$fence" != 1 ] || exit 0
+  if [ "$fence" = 0 ]; then cur=$agent
+  else
+    [ "$cur" != claude ] || exit 0
+    if [ -z "$agent" ]; then
+      [ "$cur" = agy ] && [ ! -f "$STATE/lead.launch" ] || exit 0
+      case "$kind" in working|stop) ;; *) exit 0 ;; esac
+    else
+      [ "$agent" = "$cur" ] && [ -n "$gen" ] || exit 0
+    fi
+  fi
+  # bind and hooks use the same lock: no projection from an old launch can cross bind.
   [ -z "$agent" ] || { [ "$(rec_get "$STATE/lead.launch" agent)" = "$agent" ] && [ "$(rec_get "$STATE/lead.launch" generation)" = "$gen" ]; } || exit 0
+  [ "$fence" != 0 ] || hook_lead_once lead "$kind" "$in" || exit 0
   if [ "$kind" = launch ]; then hook_lead_reg "$gen" registry
+  elif [ "$cur" = claude ]; then
+    # Normal prompt/event hooks own telemetry, Vision and session binding. These
+    # per-launch settings hooks own the idle stamp, regardless of callback ordering.
+    case "$kind" in
+      working|unknown) hook_managed_stamp "$kind" ;;
+      stop) [ "$(lead_stamp_kind)" = stop ] || hook_managed_stamp stop ;;
+    esac
   elif [ "$cur" = agy ]; then
     hook_lead_agy "$kind" "$in" "$gen"
-    # Vision's capture after the stamp, the lock released first: up to 1 s, never holding it
-    [ "$kind" != working ] || { trap - EXIT; lead_unlock; hook_lead_vision "$in"; }
+    if [ "$fence" = 0 ]; then
+      # Add generation without changing the legacy stamp's first line.
+      if [ -f "$STATE/lead.stamp" ] && ! grep -q '^generation: ' "$STATE/lead.stamp"; then
+        printf 'generation: %s\n' "$gen" >> "$STATE/lead.stamp"
+      fi
+      if [ -f "$STATE/lead-limit" ] && ! grep -q '^generation: ' "$STATE/lead-limit"; then
+        printf 'generation: %s\n' "$gen" >> "$STATE/lead-limit"
+      fi
+    fi
+    [ "$kind" != working ] || hook_lead_vision "$in"
   else hook_lead_root "$kind" "$in" "$gen"; fi
   exit 0
 } >/dev/null 2>&1

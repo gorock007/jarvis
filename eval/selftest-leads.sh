@@ -569,9 +569,13 @@ EOT
       handover 3 claude 'Claude again.'
       accepted 4; check "…and agy to claude again: generation 4" $?
 
+      # Run the actual per-launch Claude settings hook in its own managed environment.
+      send '!settings=$(find handoffs/.jarvis/launch/lead -path "*/m-4-*/claude-settings.json"); printf "{}" | sh -c "$(jq -r .hooks.Stop[0].hooks[0].command "$settings")"'
+      wait_until 10 grep -q ' stop$' $S/lead.stamp && grep -qx 'generation: 4' $S/lead.stamp
+      check "managed Claude settings Stop stamps idle for generation 4" $?
       out=$($J lead --primary 2>&1); [ $? = 0 ] && printf '%s' "$out" | grep -q 'requested: claude/claude-opus-5-5 generation 4 -> agy/gemini-4-neon-high (primary)' \
-        && printf '%s' "$out" | grep -q "queued for the lead's next stop"
-      check "jarvis lead --primary with a supervisor running: a handover request to jarvis.conf's agy, not a second supervisor" $?
+        && printf '%s' "$out" | grep -q "preparation typed into the lead"
+      check "jarvis lead --primary after Claude Stop: preparation typed into the idle lead, not queued" $?
       accepted 5; rid=$(st '.effective.generation'); p=$(ls -t $S/handovers/*/handover.md | head -n 1)
       grep -qx 'mode: emergency' "$p" && grep -qx 'reason: primary' "$p" && grep -q 'no handover published by the deadline' "$p" \
         && grep -qx 'Jarvis session: jarvis-t · agy/gemini-4-neon-high' handoffs/OPEN.md && [ "$rid" = 5 ]
@@ -590,6 +594,15 @@ EOT
       conf claude; out=$(CLAUDECODE=1 $J start 2>&1); rc=$?
       [ $rc = 0 ] && grep -qx 'Jarvis session: jarvis-t' handoffs/OPEN.md && [ "$(st .effective.source)" = primary ] && $J status 2>/dev/null | grep -q '(1 of 3 here '
       check "stale agy owner, lead=claude: a hand-opened Claude's jarvis start works and counts as the Claude lead" $?
+      for next in claude agy; do
+        conf "$next"
+        g=$(jq -r '.last_generation + 1' $S/lead-owner.json)
+        $J lead > "$tmp/mg-restart-$next" 2>&1 & sup=$!
+        wait_until 20 test -s "$fd/pid-$g" && jq -e --arg a "$next" --argjson g "$g" '.active.agent == $a and .active.generation == $g' $S/lead-owner.json >/dev/null \
+          && [ -f "$fd/$next-$g.argv" ]
+        check "stale owner of the other agent: jarvis.conf's $next starts in generation $g" $?
+        $J _core lead-supervisor rpc stop '{}' >/dev/null; wait "$sup"; sup=""
+      done
       conf codex; ls -d $S/launch/lead/m-* > "$tmp/mg-dirs"; cp $S/lead-owner.json "$tmp/mg-owner"
       out=$($J lead 2>&1); [ $? = 0 ] && [ -f "$fd/codex.ran" ] && ! $J _core lead-supervisor rpc status >/dev/null 2>&1 \
         && cmp -s $S/lead-owner.json "$tmp/mg-owner" && ls -d $S/launch/lead/m-* | cmp -s - "$tmp/mg-dirs" && [ ! -e "$fd/unexpected" ]

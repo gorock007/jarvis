@@ -55,6 +55,7 @@ COMMANDS = {
     "lead-handover": ("lead_cli", "cmd_lead_handover"),
     "lead-prepare": ("lead_cli", "cmd_lead_prepare"),
     "lead-start": ("lead_cli", "cmd_lead_start"),
+    "lead-hook": ("lead_cli", "cmd_lead_hook"),
     "lead-projection": ("lead_cli", "cmd_lead_projection"),
     "lead-primary": ("lead_cli", "cmd_lead_primary"),
 }

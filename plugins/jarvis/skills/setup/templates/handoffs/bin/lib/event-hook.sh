@@ -130,6 +130,38 @@ $(ev_fields "$in")
 EOF
     ev_tok "$sid" || sid=""
     if [ -z "$b" ]; then
+      # Managed lead callbacks are fenced before session/OPEN reads or telemetry. A
+      # registered worker took the branch above, even if it inherited lead markers.
+      s="$r/handoffs/.jarvis"; managed=0
+      if [ -e "$s/lead-owner.json" ] || [ -L "$s/lead-owner.json" ] \
+         || [ -n "${JARVIS_LEAD_GENERATION:-}${JARVIS_LEAD_BOOT:-}${JARVIS_LEAD_TERMINAL:-}${JARVIS_LEAD_SOCKET:-}${JARVIS_LEAD_REQUEST:-}" ]; then
+        # shellcheck disable=SC2034 # consumed by the sourced hook fence
+        ROOT=$r STATE=$s
+        # Only function definitions and the lead table; no config or host detection.
+        # shellcheck disable=SC1091
+        . "$JARVIS_LIB/core.sh"
+        # shellcheck disable=SC1091
+        . "$JARVIS_LIB/lead.sh"
+        # shellcheck disable=SC1091
+        . "$JARVIS_LIB/hooks.sh"
+        [ -d "$STATE" ] || exit 0
+        lead_lock || exit 0
+        trap lead_unlock EXIT
+        # Use the owner's host, not an inherited marker for an enclosing terminal.
+        case "$(jq -r '.host // empty' "$s/lead-owner.json" 2>/dev/null)" in
+          superset) actual=${SUPERSET_TERMINAL_ID:-} ;;
+          ultron) actual=${ULTRON_SESSION_ID:-} ;;
+          rex) actual=${REX_BLOCK:+${REX_BLOCK#block:}} ;;
+          tmux) actual=${TMUX_PANE:-} ;;
+          headless) actual=external ;;
+          *) actual="" ;;
+        esac
+        hook_lead_fence "event-$k" claude "${JARVIS_LEAD_GENERATION:-}" "$actual"
+        case $? in 0) managed=1 ;; 2) ;; *) exit 0 ;; esac
+        # Prompt telemetry belongs to hook_prompt, but working separates identical
+        # no-id Stop payloads from successive turns for this event stream's dedupe.
+        if [ "$managed" = 1 ] && [ "$k" = working ]; then hook_lead_once event working "$in"; exit 0; fi
+      fi
       # Claude Jarvis: its session as session.json binds it, for the terminal OPEN.md names
       [ "${JARVIS_ROLE:-}" != worker ] && [ -n "$sid" ] && [ -n "$tn" ] && [ "$k" != working ] && command -v jq >/dev/null 2>&1 || exit 0
       s="$r/handoffs/.jarvis"
@@ -138,8 +170,14 @@ EOF
       o=${JARVIS_OPEN:-handoffs/OPEN${JARVIS_OWNER:+.$JARVIS_OWNER}.md}; case "$o" in /*) ;; *) o="$r/$o" ;; esac
       [ -n "$t" ] && [ "$(sed -n 's/^Jarvis session:[[:space:]]*//p' "$o" 2>/dev/null | head -n 1 | awk '{print $1}')" = "$t" ] || exit 0
       [ "$t" != external ] || [ "$(jq -r '.session_id // empty' "$s/lead.external.json" 2>/dev/null)" = "$sid" ] || exit 0
+      binding="\"native_session\":\"$sid\""
+      if [ "$managed" = 1 ]; then
+        [ "$(jq -r '.generation // empty' "$s/session.json")" = "$JARVIS_LEAD_GENERATION" ] || exit 0
+        hook_lead_once event "$k" "$in" || exit 0
+        binding="$binding,\"lead_generation\":\"$JARVIS_LEAD_GENERATION\""
+      fi
       ms=$(perl -MTime::HiRes=time -e 'printf "%d", time() * 1000' 2>/dev/null || printf '%s000' "$(date +%s)")
-      lead=(s:source hook s:role lead s:agent claude n:observed_at_ms "$ms" j:binding "{\"native_session\":\"$sid\"}")
+      lead=(s:source hook s:role lead s:agent claude n:observed_at_ms "$ms" j:binding "{$binding}")
       ev_emit "${lead[@]}" s:transition "$tn" s:turn_id "$turn"
       [ "$k" != stop ] || ev_emit "${lead[@]}" s:event claude.activity j:activity "{\"kind\":\"completion\",\"evidence_at_ms\":$ms}"
       exit 0

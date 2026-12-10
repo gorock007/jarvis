@@ -932,6 +932,66 @@ def cmd_lead_start(ctx, args):
     return OK
 
 
+def cmd_lead_hook(ctx, args):
+    """Read-only callback fence: 0 current, 1 drop (including errors), 2 legacy.
+
+    Phase       permitted hooks                 identity
+    active      all below                       active owner
+    preparing   all below                       outgoing active owner
+    starting    all below                       request target / launch_generation
+    quiescing   none                            source is being stopped
+    failed      none                            no owner
+
+    Hooks: prompt, jarvis (identity only), launch, working, stop, unknown,
+    limit, ok, event-working/stop/ended/permission/waiting/notification/limit.
+    Starting permits the target's first prompt before --accept; it never permits
+    the outgoing generation. With no managed markers, absent state or a stale
+    active owner takes the legacy path, just as context.effective_lead does:
+    the recorded supervisor must still run (ps unknown counts as live).
+    Marked callbacks never fall back to legacy. Return 2 also prints "legacy",
+    so shell callers can distinguish it from a Python/CLI failure exiting 2.
+    Worker markers win even when a worker inherited every lead marker.
+    """
+    try:
+        env = os.environ
+        markers = any(env.get("JARVIS_LEAD_" + k) for k in
+                      ("GENERATION", "BOOT", "TERMINAL", "SOCKET", "REQUEST"))
+        doc = lead_state.load(ctx.state)
+        if not markers and (doc is None or (doc["phase"] == "active" and not context._supervisor_runs(ctx))):
+            print("legacy")
+            return 2
+        if doc is None:
+            return 1
+        if len(args) != 5:
+            return 1
+        kind, gen, boot, agent, terminal = args
+        if env.get("JARVIS_ROLE") != "lead" or any(env.get(k) for k in
+                ("JARVIS_BRIEF", "JARVIS_RUN", "JARVIS_HEADLESS_INVOCATION", "JARVIS_HEADLESS_EVENTS")):
+            return 1
+        if kind not in ("prompt", "jarvis", "launch", "working", "stop", "unknown", "limit", "ok",
+                        "event-working", "event-stop", "event-ended", "event-permission", "event-waiting",
+                        "event-notification", "event-limit"):
+            return 1
+        if not _GEN.fullmatch(gen) or not _BOOT.fullmatch(boot):
+            return 1
+        if (gen, boot, agent, terminal) != tuple(env.get("JARVIS_LEAD_" + k) for k in
+                ("GENERATION", "BOOT", "LAUNCHED_AGENT", "TERMINAL")):
+            return 1
+        info = live_info(ctx, doc)
+        if not info or info["boot_id"] != boot or terminal != doc["terminal"]:
+            return 1
+        if doc["phase"] in ("active", "preparing"):
+            who = doc["active"]
+        elif doc["phase"] == "starting" and doc["request"]:
+            req = doc["request"]
+            who = dict(req["target"], generation=req["launch_generation"])
+        else:
+            return 1
+        return 0 if who and who["generation"] == int(gen) and who["agent"] == agent else 1
+    except (Die, lead_state.StateError, OSError, ValueError, TypeError, KeyError):
+        return 1
+
+
 def cmd_lead_projection(ctx, args):
     """_core lead-projection: the effective lead for bash, caps.lead_agent's way: agent NUL model
     NUL effort NUL from lead-owner.json (the active owner while its supervisor runs, the starting

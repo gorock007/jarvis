@@ -24,6 +24,7 @@ import json
 import os
 from pathlib import Path
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -2497,6 +2498,228 @@ class BindTest(CliTemp):
         left = sorted(os.listdir(root), key=lambda n: int(n.split("-")[1]))
         self.assertEqual(left, ["m-2-dddddddd", "m-6-dddddddd", "m-7-dddddddd", "m-8-dddddddd", "m-9-bbbbbbbb"],
                          "the newest four kept, and the one whose child may still run")
+
+
+class HookFenceTest(Temp):
+    """Real shell entry points, isolated config, fake Vision, and this test's own PID as owner."""
+
+    def setUp(self):
+        super().setUp()
+        shutil.copytree(TPL / "handoffs", Path(self.root) / "handoffs", dirs_exist_ok=True)
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        self.jarvis = os.path.join(self.root, "handoffs/bin/jarvis")
+        self.write(os.path.join(self.root, "handoffs/jarvis.conf"),
+                   "JARVIS_HOST=tmux\nJARVIS_LEAD_AGENT=claude\nJARVIS_VISION=1\nJARVIS_AGY_QUOTA_REFRESH_MIN=0\n")
+        self.write(os.path.join(self.root, "handoffs/OPEN.md"), "# Open\nJarvis session: %1\n")
+        self.transcript = os.path.join(self.tmp, "transcript.jsonl")
+        self.write(self.transcript, "")
+        self.vision = os.path.join(self.tmp, "vision")
+        self.write(self.vision, '#!/bin/sh\ncat >> "$JARVIS_HOME/vision"\n', 0o755)
+        with open(os.path.join(self.root, "handoffs/jarvis.conf"), "a") as conf:
+            conf.write("JARVIS_VISION_BIN=" + shlex.quote(self.vision) + "\n")
+        self.env = {"PATH": os.environ["PATH"], "HOME": self.tmp, "JARVIS_HOME": self.jhome,
+                    "CLAUDE_PROJECT_DIR": self.root, "TMUX_PANE": "%1", "JARVIS_ROLE": "lead",
+                    "JARVIS_LEAD_GENERATION": "1", "JARVIS_LEAD_BOOT": SUP["boot_id"],
+                    "JARVIS_LEAD_TERMINAL": "%1", "JARVIS_LEAD_LAUNCHED_AGENT": "claude",
+                    "JARVIS_VISION_BIN": self.vision}
+        self.doc = live_owner("claude")
+        lead_supervisor.private_dir(lead_supervisor.run_dir(self.state))
+        lead_state.create(self.state, self.doc)
+        lead_state.write_atomic(os.path.join(lead_supervisor.run_dir(self.state), "supervisor.json"),
+                                lead_state.dumps(dict(self.doc["supervisor"], socket="unused", terminal="%1")))
+        self.write(os.path.join(self.state, "lead.launch"), "agent: claude\nterminal: %1\ngeneration: 1\n")
+        self.payload = {"session_id": "test-session", "prompt_id": "prompt-1", "prompt": "Please fix the parser",
+                        "transcript_path": self.transcript}
+
+    def hook(self, *args, **overrides):
+        env = dict(self.env, **overrides)
+        result = subprocess.run([BASH, self.jarvis, "hook"] + list(args), input=json.dumps(self.payload),
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=self.root, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def protected(self):
+        return tree(self.state), tree(self.jhome)
+
+    def test_current_claude_and_duplicate_callbacks(self):
+        self.hook("prompt")
+        session = json.loads(Path(self.state, "session.json").read_text())
+        self.assertEqual((session["generation"], session["session_id"]), (1, "test-session"))
+        self.hook("lead", "working", "claude", "1")
+        self.hook("lead", "stop", "claude", "1")
+        stamp = Path(self.state, "lead.stamp").read_text()
+        self.assertEqual(stamp.split()[1:], ["stop", "generation:", "1"])
+        self.assertTrue(lead_cli.source_idle(make_ctx(self.root), self.doc))
+        self.hook("event", "stop")
+        before = self.protected()
+        for args in [("prompt",), ("lead", "stop", "claude", "1"), ("event", "stop")]:
+            self.hook(*args)
+            self.assertEqual(self.protected(), before, args)
+        first = dict(self.payload)
+        self.payload.update(prompt_id="prompt-2", prompt="And add tests")
+        self.hook("prompt")
+        before = self.protected()
+        self.payload = first
+        self.hook("prompt")
+        self.assertEqual(self.protected(), before, "delayed duplicate prompt does not recapture or count")
+        self.hook("lead", "unknown", "claude", "1")
+        self.assertFalse(lead_cli.source_idle(make_ctx(self.root), self.doc))
+
+    def test_stale_callbacks_leave_all_files_unchanged(self):
+        self.hook("prompt")
+        self.write(os.path.join(self.state, "lead-limit"), "source: hook\ngeneration: 1\n")
+        variants = [{"JARVIS_LEAD_GENERATION": "2"}, {"JARVIS_LEAD_BOOT": "c" * 32},
+                    {"JARVIS_LEAD_LAUNCHED_AGENT": "agy"}, {"JARVIS_LEAD_TERMINAL": "%2"},
+                    {"TMUX_PANE": "%2"}, {"JARVIS_ROLE": "worker"}, {"JARVIS_RUN": "worker-run"}]
+        # A worker's ordinary session accounting is allowed; these checks focus on lead paths.
+        for env in variants:
+            for args in [("lead", "stop", "claude", "1"), ("event", "stop")]:
+                before = self.protected()
+                self.hook(*args, **env)
+                self.assertEqual(self.protected(), before, (args, env))
+            before = self.protected()
+            self.hook("prompt", **env)
+            self.assertEqual(self.protected(), before, env)
+        before = self.protected()
+        self.hook("lead", "stop", "agy", "1")
+        self.assertEqual(self.protected(), before)
+
+    def test_agy_limits_vision_and_duplicates_are_fenced(self):
+        self.doc = live_owner("agy")
+        lead_state.write_atomic(self.owner_file(), lead_state.dumps(self.doc))
+        self.write(os.path.join(self.state, "lead.launch"), "agent: agy\nterminal: %1\ngeneration: 1\n")
+        self.env["JARVIS_LEAD_LAUNCHED_AGENT"] = "agy"
+        self.payload = {"conversationId": "agy-session", "invocationNum": 0, "lastUserInput": "Make it blue"}
+        self.hook("lead", "working", "agy", "1")
+        self.assertEqual(Path(self.jhome, "vision").read_text(), "Make it blue")
+        before = self.protected()
+        self.hook("lead", "working", "agy", "1")
+        self.assertEqual(self.protected(), before)
+        self.payload = {"error": "RESOURCE_EXHAUSTED (429)", "modelName": "gemini-4-neon-high"}
+        self.hook("lead", "stop", "agy", "1")
+        self.assertIn("generation: 1", Path(self.state, "lead-limit").read_text())
+        before = self.protected()
+        self.hook("lead", "stop", "agy", "1")
+        self.assertEqual(self.protected(), before)
+        self.payload = {"error": "", "terminationReason": "STOP", "conversationId": "agy-session",
+                        "invocationNum": 0, "lastUserInput": "A stale message"}
+        for env in [{"JARVIS_LEAD_GENERATION": "2"}, {"JARVIS_LEAD_BOOT": "c" * 32},
+                    {"JARVIS_LEAD_LAUNCHED_AGENT": "claude"}, {"TMUX_PANE": "%2"}, {"JARVIS_ROLE": "worker"}]:
+            for kind in ("working", "stop"):
+                self.hook("lead", kind, "agy", "1", **env)
+                self.assertEqual(self.protected(), before, (kind, env))
+        self.hook("lead", "stop", "agy", "1")
+        self.assertFalse(Path(self.state, "lead-limit").exists(), "the current clean Stop can clear its limit")
+
+    def test_stale_owner_without_markers_uses_legacy_claude_and_agy(self):
+        # Both a released supervisor and a recorded process whose identity is gone.
+        unmarked = {k: v for k, v in self.env.items() if not k.startswith("JARVIS_LEAD_")}
+        unmarked.pop("JARVIS_ROLE")
+        for supervisor in (None, dict(self.doc["supervisor"], start="gone")):
+            self.doc["supervisor"] = supervisor
+            lead_state.write_atomic(self.owner_file(), lead_state.dumps(self.doc))
+            self.env = dict(unmarked)
+            self.hook("prompt")
+            session = json.loads(Path(self.state, "session.json").read_text())
+            self.assertEqual(session["session_id"], "test-session")
+            self.assertNotIn("generation", session)
+            before = self.protected()
+            self.hook("event", "stop")
+            self.assertNotEqual(self.protected(), before, "legacy completion still emits telemetry")
+        # The configured agy also works over the stale Claude owner, with no launch markers.
+        with open(os.path.join(self.root, "handoffs/jarvis.conf"), "a") as conf:
+            conf.write("JARVIS_LEAD_AGENT=agy\n")
+        self.write(os.path.join(self.state, "lead.launch"), "agent: agy\nterminal: %1\ngeneration: 1\n")
+        self.payload = {"conversationId": "agy-session", "invocationNum": 0, "lastUserInput": "Legacy agy"}
+        self.hook("lead", "working", "agy", "1")
+        self.assertEqual(Path(self.state, "lead.stamp").read_text().split()[1:], ["working"])
+        self.assertTrue(Path(self.jhome, "vision").read_text().endswith("Legacy agy"))
+        self.payload = {"error": "RESOURCE_EXHAUSTED (429)"}
+        self.hook("lead", "stop", "agy", "1")
+        self.assertTrue(Path(self.state, "lead-limit").exists())
+
+    def test_stale_owner_with_generation_markers_still_drops(self):
+        self.hook("prompt")
+        for supervisor in (None, dict(self.doc["supervisor"], start="gone")):
+            self.doc["supervisor"] = supervisor
+            lead_state.write_atomic(self.owner_file(), lead_state.dumps(self.doc))
+            before = self.protected()
+            for args in [("prompt",), ("lead", "stop", "claude", "1"), ("event", "stop")]:
+                self.hook(*args)
+                self.assertEqual(self.protected(), before, (supervisor, args))
+
+    def test_unmarked_fence_uses_recorded_supervisor_and_ps_unknown_is_live(self):
+        args = ["prompt", "", "", "claude", "%1"]
+        with unittest.mock.patch.dict(os.environ, {}, clear=True):
+            # Missing supervisor.json alone never makes a recorded live owner legacy.
+            os.unlink(os.path.join(lead_supervisor.run_dir(self.state), "supervisor.json"))
+            self.assertEqual(lead_cli.cmd_lead_hook(make_ctx(self.root), args), 1)
+            with unittest.mock.patch.object(lead_cli.procs, "same_proc", side_effect=lead_cli.procs.Unknown("ps")):
+                self.assertEqual(lead_cli.cmd_lead_hook(make_ctx(self.root), args), 1)
+            with unittest.mock.patch.object(lead_cli.procs, "same_proc", return_value=False), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(lead_cli.cmd_lead_hook(make_ctx(self.root), args), 2)
+                self.assertEqual(out.getvalue(), "legacy\n")
+
+    def test_missing_state_and_python_errors_drop_managed_markers(self):
+        os.unlink(self.owner_file())
+        before = self.protected()
+        for args in [("prompt",), ("lead", "stop", "claude", "1"), ("event", "stop")]:
+            self.hook(*args)
+            self.assertEqual(self.protected(), before)
+        lead_state.create(self.state, self.doc)
+        fakebin = os.path.join(self.tmp, "bin")
+        self.write(os.path.join(fakebin, "python3"), "#!/bin/sh\nexit 2\n", 0o755)
+        before = self.protected()
+        for args in [("prompt",), ("lead", "stop", "claude", "1"), ("event", "stop")]:
+            self.hook(*args, PATH=fakebin + os.pathsep + self.env["PATH"])
+            self.assertEqual(self.protected(), before)
+
+    def test_phases_fence_source_and_allow_starting_target(self):
+        rid = lead_state.new_id()
+        target = {"agent": "agy", "model": "gemini-4-neon-high", "effort": ""}
+        doc = lead_state.open_request(self.doc, target, "manual", False, {}, time.time(), 120, rid=rid)
+        lead_state.write_atomic(self.owner_file(), lead_state.dumps(doc))
+        self.hook("prompt")  # source can prepare
+        self.assertTrue(Path(self.state, "session.json").exists())
+        doc = lead_state.begin_quiesce(doc, rid)
+        lead_state.write_atomic(self.owner_file(), lead_state.dumps(doc))
+        before = self.protected()
+        for args in [("prompt",), ("lead", "stop", "claude", "1"), ("event", "stop")]:
+            self.hook(*args)
+            self.assertEqual(self.protected(), before)
+        doc = lead_state.begin_start(doc, rid)
+        lead_state.write_atomic(self.owner_file(), lead_state.dumps(doc))
+        self.write(os.path.join(self.state, "lead.launch"), "agent: agy\nterminal: %1\ngeneration: 2\n")
+        before = self.protected()
+        self.hook("prompt")
+        self.assertEqual(self.protected(), before)
+        self.payload = {"conversationId": "agy-session", "invocationNum": 0, "lastUserInput": "Make it blue"}
+        self.hook("lead", "working", "agy", "2", JARVIS_LEAD_GENERATION="2", JARVIS_LEAD_LAUNCHED_AGENT="agy")
+        self.assertIn("working", Path(self.state, "lead.stamp").read_text())
+        before = self.protected()
+        self.hook("lead", "working", "agy", "2", JARVIS_LEAD_GENERATION="2", JARVIS_LEAD_LAUNCHED_AGENT="agy")
+        self.assertEqual(self.protected(), before)
+
+    def test_legacy_and_worker_events_keep_their_behavior(self):
+        os.unlink(self.owner_file())
+        self.env = {k: v for k, v in self.env.items() if not k.startswith("JARVIS_LEAD_")}
+        self.hook("prompt")
+        self.assertNotIn("generation", json.loads(Path(self.state, "session.json").read_text()))
+        self.hook("lead", "stop", "claude", "1")
+        self.assertFalse(Path(self.state, "lead.stamp").exists())
+        self.hook("event", "stop")
+        lead_state.create(self.state, self.doc)
+        self.env.update(JARVIS_LEAD_GENERATION="1", JARVIS_LEAD_BOOT=SUP["boot_id"],
+                        JARVIS_LEAD_TERMINAL="%1", JARVIS_LEAD_LAUNCHED_AGENT="claude")
+        self.hook("event", "stop", JARVIS_ROLE="worker", JARVIS_RUN="worker-run", JARVIS_BRIEF="handoffs/briefs/worker.md")
+        event = json.loads(Path(self.state, "events/worker.jsonl").read_text())
+        self.assertEqual((event["kind"], event["run"]), ("stop", "worker-run"))
+        # A host-created worker need not have JARVIS_ROLE; its run record still counts.
+        self.write(os.path.join(self.state, "runs/%2"), "state: running\nagent: claude\nspawned: 1\n")
+        before = Path(self.state, "session.json").read_bytes()
+        self.hook("prompt", JARVIS_ROLE="", TMUX_PANE="%2")
+        self.assertEqual(Path(self.state, "sessions/%2").read_text().strip(), "test-session")
+        self.assertEqual(Path(self.state, "session.json").read_bytes(), before)
 
 
 class SectionsTest(unittest.TestCase):
