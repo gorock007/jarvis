@@ -25,13 +25,32 @@ def ps_env():
     return dict(bridge.bridge_env(os.environ), TZ="UTC", LC_ALL="C")
 
 
-def _ps(argv):
+class Unknown(Exception):
+    """ps couldn't run or failed: what runs is unknown, never "gone" (strict callers refuse)."""
+
+
+def _run_ps(argv):
+    """(exit status, stdout, stderr) of ps argv; OSError when it can't be run."""
+    p = subprocess.run(["ps"] + argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       stdin=subprocess.DEVNULL, env=ps_env())
+    return p.returncode, p.stdout, p.stderr
+
+
+def _ps(argv, strict=False):
+    """ps's lines; [] when it fails, or with strict, Unknown. ps -p exits 1 with nothing on
+    stderr when no process matches, and macOS's says "process id too large" for a PID past
+    its range: either is an answer (no such process), not a failure."""
     try:
-        raw = subprocess.run(["ps"] + argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                             stdin=subprocess.DEVNULL, env=ps_env()).stdout
-    except OSError:
+        rc, out, err = _run_ps(argv)
+    except OSError as e:
+        if strict:
+            raise Unknown("ps: %s" % e)
         return []
-    return textio.split_lines(textio.decode(raw))
+    if "-p" in argv and b"process id too large" in err:
+        return []
+    if strict and rc != 0 and (err.strip() or "-p" not in argv):
+        raise Unknown("ps exited %d: %s" % (rc, textio.decode(err).strip()[:200]))
+    return textio.split_lines(textio.decode(out))
 
 
 def _pid(pid):
@@ -40,11 +59,12 @@ def _pid(pid):
     return int(pid) if _DIGITS.fullmatch(pid) else None
 
 
-def proc_info(pid):
-    """{"uid": int, "start": str} for a live, non-zombie process; None when it's gone."""
+def proc_info(pid, strict=False):
+    """{"uid": int, "start": str} for a live, non-zombie process; None when it's gone (strict:
+    Unknown when ps fails)."""
     if _pid(pid) is None:
         return None
-    for line in _ps(["-o", "uid=,stat=,lstart=", "-p", str(_pid(pid))]):
+    for line in _ps(["-o", "uid=,stat=,lstart=", "-p", str(_pid(pid))], strict):
         f = line.split()
         if len(f) >= 7 and not f[1].startswith("Z") and _DIGITS.fullmatch(f[0]):
             return {"uid": int(f[0]), "start": "_".join(f[2:7])}
@@ -62,11 +82,12 @@ def lstart_of(pid):
     return ""
 
 
-def same_proc(pid, start, uid=None):
-    """Still that process: the same start time, and our UID (or the one given)?"""
+def same_proc(pid, start, uid=None, strict=False):
+    """Still that process: the same start time, and our UID (or the one given)? strict:
+    Unknown when ps fails, where the default reads a failure as gone."""
     if not start:
         return False
-    i = proc_info(pid)
+    i = proc_info(pid, strict)
     return bool(i) and i["start"] == start and i["uid"] == (os.getuid() if uid is None else int(uid))
 
 

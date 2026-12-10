@@ -21,7 +21,8 @@ state lead_state.py keeps; it never decides a handover (lead_quota.py and the wa
                   descendant that outlives the group leaves quiescence unproven
   replacement     preparing -> (ready, deadline or the source gone) target recheck ->
                   quiescing -> stop -> starting -> OPEN's session row -> launch script ->
-                  launch_attempted -> spawn -> accept (or fail: never a second launch)
+                  launch_attempted -> spawn -> accept (or fail: never a second launch); no
+                  launch, a retry's included, while anything an unproven stop left runs
   recover         after a supervisor died: verify and stop its recorded children, refuse a
                   reused PID or a generation with no record, then end the transition failed
 
@@ -45,13 +46,16 @@ import termios
 import time
 import tty
 
-from jarvis_core import Die, bridge, fsutil, lead_quota, lead_state, procs
+from jarvis_core import Die, bridge, lead_quota, lead_state, procs
 
 TAIL_MAX = 256 * 1024          # the screen tail kept
 MSG_MAX = 128 * 1024           # one request or reply line
 READ_MAX = 64 * 1024           # the most one `read` returns
 OUT_MAX = 1024 * 1024          # output waiting for the terminal before the child is made to wait
 IN_MAX = 128 * 1024            # input queued for the child
+PIECE = 256                    # a send is typed in pieces of at most this (Claude Code takes a read over ~800 B as a paste)
+PIECE_GAP = 0.1                # between those pieces
+ENTER_GAP = 0.5                # before a send's Enter: a TUI takes the text as typed first
 STEP_SEC = 5.0                 # each of INT, TERM and KILL gets this long
 JOB_SEC = 30.0                 # the prepare command's deadline
 DEDUPE = 64                    # request ids remembered
@@ -64,6 +68,15 @@ INFO = "supervisor.json"
 ACTIONS = ("status", "prepare", "send", "read", "handover", "accept", "cancel", "stop")
 OK, REFUSED, USAGE, BUSY = 0, 1, 2, 75
 _ID = re.compile(r"[0-9a-f]{8,64}")
+_BOOT = re.compile(r"[0-9a-f]{32}")
+FIELDS = {  # each action's own fields and their types, checked before it runs (a bool is no int here)
+    "send": {"text": str, "enter": bool},
+    "read": {"bytes": int},
+    "prepare": {"request_id": str, "text": str, "idle": bool},
+    "handover": {"request_id": str},
+    "accept": {"request_id": str, "native_session": (str, type(None))},
+    "cancel": {"request_id": str},
+}
 _REC = re.compile(r"([0-9a-f]{32})-([0-9]{1,9})\.json")
 _CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[P^_][^\x1b]*\x1b\\|\x1b[@-Z\\-_]|\x1b.")
 _CTRL = re.compile(rb"[\x00-\x08\x0b-\x1f\x7f]")
@@ -180,13 +193,65 @@ class LifetimeLock:
 # ---------------------------------------------------------------- processes
 
 def ps_table():
-    """{pid: (ppid, pgid, uid, zombie, start)} for every process, start as procs' lstart (UTC, _)."""
+    """{pid: (ppid, pgid, uid, zombie, start)} for every process, start as procs' lstart (UTC, _).
+    procs.Unknown when ps fails or lists no table with this process in it: never "all gone"."""
     out = {}
-    for line in procs._ps(["-A", "-o", "pid=,ppid=,pgid=,uid=,stat=,lstart="]):
+    for line in procs._ps(["-A", "-o", "pid=,ppid=,pgid=,uid=,stat=,lstart="], strict=True):
         f = line.split()
         if len(f) < 10 or not all(x.isdigit() for x in f[:4]):
             continue
         out[int(f[0])] = (int(f[1]), int(f[2]), int(f[3]), f[4].startswith("Z"), "_".join(f[5:10]))
+    if os.getpid() not in out:
+        raise procs.Unknown("ps listed %d processes, this one not among them" % len(out))
+    return out
+
+
+def ancestors_in(tab):
+    """This process and those above it in tab, and its parent even if tab missed it: never signalled."""
+    out, p = set(), os.getpid()
+    while p > 1 and p not in out:
+        out.add(p)
+        p = tab.get(p, (0,))[0]
+    return out | {os.getppid()}
+
+
+def leftovers(state, children=()):
+    """What earlier generations may have left running, one line each: a child of ours not yet
+    reaped, a recorded child still that process, and every process an unproven stop noted as
+    left (a record's or a Child's left: [[pid, start]...]). [] when nothing is; procs.Unknown
+    when ps fails (the caller refuses)."""
+    out, named = [], set()
+    for c in children:
+        if not c.exited:
+            out.append("generation %d (pid %d)" % (c.gen, c.pid))
+            named.add(c.pid)
+        for pid, start in c.left:
+            if pid not in named and procs.same_proc(pid, start, strict=True):
+                out.append("pid %d left by generation %d" % (pid, c.gen))
+                named.add(pid)
+    for r in records(state):
+        gen = r["generation"]
+        pid = r.get("pid")
+        if not r.get("ended_at") and isinstance(pid, int) and pid not in named \
+                and procs.same_proc(pid, r.get("start"), strict=True):
+            out.append("generation %d (pid %d)" % (gen, pid))
+            named.add(pid)
+        out += left_running(r, named)
+    return out
+
+
+def left_running(rec, named=None):
+    """Lines for what a record's left names that is still that process (procs.Unknown when ps
+    fails); a left that can't be read counts as running."""
+    left, gen, out = rec.get("left") or [], rec["generation"], []
+    named = set() if named is None else named
+    if not isinstance(left, list) or not all(isinstance(x, list) and len(x) == 2 and type(x[0]) is int
+                                              and isinstance(x[1], str) for x in left):
+        return ["what generation %d left (its record is unreadable there)" % gen]
+    for pid, start in left:
+        if pid not in named and procs.same_proc(pid, start, strict=True):
+            out.append("pid %d left by generation %d" % (pid, gen))
+            named.add(pid)
     return out
 
 
@@ -198,6 +263,7 @@ class Child:
         self.pgid = pid  # it called setsid(): its session and group are its PID
         self.rid, self.boot = rid, boot
         self.status = None
+        self.left = []  # [[pid, start]] an unproven stop left running
 
     @property
     def exited(self):
@@ -215,8 +281,12 @@ class Child:
                 return self.status
             if pid:
                 self.status = os.waitstatus_to_exitcode(st) if hasattr(os, "waitstatus_to_exitcode") else st
-        elif not procs.same_proc(self.pid, self.start):
-            self.status = -1
+        else:
+            try:
+                if not procs.same_proc(self.pid, self.start, strict=True):
+                    self.status = -1
+            except procs.Unknown:
+                pass  # unknown is not gone
         return self.status
 
 
@@ -284,14 +354,20 @@ def spawn(script, cwd, env, on_forked, winsize=None):
         os.close(master)
         _reap(pid)
         raise
-    os.write(gate_w, b"g")
-    os.close(gate_w)
     err = b""
-    while True:  # EOF when exec closed err_w (CLOEXEC); text when it failed
-        chunk = os.read(err_r, 512)
-        if not chunk:
-            break
-        err += chunk
+    try:
+        os.write(gate_w, b"g")  # EPIPE: it died at the gate
+        while True:  # EOF when exec closed err_w (CLOEXEC); text when it failed
+            chunk = os.read(err_r, 512)
+            if not chunk:
+                break
+            err += chunk
+    except OSError as e:
+        for fd in (gate_w, err_r, master):
+            with_suppress(os.close, fd)
+        _reap(pid, kill=True)
+        raise SpawnError("pid %d at its gate: %s" % (pid, e))
+    os.close(gate_w)
     os.close(err_r)
     if err:
         os.close(master)
@@ -301,7 +377,8 @@ def spawn(script, cwd, env, on_forked, winsize=None):
     return pid, start, master
 
 
-def _reap(pid, timeout=5.0):
+def _reap(pid, timeout=5.0, kill=False):
+    """Reap our child pid; with kill, KILL it first while it is still our unreaped child (so its PID can't be another's)."""
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         try:
@@ -309,38 +386,67 @@ def _reap(pid, timeout=5.0):
                 return
         except ChildProcessError:
             return
+        if kill:
+            with_suppress(os.kill, pid, signal.SIGKILL)
+            kill = False
         time.sleep(0.02)
 
 
 class Quiesce:
     """Bring a child to a verified stop, one poll() at a time (the supervisor keeps serving
-    its terminal and socket meanwhile). Before any signal: the child's process group and its
-    descendants (pid + start) are checked against protected (the workers' PIDs) and the
-    supervisor's own group and session; a hit signals nothing. Then INT, TERM, KILL to the
-    child's own group, step seconds each. result: ("stopped", how) | ("isolation", why) |
-    ("unproven", why), None while it runs."""
+    its terminal and socket meanwhile). Each poll reads the process table once. Before any
+    signal: the child's process group and its descendants (pid + start) are checked against
+    protected (the workers' PIDs) and the supervisor and its ancestors; a hit signals nothing.
+    Then INT, TERM, KILL to the child's own group, step seconds each.
+
+    Members are pinned by (pid, start) when seen. A process joins by group id only while the
+    group is provably the child's in that table (its leader unreaped or still the recorded
+    process, or a pinned member in it): a group id recycled after the leader was reaped is
+    never ours. Members that can't be proven the child's are never signalled and leave the
+    stop unproven, as does a ps failure once a signal went (before one: isolation).
+    result: ("stopped", how) | ("isolation", why) | ("unproven", why), None while it runs."""
     SIGS = (("INT", signal.SIGINT), ("TERM", signal.SIGTERM), ("KILL", signal.SIGKILL))
 
     def __init__(self, child, protected, step=STEP_SEC, clock=time.monotonic, table=ps_table):
         self.child, self.step, self.clock, self.table = child, step, clock, table
         self.protected = set(protected)
-        self.seen = {}  # pid -> start: group members and descendants ever seen
+        self.seen = {}     # pid -> start: the child, its group's members and descendants, pinned when seen
+        self.unknown = {}  # pid -> start: in the child's group id, not provably the child's
         self.stage, self.until, self.result = -1, 0.0, None
         self.alive = []
         if child.pgid in (os.getpgrp(), os.getsid(0)) or child.pgid <= 1:
             self.result = ("isolation", "the child's group %d is the supervisor's own" % child.pgid)
             return
-        self._scan(self.table())
-        self._isolated()
+        try:
+            tab = self.table()
+        except procs.Unknown as e:
+            self._give_up("the process table can't be read (%s)" % e)
+            return
+        self._scan(tab)
+        self._isolated(tab)
+
+    def _ours(self, tab):
+        """Is the child's group id still the group it led, in tab?"""
+        c = self.child
+        if c.own and c.status is None:
+            return True  # our unreaped child: its PID, so its group id, can't be reused
+        if c.pid in tab and tab[c.pid][4] == c.start:
+            return True
+        return any(p in tab and tab[p][4] == s and tab[p][1] == c.pgid for p, s in self.seen.items())
 
     def _scan(self, tab):
-        if self.child.status is None and self.child.pid in tab and tab[self.child.pid][4] == self.child.start:
-            self.seen.setdefault(self.child.pid, self.child.start)
+        c = self.child
+        if c.status is None and c.pid in tab and tab[c.pid][4] == c.start:
+            self.seen.setdefault(c.pid, c.start)
+        ours = self._ours(tab)
+        recycled = c.pid in tab and tab[c.pid][4] != c.start  # the PID is another's: so is any group of that id
         for pid, (ppid, pgid, uid, zombie, start) in tab.items():
-            if zombie or uid != os.getuid():
+            if zombie or uid != os.getuid() or pgid != c.pgid or pid == c.pid or self.seen.get(pid) == start:
                 continue
-            if pgid == self.child.pgid and pid != self.child.pid:
-                self.seen.setdefault(pid, start)
+            if ours:
+                self.seen[pid] = start
+            elif not recycled:
+                self.unknown[pid] = start
         grew = True
         while grew:  # descendants by parent, even ones that left the group
             grew = False
@@ -349,23 +455,45 @@ class Quiesce:
                     self.seen[pid] = start
                     grew = True
 
-    def _isolated(self):
-        bad = sorted(p for p in self.seen if p in self.protected or p == os.getpid() or p in procs.ancestors())
-        if bad:
+    def _isolated(self, tab):
+        anc = ancestors_in(tab)
+        bad = sorted(p for p in self.seen if p in self.protected or p in anc)
+        if bad and self.stage < 0:
             self.result = ("isolation", "pid %s is a worker or the supervisor and sits in the lead's process group or "
                            "under the lead: nothing signalled (a launch-isolation defect)" % " ".join(map(str, bad)))
+        elif bad:
+            self.result = ("unproven", "pid %s, a worker or the supervisor, appeared in the lead's process group or under "
+                           "the lead after %s: nothing more signalled" % (" ".join(map(str, bad)), self.SIGS[self.stage][0]))
         return self.result
+
+    def _give_up(self, why):
+        if self.stage < 0:
+            self.result = ("isolation", "%s: nothing signalled" % why)
+        else:
+            self.result = ("unproven", "%s after %s" % (why, self.SIGS[self.stage][0]))
+        return self.result
+
+    def left(self):
+        """[[pid, start]] of what still ran when the stop ended unproven."""
+        return [[p, self.seen.get(p) or self.unknown.get(p)] for p in self.alive]
 
     def poll(self):
         if self.result is not None:
             return self.result
         self.child.poll()
-        tab = self.table()
+        try:
+            tab = self.table()
+        except procs.Unknown as e:
+            return self._give_up("the process table can't be read (%s)" % e)
         self._scan(tab)
-        if self.stage >= 0 and self._isolated():
+        unknown = _live(self.unknown, tab)
+        self.alive = sorted(set(_live(self.seen, tab)) | set(unknown))
+        if self._isolated(tab):
             return self.result
-        self.alive = sorted(p for p, s in self.seen.items() if p in tab and tab[p][4] == s and not tab[p][3])
-        if not self.alive and (self.child.status is not None or not self.child.own):
+        if unknown:
+            self.result = ("unproven", "pid %s in the lead's process group %d can't be proven the lead's (its leader is "
+                           "gone): not signalled" % (" ".join(map(str, unknown)), self.child.pgid))
+        elif not self.alive and (self.child.status is not None or not self.child.own):
             how = "already gone" if self.stage < 0 else "after %s" % self.SIGS[self.stage][0]
             self.result = ("stopped", how)
         elif self.stage < 0 or self.clock() >= self.until:
@@ -374,18 +502,17 @@ class Quiesce:
                 self.result = ("unproven", "pid %s still running %g s after KILL" % (left, self.step))
             else:
                 self.stage += 1
-                self._signal(self.SIGS[self.stage][1])
+                self._signal(self.SIGS[self.stage][1], tab)
                 self.until = self.clock() + self.step
         return self.result
 
-    def _signal(self, sig):
+    def _signal(self, sig, tab):
         g = self.child.pgid
         if g in (os.getpgrp(), os.getsid(0)) or g <= 1:
             return
-        if self.child.own and self.child.status is None:
-            pass  # our unreaped child: its PID (so its group id) can't be reused
-        elif not any(self.table().get(p, (0, -1))[1] == g for p in self.seen):
-            return  # the group is empty: nothing of ours left to signal there
+        if not (self.child.own and self.child.status is None):
+            if not any(p in tab and tab[p][4] == s and tab[p][1] == g for p, s in self.seen.items()):
+                return  # no pinned member in that group: whatever has its id now isn't ours
         try:
             os.killpg(g, sig)
         except (ProcessLookupError, PermissionError):
@@ -395,6 +522,11 @@ class Quiesce:
         while self.poll() is None:
             sleep(0.05)
         return self.result
+
+
+def _live(pins, tab):
+    """The pinned (pid -> start) still that process, not a zombie, in tab."""
+    return sorted(p for p, s in pins.items() if p in tab and tab[p][4] == s and not tab[p][3])
 
 
 def protected_pids(ctx):
@@ -432,6 +564,74 @@ def sanitize(data):
     return _CTRL.sub(b"", data).decode("utf-8", "replace")
 
 
+# ---------------------------------------------------------------- input for the child
+
+def pieces(data, size=PIECE):
+    """data in pieces of at most size bytes, each cut after its last space when it has one
+    past its first byte, else never inside a UTF-8 character (lib/host-rex.sh's rex_send)."""
+    out = []
+    while len(data) > size:
+        cut = data.rfind(b" ", 1, size - 1) + 1
+        if cut <= 1:
+            cut = size
+            while cut > 1 and data[cut] & 0xC0 == 0x80:
+                cut -= 1
+        out.append(data[:cut])
+        data = data[cut:]
+    if data:
+        out.append(data)
+    return out
+
+
+class Typing:
+    """What waits for the child, in order: the user's keystrokes, written as they come, and
+    each send typed as rex_send types one: pieces() PIECE_GAP s apart, then its Enter
+    ENTER_GAP s after the text."""
+
+    def __init__(self):
+        self.q = collections.deque()  # [bytearray, seconds after the previous item, keystrokes?]
+        self.size, self.at = 0, 0.0   # bytes queued; when the last item was written
+
+    def __len__(self):
+        return self.size
+
+    def clear(self):
+        self.q.clear()
+        self.size = 0
+
+    def keys(self, data):
+        if self.q and self.q[-1][2]:
+            self.q[-1][0] += data
+        else:
+            self.q.append([bytearray(data), 0.0, True])
+        self.size += len(data)
+
+    def type(self, data, enter):
+        for i, p in enumerate(pieces(data)):
+            self.q.append([bytearray(p), PIECE_GAP if i else 0.0, False])
+            self.size += len(p)
+        if enter:
+            self.q.append([bytearray(b"\r"), ENTER_GAP if data else 0.0, False])
+            self.size += 1
+
+    def wait(self, now):
+        """Seconds until the next write may go; None when nothing waits."""
+        return max(0.0, self.at + self.q[0][1] - now) if self.q else None
+
+    def write(self, fd, now):
+        """Write what is due to fd (non-blocking; OSError to the caller)."""
+        if not self.q or self.wait(now) > 0:
+            return
+        item = self.q[0]
+        n = os.write(fd, bytes(item[0][:4096]))
+        del item[0][:n]
+        self.size -= n
+        item[1] = 0.0  # a piece cut short by a full PTY goes on as soon as it can
+        if not item[0]:
+            self.q.popleft()
+            self.at = now
+
+
 # ---------------------------------------------------------------- OPEN's session row
 
 ROW = b"Jarvis session:"
@@ -453,31 +653,66 @@ def session_row(path):
 def replace_session_row(state, open_path, expect, new, _between=None):
     """Compare-and-replace OPEN's first "Jarvis session:" line under lead-owner.lock: its value
     must still be expect, and the file must not change between the read and the write;
-    every other byte stays as it was. Returns (old sha256, new sha256); lead_state.Conflict
-    when the row or the file changed, Busy when the lock is held."""
+    every other byte stays as it was, and the file keeps its inode and mode. Returns (old
+    sha256, new sha256); lead_state.Conflict when the row or the file changed, Busy when
+    the lock is held.
+
+    Workers append their OPEN rows without that lock. So the write goes through the
+    descriptor the file was read from, right after it is checked again (the same inode
+    at the path, size, mtime and bytes): only an append landing in the two syscalls
+    between that check and the write (pwrite, then ftruncate) can still be lost, until
+    every writer of OPEN takes the lock."""
     if "\n" in new or "\r" in new:
         raise lead_state.StateError("a session row is one line")
     with lead_state.OwnerLock(state):
-        with open(open_path, "rb") as f:
-            data = f.read()
-        lines = data.splitlines(True)
-        for i, line in enumerate(lines):
-            if line.startswith(ROW):
-                body = line.rstrip(b"\r\n")
-                if body[len(ROW):].strip(b" \t").decode("utf-8", "surrogateescape") != expect:
-                    raise lead_state.Conflict("OPEN's session row changed: %r, not %r" % (body.decode("utf-8", "replace"), expect))
-                lines[i] = ROW + b" " + new.encode("utf-8", "surrogateescape") + line[len(body):]
-                break
-        else:
-            raise lead_state.Conflict("OPEN has no Jarvis session row")
-        out = b"".join(lines)
-        if _between:
-            _between()
-        with open(open_path, "rb") as f:
-            if f.read() != data:
+        fd = os.open(open_path, os.O_RDWR | os.O_CLOEXEC)
+        try:
+            st = os.fstat(fd)
+            data = _pread_all(fd)
+            lines = data.splitlines(True)
+            for i, line in enumerate(lines):
+                if line.startswith(ROW):
+                    body = line.rstrip(b"\r\n")
+                    if body[len(ROW):].strip(b" \t").decode("utf-8", "surrogateescape") != expect:
+                        raise lead_state.Conflict("OPEN's session row changed: %r, not %r" % (body.decode("utf-8", "replace"), expect))
+                    lines[i] = ROW + b" " + new.encode("utf-8", "surrogateescape") + line[len(body):]
+                    break
+            else:
+                raise lead_state.Conflict("OPEN has no Jarvis session row")
+            out = b"".join(lines)
+            if _between:
+                _between()
+            now, at = os.fstat(fd), os.stat(open_path)
+            if (now.st_size, now.st_mtime_ns, at.st_dev, at.st_ino) != (st.st_size, st.st_mtime_ns, st.st_dev, st.st_ino) \
+                    or _pread_all(fd) != data:
                 raise lead_state.Conflict("OPEN changed while its session row was replaced")
-        fsutil.rewrite_in_place(open_path, out)
+            try:
+                _write_all(fd, out, len(data))
+            except OSError:
+                with_suppress(_write_all, fd, data, len(out))  # put the old text back as far as it goes
+                raise
+        finally:
+            os.close(fd)
     return hashlib.sha256(data).hexdigest(), hashlib.sha256(out).hexdigest()
+
+
+def _pread_all(fd):
+    out, off = [], 0
+    while True:
+        chunk = os.pread(fd, 65536, off)
+        if not chunk:
+            return b"".join(out)
+        out.append(chunk)
+        off += len(chunk)
+
+
+def _write_all(fd, data, old_len):
+    """data over the file from offset 0, then cut what is past it when it was longer (old_len)."""
+    view, off = memoryview(data), 0
+    while off < len(data):
+        off += os.pwrite(fd, view[off:], off)
+    if len(data) < old_len:
+        os.ftruncate(fd, len(data))
 
 
 # ---------------------------------------------------------------- the control socket
@@ -564,7 +799,7 @@ class Supervisor:
         self.conns = []
         self.tail = bytearray()
         self.out = bytearray()      # for the terminal
-        self.to_child = bytearray()  # user input and sends
+        self.to_child = Typing()     # user input and sends
         self.frozen = False
         self.tty_attrs = None
         self.fl = {}                 # the terminal descriptors' flags, restored in close
@@ -580,59 +815,66 @@ class Supervisor:
         self.exit_code = None
         self.stopping = False
         self.notice_text = ""
+        self.left_at = 0.0           # when a retry next looks for an earlier generation's leftovers
 
     # -------------------------------------------------- start and stop
 
     def start(self):
-        """Take the lifetime lock, check for orphans, claim or create the owner state, open the
-        socket. Returns the generation to launch. SupervisorError when it may not run."""
+        """Take the lifetime lock, open the socket, check for orphans, claim or create the owner
+        state. Returns the generation to launch. SupervisorError when it may not run; then the
+        state is as it was (the socket comes first: one that can't open changes nothing)."""
         private_dir(self.state)
         self.lock.acquire()
         try:
-            self.me = {"pid": os.getpid(), "start": procs.lstart_of(os.getpid()) or "unknown", "boot_id": self.boot}
-            live = [r for r in records(self.state) if r.get("pid") and not r.get("ended_at")
-                    and procs.same_proc(r["pid"], r.get("start"))]
-            if live:
-                raise SupervisorError("lead child pid %s of an earlier supervisor still runs: jarvis lead --recover"
-                                      % " ".join(str(r["pid"]) for r in live))
-            doc = lead_state.load(self.state)
-            if doc is None:
-                agent, model, effort = self.primary
-                if agent not in lead_state.AGENTS:
-                    raise SupervisorError("a managed lead runs agy or claude, not %s" % agent)
-                for r in records(self.state):  # an earlier owner state's: all dead (checked above)
-                    with_suppress(os.unlink, record_path(self.state, r["boot_id"], r["generation"]))
-                self._reserve(1, None)
-                lead_state.create(self.state, lead_state.initial(self.checkout, self.open, self.host, self.terminal,
-                                                                 self.me, lead_state.owner_tuple(agent, model, effort, 1)))
-                gen = 1
-            else:
-                sup = doc["supervisor"]
-                if sup and procs.same_proc(sup["pid"], sup["start"]):
-                    raise SupervisorError("supervisor pid %d still runs" % sup["pid"], BUSY)
-                if doc["checkout"] != self.checkout:
-                    raise SupervisorError("the owner state is for %s, not %s" % (doc["checkout"], self.checkout))
-                miss = missing_records(doc, records(self.state))
-                if miss:
-                    raise SupervisorError("generation %s of the last supervisor has no child record: jarvis lead --recover"
-                                          % " ".join(map(str, miss)))
-                if doc["phase"] == "active":
-                    gen = doc["last_generation"] + 1
-                    self._reserve(gen, None)
-                    self._update(lambda d: lead_state.claim(d, self.me, self.terminal), phase="active",
-                                 revision=doc["revision"])
-                elif doc["phase"] == "failed":
-                    self._update(lambda d: lead_state.adopt(d, self.me, self.terminal), phase="failed",
-                                 revision=doc["revision"])
-                    gen = None
-                else:
-                    raise SupervisorError("phase %s with no supervisor: jarvis lead --recover" % doc["phase"])
             self._open_socket()
-            self._write_info()
-            return gen
+            self.me = {"pid": os.getpid(), "start": procs.lstart_of(os.getpid()) or "unknown", "boot_id": self.boot}
+            try:
+                return self._claim()
+            except procs.Unknown as e:
+                raise SupervisorError("can't tell which processes run (%s): nothing started" % e)
         except BaseException:
+            self._close_socket()
             self.lock.release()
             raise
+
+    def _claim(self):
+        live = leftovers(self.state)
+        if live:
+            raise SupervisorError("%s of an earlier supervisor may still run: jarvis lead --recover" % ", ".join(live))
+        doc = lead_state.load(self.state)
+        if doc is None:
+            agent, model, effort = self.primary
+            if agent not in lead_state.AGENTS:
+                raise SupervisorError("a managed lead runs agy or claude, not %s" % agent)
+            for r in records(self.state):  # an earlier owner state's: all dead (checked above)
+                with_suppress(os.unlink, record_path(self.state, r["boot_id"], r["generation"]))
+            self._reserve(1, None)
+            lead_state.create(self.state, lead_state.initial(self.checkout, self.open, self.host, self.terminal,
+                                                             self.me, lead_state.owner_tuple(agent, model, effort, 1)))
+            gen = 1
+        else:
+            sup = doc["supervisor"]
+            if sup and procs.same_proc(sup["pid"], sup["start"], strict=True):
+                raise SupervisorError("supervisor pid %d still runs" % sup["pid"], BUSY)
+            if doc["checkout"] != self.checkout:
+                raise SupervisorError("the owner state is for %s, not %s" % (doc["checkout"], self.checkout))
+            miss = missing_records(doc, records(self.state))
+            if miss:
+                raise SupervisorError("generation %s of the last supervisor has no child record: jarvis lead --recover"
+                                      % " ".join(map(str, miss)))
+            if doc["phase"] == "active":
+                gen = doc["last_generation"] + 1
+                self._reserve(gen, None)
+                self._update(lambda d: lead_state.claim(d, self.me, self.terminal), phase="active",
+                             revision=doc["revision"])
+            elif doc["phase"] == "failed":
+                self._update(lambda d: lead_state.adopt(d, self.me, self.terminal), phase="failed",
+                             revision=doc["revision"])
+                gen = None
+            else:
+                raise SupervisorError("phase %s with no supervisor: jarvis lead --recover" % doc["phase"])
+        self._write_info()
+        return gen
 
     def _write_info(self):
         info = {"pid": self.me["pid"], "start": self.me["start"], "boot_id": self.boot, "socket": self.sock_path,
@@ -646,15 +888,25 @@ class Supervisor:
         private_dir(os.path.dirname(path))
         with_suppress(os.unlink, path)  # ours: the lifetime lock is held
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        old = os.umask(0o177)
         try:
-            s.bind(path)
-        finally:
-            os.umask(old)
-        os.chmod(path, 0o600)
-        s.listen(16)
-        s.setblocking(False)
+            old = os.umask(0o177)
+            try:
+                s.bind(path)
+            finally:
+                os.umask(old)
+            os.chmod(path, 0o600)
+            s.listen(16)
+            s.setblocking(False)
+        except OSError as e:
+            s.close()
+            raise SupervisorError("the control socket %s: %s" % (path, e.strerror or e))
         self.sock, self.sock_path = s, path
+
+    def _close_socket(self):
+        if self.sock is not None:
+            self.sock.close()
+            with_suppress(os.unlink, self.sock_path)
+            self.sock = None
 
     def close(self):
         """The finally: stop any child of ours still running, end an unfinished transition
@@ -664,10 +916,13 @@ class Supervisor:
             if c.exited:
                 continue
             prot = self.protected()
-            res = Quiesce(c, prot, self.step).wait() if prot is not None else ("isolation", "workers unknown")
+            q = Quiesce(c, prot, self.step) if prot is not None else None
+            res = q.wait() if q else ("isolation", "workers unknown")
             if res[0] == "stopped":
                 self._ended(c)
             else:
+                if res[0] == "unproven":
+                    self._note_left(c, q)
                 left = True  # its record stays open: --recover finds it, the state keeps this supervisor
                 self.notice("generation %d (pid %d) not stopped: %s; jarvis lead --recover" % (c.gen, c.pid, res[1]))
         try:
@@ -684,9 +939,7 @@ class Supervisor:
             with_suppress(fcntl.fcntl, fd, fcntl.F_SETFL, fl)
         self.fl = {}
         self._restore_tty()
-        if self.sock is not None:
-            self.sock.close()
-            with_suppress(os.unlink, self.sock_path)
+        self._close_socket()
         for c in self.conns:
             c.sock.close()
         info = read_info(self.state)
@@ -715,12 +968,20 @@ class Supervisor:
                                   "start": None, "script": None, "recorded_at": self.clock(), "ended_at": None})
 
     def _ended(self, c):
+        self._record(c, ended_at=self.clock(), exit=c.status)
+
+    def _note_left(self, c, q):
+        """An unproven stop: what still ran, on the child and in its record, so no launch (here,
+        after a restart or in recover) goes ahead while any of it is still that process."""
+        c.left = [x for x in q.left() if x[1]]
+        self._record(c, left=c.left)
+
+    def _record(self, c, **fields):
         path = record_path(self.state, self.boot, c.gen)
         try:
             data = lead_state._read_capped(path, 64 * 1024)
             rec = json.loads(data.decode("utf-8"))
-            rec["ended_at"] = self.clock()
-            rec["exit"] = c.status
+            rec.update(fields)
             lead_state.write_atomic(path, lead_state.dumps(rec))
         except (lead_state.StateError, ValueError, UnicodeDecodeError, OSError, AttributeError, TypeError):
             pass
@@ -779,9 +1040,11 @@ class Supervisor:
             write_record(self.state, {"boot_id": self.boot, "generation": gen, "request_id": rid, "pid": pid,
                                       "start": start, "script": script, "recorded_at": self.clock(), "ended_at": None})
 
+        self.to_child.clear()  # nothing typed for, or shown by, an earlier generation reaches this one
+        self.tail.clear()
         try:
             pid, start, master = spawn(script, self.checkout, env, on_forked, self._winsize())
-        except (SpawnError, OSError) as e:
+        except Exception as e:  # noqa: BLE001 - not recorded, not started or not exec'd: the launch failed
             return self._launch_failed(rid, "startup: %s" % e)
         self.child = Child(pid, start, gen, master, rid=rid, boot=self.boot)
         self.children.append(self.child)
@@ -872,6 +1135,13 @@ class Supervisor:
         elif phase == "failed":
             self.frozen = True
             if req["error"] is None and not req["launch_attempted"]:  # a terminal user's --retry
+                if time.monotonic() < self.left_at:
+                    return
+                left = self._leftovers()
+                if left:
+                    self.left_at = time.monotonic() + 2.0
+                    return self._once("retry %s can't start: %s may still run (an earlier stop wasn't proven). It starts "
+                                      "once that is gone; or Ctrl-C, then jarvis lead --recover" % (req["id"], ", ".join(left)))
                 try:
                     self._reserve(doc["last_generation"] + 1, req["id"])
                     self._update(lambda d: lead_state.begin_start(d, req["id"]), phase="failed", request_id=req["id"])
@@ -880,6 +1150,12 @@ class Supervisor:
             else:
                 self._once("handover %s failed: %s. jarvis handover --retry %s, or Ctrl-C to leave"
                            % (req["id"], req["error"], req["id"]))
+
+    def _leftovers(self):
+        try:
+            return leftovers(self.state, self.children)
+        except procs.Unknown as e:
+            return ["whatever runs (ps failed: %s)" % e]
 
     def _once(self, text):
         if text != self.notice_text:
@@ -898,10 +1174,22 @@ class Supervisor:
             _, closed = self._update_pair(lambda d: lead_state.abort_request(d, rid, why, self.clock()), request_id=rid)
         except (lead_state.Conflict, lead_state.StateError, lead_state.Busy):
             return
-        lead_state.archive(self.state, closed)
+        self._archive(closed)
         self.frozen = False
         self.checked = self.expect_row = self.pending_prepare = None
         self.notice("handover %s called off (%s): this lead carries on" % (rid, why))
+
+    def _archive(self, closed):
+        """Archive a request the state already closed; a failure is told, never raised (the
+        transition stands). {} or {"archive_error": why}."""
+        if not closed:
+            return {}
+        try:
+            lead_state.archive(self.state, closed)
+        except (OSError, lead_state.StateError) as e:
+            self.notice("request %s closed but not archived: %s" % (closed.get("id"), e))
+            return {"archive_error": str(e)}
+        return {}
 
     def _update_pair(self, change, **checks):
         """update() for a transition returning (doc, closed request): returns both."""
@@ -954,8 +1242,14 @@ class Supervisor:
         if prot is None:
             done(("isolation", "the workers' PIDs can't be listed"))
             return
-        self.quiesce = Quiesce(self.child, prot, self.step)
-        self.quiesce_done = done
+        c = self.child
+        q = self.quiesce = Quiesce(c, prot, self.step)
+
+        def finish(res):
+            if res[0] == "unproven":
+                self._note_left(c, q)
+            done(res)
+        self.quiesce_done = finish
 
     def _stopped(self, res, rid):
         kind, why = res
@@ -964,6 +1258,9 @@ class Supervisor:
         if kind != "stopped":
             return self._fail(rid, "quiescence unproven: %s" % why)
         self._ended(self.child)
+        left = self._leftovers()
+        if left:
+            return self._fail(rid, "%s may still run: nothing new starts" % ", ".join(left))
         doc = lead_state.load(self.state)
         gen = doc["last_generation"] + 1
         try:
@@ -998,14 +1295,21 @@ class Supervisor:
     # -------------------------------------------------- requests
 
     def handle(self, raw, uid):
-        """One request line -> its reply dict."""
+        """One request line -> its reply dict. Never raises: whatever goes wrong is an error
+        reply, as one bad request must not end the supervisor (and with it the lead)."""
+        try:
+            return self._handle(raw, uid)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": "internal error: %s: %s" % (type(e).__name__, e), "code": "internal"}
+
+    def _handle(self, raw, uid):
         if len(raw) > MSG_MAX:
             return {"ok": False, "error": "request over %d bytes" % MSG_MAX, "code": "size"}
         if uid != os.getuid():
             return {"ok": False, "error": "uid %s is not this supervisor's user" % uid, "code": "uid"}
         try:
             req = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):
             return {"ok": False, "error": "not JSON", "code": "usage"}
         if not isinstance(req, dict) or not isinstance(req.get("id"), str) or not _ID.fullmatch(req["id"]):
             return {"ok": False, "error": "a request needs an id of 8-64 lowercase hex", "code": "usage"}
@@ -1018,8 +1322,12 @@ class Supervisor:
             return dict(rep, duplicate=True)
         if req.get("action") not in ACTIONS:
             return {"id": rid, "ok": False, "error": "action %r: one of %s" % (req.get("action"), ", ".join(ACTIONS)), "code": "usage"}
-        if not isinstance(req.get("boot"), str) or not secrets.compare_digest(req["boot"], self.boot):
+        boot = req.get("boot")
+        if not isinstance(boot, str) or not _BOOT.fullmatch(boot) or not secrets.compare_digest(boot, self.boot):
             return {"id": rid, "ok": False, "error": "wrong supervisor boot token", "code": "boot"}
+        bad = _bad_fields(req)
+        if bad:
+            return {"id": rid, "ok": False, "error": bad, "code": "usage"}
         rep = self._act(req)
         rep["id"] = rid
         self.dedupe[rid] = (digest, rep)
@@ -1058,18 +1366,21 @@ class Supervisor:
             return {"ok": False, "error": "send needs text", "code": "usage"}
         if doc["phase"] != "active" or self.frozen or self.child is None or self.child.exited:
             return {"ok": False, "error": "input is held (phase %s)" % doc["phase"], "code": "held"}
-        data = text.encode("utf-8", "surrogateescape") + (b"\r" if req.get("enter") else b"")
-        if len(self.to_child) + len(data) > IN_MAX:
+        data = text.encode("utf-8")
+        enter = req.get("enter") is True
+        if len(self.to_child) + len(data) + enter > IN_MAX:
             return {"ok": False, "error": "input queue full", "code": "busy"}
-        self.to_child += data
-        return {"ok": True, "accepted": len(data)}
+        self.to_child.type(data, enter)
+        return {"ok": True, "accepted": len(data) + enter}
 
     def _rpc_read(self, req, doc):
         n = req.get("bytes", 16384)
         if type(n) is not int or n < 0:
             return {"ok": False, "error": "bytes: a whole number", "code": "usage"}
-        text = sanitize(bytes(self.tail[-min(n, READ_MAX):]))
-        return {"ok": True, "text": text[-min(n, READ_MAX):]}
+        n = min(n, READ_MAX)
+        if n == 0:
+            return {"ok": True, "text": ""}
+        return {"ok": True, "text": sanitize(bytes(self.tail[-n:]))[-n:]}
 
     def _rpc_prepare(self, req, doc):
         rid, text = req.get("request_id"), req.get("text")
@@ -1088,7 +1399,7 @@ class Supervisor:
         if self.child is None or self.child.exited:
             return {"ok": False, "error": "the source isn't running", "code": "state"}
         self._update(lambda d: lead_state.mark_prepare_sent(d, rid), phase="preparing", request_id=rid)
-        self.to_child += text.encode("utf-8", "surrogateescape") + b"\r"
+        self.to_child.type(text.encode("utf-8"), True)
         self.pending_prepare = None
         return {"ok": True, "sent": True}
 
@@ -1112,20 +1423,19 @@ class Supervisor:
             return {"ok": False, "error": "native_session %r" % ns, "code": "usage"}
         _, closed = self._update_pair(lambda d: lead_state.accept(d, rid, req["generation"], ns, self.clock()),
                                       phase="starting", request_id=rid)
-        if closed:
-            lead_state.archive(self.state, closed)
+        err = self._archive(closed)
         self.accept_by = None
         self.frozen = False
         self.notice("handover %s accepted: generation %d leads" % (rid, req["generation"]))
-        return {"ok": True, "accepted": True}
+        return dict({"ok": True, "accepted": True}, **err)
 
     def _rpc_cancel(self, req, doc):
         rid = req.get("request_id")
         _, closed = self._update_pair(lambda d: lead_state.cancel(d, rid, self.clock()), phase="preparing", request_id=rid)
-        lead_state.archive(self.state, closed)
+        err = self._archive(closed)
         self.pending_prepare = None
         self.frozen = False
-        return {"ok": True, "cancelled": True}
+        return dict({"ok": True, "cancelled": True}, **err)
 
     def _rpc_stop(self, req, doc):
         if doc["phase"] not in ("active", "failed"):
@@ -1209,10 +1519,14 @@ class Supervisor:
                 if self.job is not None and self.job.proc is not None and self.job.result is None:
                     rd.append(self.job.proc.stdout)
                 wr = [self.stdout] if self.out else []
-                if live and self.to_child:
+                timeout = TICK / 2 if (self.quiesce or self.job) else TICK
+                due = self.to_child.wait(time.monotonic()) if live else None
+                if due == 0:
                     wr.append(c.master)
+                elif due is not None:
+                    timeout = min(timeout, due)  # wake for the next typed piece
                 try:
-                    r, w, _ = select.select(rd, wr, [], TICK / 2 if (self.quiesce or self.job) else TICK)
+                    r, w, _ = select.select(rd, wr, [], timeout)
                 except InterruptedError:
                     continue
                 if self.wake_r in r:
@@ -1279,7 +1593,7 @@ class Supervisor:
                     self.exit_code = 0
             return True  # held: never replayed into the next agent
         if len(self.to_child) + len(data) <= IN_MAX:
-            self.to_child += data
+            self.to_child.keys(data)
         return True
 
     def _to_user(self):
@@ -1294,13 +1608,11 @@ class Supervisor:
 
     def _write_child(self, c):
         try:
-            n = os.write(c.master, bytes(self.to_child[:4096]))
+            self.to_child.write(c.master, time.monotonic())
         except BlockingIOError:
             return
         except OSError:
             self.to_child.clear()
-            return
-        del self.to_child[:n]
 
     def _drain(self, timeout=2.0):
         """What is left for the terminal, with a bound: a gone terminal doesn't hold the exit."""
@@ -1352,7 +1664,13 @@ class Supervisor:
             self._reply(x, self.handle(line, peer_uid(x.sock)))
 
     def _reply(self, x, rep):
-        data = (json.dumps(rep, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
+        try:
+            data = (json.dumps(rep, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
+        except (UnicodeError, ValueError, TypeError, RecursionError):  # a lone surrogate echoed back: escape it
+            try:
+                data = (json.dumps(rep, separators=(",", ":")) + "\n").encode("ascii")
+            except (ValueError, TypeError, RecursionError):
+                data = b'{"ok":false,"error":"unencodable reply","code":"internal"}\n'
         try:
             x.sock.setblocking(True)
             x.sock.settimeout(2.0)
@@ -1365,6 +1683,25 @@ class Supervisor:
         x.sock.close()
         if x in self.conns:
             self.conns.remove(x)
+
+
+def _bad_fields(req):
+    """Why req's own fields are unusable (a wrong type, a request_id that isn't one, a string
+    that isn't valid Unicode), or None."""
+    for k, t in FIELDS.get(req["action"], {}).items():
+        if k not in req:
+            continue
+        v = req[k]
+        if not (type(v) in t if isinstance(t, tuple) else type(v) is t):
+            return "%s: %s, not %s" % (k, type(v).__name__, t.__name__ if not isinstance(t, tuple) else "string or null")
+        if k == "request_id" and not _ID.fullmatch(v):
+            return "request_id: 8-64 lowercase hex"
+        if isinstance(v, str):
+            try:
+                v.encode("utf-8")
+            except UnicodeEncodeError:
+                return "%s: not valid Unicode (a lone surrogate)" % k
+    return None
 
 
 def _reap_wait(c, timeout=2.0):
@@ -1410,6 +1747,8 @@ def recover(state, protected, step=STEP_SEC, clock=time.time):
         return e.code, [e.msg]
     try:
         return _recover(state, protected, step, clock)
+    except procs.Unknown as e:
+        return REFUSED, ["can't tell which processes run (%s): stopped here, the state is left as it is" % e]
     finally:
         lock.release()
 
@@ -1421,7 +1760,7 @@ def _recover(state, protected, step, clock):
     except lead_state.StateError as e:
         return REFUSED, ["owner state can't be trusted, nothing done: %s" % e]
     sup = doc["supervisor"] if doc else None
-    if sup and procs.same_proc(sup["pid"], sup["start"]):
+    if sup and procs.same_proc(sup["pid"], sup["start"], strict=True):
         return BUSY, ["supervisor pid %d still runs (without its lock): nothing done" % sup["pid"]]
     recs = records(state)
     if sup:
@@ -1432,12 +1771,12 @@ def _recover(state, protected, step, clock):
                              % (" ".join(map(str, miss)), sup["boot_id"][:8], lead_state.owner_path(state))]
     if protected is None:
         return REFUSED, ["the workers' PIDs can't be listed: nothing signalled"]
-    unproven = []
+    unproven, told = [], set()
     for r in recs:
         if r.get("ended_at") or not r.get("pid"):
             continue
         pid, start = r["pid"], r.get("start") or ""
-        info = procs.proc_info(pid)
+        info = procs.proc_info(pid, strict=True)
         if info and (info["start"] != start or info["uid"] != os.getuid()):
             out.append("generation %d: pid %d was reused (started %s, not %s): left alone" % (r["generation"], pid, info["start"], start))
             _mark_ended(state, r, clock, "pid reused")
@@ -1451,6 +1790,14 @@ def _recover(state, protected, step, clock):
         else:
             out.append("generation %d: pid %d %s" % (r["generation"], pid, why))
             unproven.append(pid)
+            if kind == "unproven":
+                told.update(x[0] for x in q.left())
+                with_suppress(lead_state.write_atomic, record_path(state, r["boot_id"], r["generation"]),
+                              lead_state.dumps(dict(r, left=q.left())))
+    for r in records(state):  # what an earlier unproven stop left: never signalled here
+        for line in left_running(r, told):
+            out.append("%s still runs, outside the lead's group: stop it by hand" % line)
+            unproven.append(line)
     if unproven:
         return REFUSED, out + ["quiescence unproven: the state is left as it is"]
     if doc and sup:

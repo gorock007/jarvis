@@ -21,6 +21,7 @@ from pathlib import Path
 import select
 import shutil
 import signal
+import socket
 import stat
 import struct
 import subprocess
@@ -1387,7 +1388,7 @@ class HandoverRunTest(SupTemp):
         self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2")
         self.assertFalse(alive(tool), "the lead's own tool went with its group")
 
-    def test_detached_descendant_leaves_quiescence_unproven(self):
+    def test_detached_descendant_leaves_quiescence_unproven_and_blocks_a_retry(self):
         self.behave(gen1="detached", gen2="accept")
         self.start_sup()
         det = until(lambda: self.pid_of(1, "detached"), what="the detached tool")
@@ -1398,6 +1399,25 @@ class HandoverRunTest(SupTemp):
         self.assertTrue(alive(det), "nothing outside the lead's group is signalled")
         self.assertEqual(self.launches(), ["1"], "nothing started")
         self.assertEqual(self.live_clis(), [])
+        rec = [r for r in lead_supervisor.records(self.state) if r["generation"] == 1][0]
+        self.assertIn(det, [x[0] for x in rec["left"]], "what still ran is on the record")
+        # finding 1: a retry launches nothing while the unproven stop's leftover runs, here or after a restart
+        doc = lead_state.update(self.state, lambda d: lead_state.retry(d, rid, time.time(), 120)[0])
+        rid2 = doc["request"]["id"]
+        self.rpc("handover", request_id=rid2)
+        until(lambda: b"can't start" in self.pump(0.05), what="the retry held")
+        time.sleep(0.5)
+        self.assertEqual(self.launches(), ["1"], "no second agent while the first one's leftover runs")
+        os.write(self.tm, b"\x03")
+        self.assertEqual(self.wait_exit(self.sup), 0)
+        self.assertEqual(self.wait_exit(self.start_sup(wait=False)), 1, "nor after a restart")
+        self.assertEqual(self.launches(), ["1"])
+        os.kill(det, signal.SIGKILL)
+        until(lambda: not alive(det), what="the leftover gone")
+        self.start_sup(wait=False)
+        doc = self.wait_state(lambda d: d["phase"] == "active", "the retry started once it was gone", 30)
+        self.assertEqual((doc["active"]["generation"], doc["active"]["request_id"]), (2, rid2))
+        self.assertEqual(self.launches(), ["1", "2"])
 
     def test_target_no_longer_eligible(self):
         self.behave(eligible=False, reason="target red now")
@@ -1563,6 +1583,143 @@ class QuiesceTest(SupTemp):
         time.sleep(0.3)
         self.assertFalse(os.path.exists(marker), "a child that couldn't be recorded never execs")
 
+    def never(self):
+        script, marker = os.path.join(self.d, "never.sh"), os.path.join(self.d, "ran")
+        self.write(script, "#!/bin/sh\ntouch '%s'\n" % marker, 0o755)
+        return script, marker
+
+    def supervisor(self):
+        sup = lead_supervisor.Supervisor(self.state, self.root, self.open, self.sjhome, "jt-1", "fakeh", ("agy", "m", ""),
+                                         ["true"], env=dict(os.environ))
+        sup.sock_path = os.path.join(self.sjhome, "s")
+        return sup
+
+    def test_child_dead_at_its_gate(self):
+        """Finding 9: EPIPE on the gate is a SpawnError, every descriptor closed, the child reaped."""
+        script, marker = self.never()
+        before = sorted(os.listdir("/dev/fd"))
+
+        def die(pid, start):
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        with self.assertRaises(lead_supervisor.SpawnError):
+            lead_supervisor.spawn(script, self.root, dict(os.environ), die)
+        self.assertEqual(sorted(os.listdir("/dev/fd")), before, "no descriptor leaked")
+        self.assertFalse(os.path.exists(marker))
+
+    def test_unrecordable_launch_fails_cleanly(self):
+        """Finding 9: a record that can't be written (SupervisorError from private_dir) is a failed launch, not a crash."""
+        script, marker = self.never()
+        self.write(lead_supervisor.run_dir(self.state), "a file where lead-run should be")
+        sup = self.supervisor()
+        sup._launched(("ok", {"script": script}), 1, None)
+        self.assertEqual((sup.exit_code, sup.child), (1, None))
+        self.assertIn("could not start", sup.notice_text)
+        time.sleep(0.3)
+        self.assertFalse(os.path.exists(marker), "never exec'd")
+
+    def test_new_child_gets_nothing_of_the_old(self):
+        """Finding 3: input queued for, and the screen of, an earlier generation never reach the next."""
+        script = os.path.join(self.d, "s-1.sh")
+        self.write(script, "#!/bin/sh\nexec '%s' -I -B '%s' idle 1 '%s'\n" % (PY, os.path.join(self.d, "fake_cli.py"), self.d), 0o755)
+        sup = self.supervisor()
+        sup.tail += b"the old lead's screen"
+        sup.to_child.keys(b"typed for the old lead")
+        sup.to_child.type(b"sent to the old lead", True)
+        sup._launched(("ok", {"script": script}), 1, None)
+        c = sup.child
+        self.own(c.pid)
+        self.fds.append(c.master)
+        self.assertEqual((len(sup.to_child), bytes(sup.tail)), (0, b""))
+        self.assertEqual(self.drained(lead_supervisor.Quiesce(c, set(), 0.5), c)[0], "stopped")
+
+    def test_ps_failure_is_never_gone(self):
+        """Finding 4: a ps that fails is "unknown": nothing signalled before, unproven after, refused in start and recover."""
+        def broken():
+            raise lead_supervisor.procs.Unknown("ps: boom")
+        far = lead_supervisor.Child(4206649, "Thu_Jan_01_00:00:00_1970", 1, own=False)  # past every system's PID range
+        self.assertEqual(lead_supervisor.Quiesce(far, set(), 0.5, table=broken).poll()[0], "isolation")
+        c = self.spawn_fake("stubborn")
+        until(lambda: self.pid_of(1), what="the fake CLI")
+        calls = []
+
+        def flaky():
+            calls.append(1)
+            if len(calls) > 2:
+                raise lead_supervisor.procs.Unknown("ps: boom")
+            return lead_supervisor.ps_table()
+        self.assertEqual(self.drained(lead_supervisor.Quiesce(c, set(), 0.5, table=flaky), c)[0], "unproven")
+        self.assertTrue(alive(c.pid), "not read as gone")
+        self.assertEqual(self.drained(lead_supervisor.Quiesce(c, set(), 0.2), c)[0], "stopped")
+        procs = lead_supervisor.procs
+        with unittest.mock.patch.object(procs, "_run_ps", return_value=(1, b"", b"ps: sysctl: no memory")):
+            with self.assertRaises(procs.Unknown):
+                procs.same_proc(os.getpid(), "x", strict=True)
+        with unittest.mock.patch.object(procs, "_run_ps", return_value=(1, b"", b"")):
+            self.assertIsNone(procs.proc_info(os.getpid(), strict=True), "ps -p matching nothing is an answer")
+            with self.assertRaises(procs.Unknown):
+                lead_supervisor.ps_table()
+        lead_supervisor.write_record(self.state, {"boot_id": "c" * 32, "generation": 1, "request_id": None, "pid": 4206649,
+                                                  "start": "Thu_Jan_01_00:00:00_1970", "script": "/x", "recorded_at": 1,
+                                                  "ended_at": None})
+        with unittest.mock.patch.object(procs, "_run_ps", side_effect=OSError(5, "boom")):
+            self.assertFalse(procs.same_proc(os.getpid(), "x"), "the default still reads a failure as gone")
+            code, lines = lead_supervisor.recover(self.state, set(), 0.5)
+            self.assertEqual(code, 1, lines)
+            self.assertIn("can't tell", lines[0])
+            sup = lead_supervisor.Supervisor(self.state, self.root, self.open, self.sjhome, "jt-1", "fakeh",
+                                             ("agy", "gemini-4-neon-high", ""), ["true"])
+            with self.assertRaises(lead_supervisor.SupervisorError) as e:
+                sup.start()
+            self.assertIn("can't tell", e.exception.msg)
+        self.assertIsNone(lead_state.load(self.state), "no owner state made")
+        self.assertFalse(os.path.exists(lead_supervisor.socket_path(self.sjhome, self.root, self.open)))
+
+    def test_one_table_per_poll_and_isolation_before_the_first_signal(self):
+        """Findings 5 and 6: each poll reads ps once (ancestors from that table), and a worker that turns
+        up in the lead's group before the first signal still means nothing is signalled."""
+        c = self.spawn_fake("idle")
+        until(lambda: self.pid_of(1), what="the fake CLI")
+        calls, worker = [], 4206649
+
+        def table():
+            tab = lead_supervisor.ps_table()
+            calls.append(1)
+            if len(calls) >= 2:
+                tab[worker] = (c.pid, c.pgid, os.getuid(), False, "Thu_Jan_01_00:00:00_1970")
+            return tab
+        with unittest.mock.patch.object(lead_supervisor.procs, "ancestors", side_effect=AssertionError("a second ps")):
+            q = lead_supervisor.Quiesce(c, {worker}, 0.5, table=table)
+            self.assertIsNone(q.result)
+            self.assertEqual(q.poll()[0], "isolation")
+        self.assertEqual(len(calls), 2, "one process table per poll")
+        time.sleep(0.3)
+        self.assertIsNone(self.fake("sig", 1), "nothing signalled")
+        self.assertTrue(alive(c.pid))
+        self.assertEqual(self.drained(lead_supervisor.Quiesce(c, set(), 0.5), c)[0], "stopped")
+
+    def test_recycled_group_id_is_never_ours(self):
+        """Finding 7: once the leader is gone, a process with its old group id is counted only while a
+        pinned member proves the group the lead's; a recycled one is ignored, an unprovable one unproven."""
+        lead, start, uid = 4206649, "Thu_Jan_01_00:00:00_1970", os.getuid()
+        me = {os.getpid(): (os.getppid(), os.getpgrp(), uid, False, "Thu_Jan_01_00:00:01_1970")}
+        first = dict(me)
+        first[lead] = (1, lead, uid, False, start)
+        first[lead + 1] = (lead, lead, uid, False, "Fri_Jan_02_00:00:00_1970")  # the lead's tool
+        for reused, want in ((True, "stopped"), (False, "unproven")):
+            with self.subTest(reused=reused):
+                later = dict(me)
+                later[lead + 2] = (1, lead, uid, False, "Sat_Jan_03_00:00:00_1970")  # a stranger, group id `lead`
+                if reused:
+                    later[lead] = (1, lead, uid, False, "Sat_Jan_03_00:00:00_1970")  # the PID is another's now
+                tabs = [first, later]
+                q = lead_supervisor.Quiesce(lead_supervisor.Child(lead, start, 1, own=False), set(), 0.5,
+                                            table=lambda: tabs.pop(0) if len(tabs) > 1 else tabs[0])
+                self.assertEqual(set(q.seen), {lead, lead + 1}, "pinned while the leader was there")
+                self.assertEqual(q.poll()[0], want)
+                self.assertNotIn(lead + 2, q.seen, "never counted the lead's")
+                self.assertEqual(q.stage, -1, "nothing signalled")
+
 
 class RecoverTest(SupTemp):
     def base(self, gen=3, phase_doc=None):
@@ -1612,6 +1769,65 @@ class RecoverTest(SupTemp):
         self.assertEqual(lead_state.release(new, "d" * 32)["supervisor"], SUP, "another boot's release does nothing")
 
 
+class StartTest(SupTemp):
+    def supervisor(self, jhome):
+        return lead_supervisor.Supervisor(self.state, self.root, self.open, jhome, "jt-1", "fakeh",
+                                          ("agy", "gemini-4-neon-high", ""), ["true"])
+
+    def test_socket_opens_before_the_state_changes(self):
+        """Finding 8: a socket path over the limit or a bind that fails leaves the state as it was."""
+        long_home = "/tmp/" + "j" * 100
+        with self.assertRaises(lead_supervisor.SupervisorError):
+            self.supervisor(long_home).start()
+        self.assertIsNone(lead_state.load(self.state), "no owner state created")
+        self.assertEqual(lead_supervisor.records(self.state), [], "no generation reserved")
+        doc = lead_state.initial(self.root, self.open, "fakeh", "jt-1", dict(SUP),
+                                 lead_state.owner_tuple("agy", "gemini-4-neon-high", "", 3))
+        lead_state.create(self.state, lead_state.release(doc, SUP["boot_id"]))
+        before = Path(self.owner_file()).read_bytes()
+        path = lead_supervisor.socket_path(self.sjhome, self.root, self.open)
+        os.makedirs(path)  # something in the way: the bind fails
+        for home in (long_home, self.sjhome):
+            with self.subTest(home=home):
+                with self.assertRaises(lead_supervisor.SupervisorError) as e:
+                    self.supervisor(home).start()
+                self.assertIn("socket", e.exception.msg)
+                self.assertEqual(Path(self.owner_file()).read_bytes(), before, "generation not bumped, nothing claimed")
+        os.rmdir(path)
+        sup = self.supervisor(self.sjhome)
+        self.assertEqual(sup.start(), 4, "the lock was released: a good start claims the next generation")
+        sup.close()
+
+
+class TypingTest(unittest.TestCase):
+    def test_sends_are_typed_in_pieces(self):
+        """Finding 11: a send goes in pieces of at most 256 bytes cut after a space and never inside a
+        character, 0.1 s apart, its Enter 0.5 s after; the user's keystrokes go as they come."""
+        data = ("".join("w%03d " % i for i in range(150)) + "é" * 300).encode()
+        ps = lead_supervisor.pieces(data)
+        self.assertEqual(b"".join(ps), data)
+        self.assertTrue(all(len(p) <= lead_supervisor.PIECE for p in ps))
+        self.assertTrue(all(p.endswith(b" ") for p in ps[:3]), "cut after a space")
+        for p in ps:
+            p.decode("utf-8")  # whole characters only
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+        self.addCleanup(os.close, w)
+        t = lead_supervisor.Typing()
+        t.keys(b"k")
+        t.type(data, True)
+        now, writes = 100.0, []
+        while len(t):
+            now += t.wait(now)
+            t.write(w, now)
+            writes.append((now, os.read(r, 65536)))
+        self.assertEqual(writes[0], (100.0, b"k"))
+        self.assertEqual([x for _, x in writes[1:-1]], ps)
+        gaps = [round(b[0] - a[0], 6) for a, b in zip(writes[1:], writes[2:])]
+        self.assertEqual(gaps, [lead_supervisor.PIECE_GAP] * (len(ps) - 1) + [lead_supervisor.ENTER_GAP])
+        self.assertEqual(writes[-1][1], b"\r")
+
+
 class OpenRowTest(Temp):
     def setUp(self):
         Temp.setUp(self)
@@ -1643,6 +1859,23 @@ class OpenRowTest(Temp):
             with self.assertRaises(Busy):
                 lead_supervisor.replace_session_row(self.state, self.open, "jt-1 · agy/gemini-4-neon-high", "jt-1 · x/y")
 
+    def test_a_write_meanwhile_is_a_conflict_even_with_the_same_bytes(self):
+        """Finding 12: the file is checked again (inode, size, mtime, bytes) right before the in-place write."""
+        before = Path(self.open).read_bytes()
+
+        def rewrite():
+            time.sleep(0.05)
+            with open(self.open, "r+b") as f:
+                f.write(before)
+        with self.assertRaises(Conflict):
+            lead_supervisor.replace_session_row(self.state, self.open, "jt-1 · agy/gemini-4-neon-high", "jt-1 · claude/y",
+                                                _between=rewrite)
+        self.assertEqual(Path(self.open).read_bytes(), before)
+        short = "jt-1 · a/b"
+        lead_supervisor.replace_session_row(self.state, self.open, "jt-1 · agy/gemini-4-neon-high", short)
+        self.assertEqual(Path(self.open).read_bytes(), before.replace(b"jt-1 \xc2\xb7 agy/gemini-4-neon-high", short.encode()),
+                         "a shorter row: the file is cut to its new length")
+
 
 class HandleTest(Temp):
     def test_uid_size_and_dedupe_bound(self):
@@ -1658,6 +1891,47 @@ class HandleTest(Temp):
             sup.handle(json.dumps({"id": "%016x" % i, "action": "status", "boot": sup.boot}).encode(), os.getuid())
         self.assertEqual(len(sup.dedupe), lead_supervisor.DEDUPE)
         self.assertEqual(lead_supervisor.sanitize(b"\x1b[1;31mred\x1b[0m\r\nok\x07\x1b]0;title\x07!"), "red\nok!")
+
+    def test_a_bad_request_is_an_error_reply(self):
+        """Finding 2 (and 10): nothing a client sends raises out of handle; read with bytes=0 reads nothing."""
+        sup = lead_supervisor.Supervisor(self.state, self.root, "/x/OPEN.md", self.jhome, "jt-1", "fakeh",
+                                         ("agy", "m", ""), ["true"])
+        lead_state.create(self.state, owner("agy"))
+        me = os.getuid()
+
+        def req(**kw):
+            return json.dumps(dict({"id": os.urandom(8).hex(), "boot": sup.boot, "generation": 1}, **kw)).encode()
+
+        def code(raw):
+            return sup.handle(raw, me).get("code")
+        self.assertEqual(code(req(action="status", boot="é" * 32)), "boot", "a non-ASCII boot token")
+        deep = b'{"id":"abababababababab","action":"status","x":' + b"[" * 60000 + b"]" * 60000 + b"}"
+        self.assertEqual(code(deep), "usage", "nesting past the recursion limit")
+        self.assertEqual(code(req(action="send", text="\ud800")), "usage", "a lone surrogate")
+        for action, kw in (("send", {"text": 5}), ("send", {"text": "x", "enter": "yes"}), ("read", {"bytes": True}),
+                           ("accept", {"request_id": "ab" * 16, "native_session": 5}), ("cancel", {"request_id": "x"}),
+                           ("prepare", {"request_id": "ab" * 16, "idle": 1})):
+            with self.subTest(action=action, kw=kw):
+                self.assertEqual(code(req(action=action, **kw)), "usage")
+        sup.tail += b"the screen"
+        self.assertEqual(sup.handle(req(action="read", bytes=0), me)["text"], "")
+        self.assertEqual(sup.handle(req(action="read", bytes=6), me)["text"], "screen")
+        with unittest.mock.patch.object(sup, "_rpc_read", side_effect=RuntimeError("boom")):
+            rep = sup.handle(req(action="read"), me)
+        self.assertEqual((rep["ok"], rep["code"]), (False, "internal"))
+        rid = lead_state.new_id()
+        lead_state.update(self.state, lambda d: lead_state.open_request(d, target_claude(), "low-7d", False, {}, time.time(),
+                                                                        120, rid=rid))
+        with unittest.mock.patch.object(lead_supervisor.lead_state, "archive", side_effect=OSError(28, "No space left")):
+            rep = sup.handle(req(action="cancel", request_id=rid), me)
+        self.assertTrue(rep["ok"] and "No space" in rep["archive_error"], rep)
+        self.assertEqual((lead_state.load(self.state)["phase"], lead_state.load(self.state)["request"]), ("active", None))
+        a, b = socket.socketpair()
+        self.addCleanup(b.close)
+        x = lead_supervisor._Conn(a, 0)
+        sup.conns.append(x)
+        sup._reply(x, {"ok": False, "error": "echoed \ud800"})
+        self.assertEqual(json.loads(b.recv(65536))["error"], "echoed \ud800", "an unencodable reply goes escaped")
 
 
 class ZZPycacheTest(unittest.TestCase):
