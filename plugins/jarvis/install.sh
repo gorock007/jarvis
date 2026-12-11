@@ -643,10 +643,12 @@ EOF
       || { rm -f "$rel.install.$$"; die "can't write $rel"; }
   done < "$U/list"
 
-  # jarvis status's lead line; the band line status writes into the notes file is put back
+  # jarvis status's lead line; the band line status writes into the notes file is put back.
+  # No background refresh: the models list and agy's quota (`agy -p /quota`) would run an
+  # agent CLI and write to the home folder from an install.
   mkdir -p "$U/open" || die "can't make $U/open"
   for f in handoffs/OPEN*.md; do [ -f "$f" ] && cp -p "$f" "$U/open/"; done
-  st=$(JARVIS_MODELS_REFRESH_H=0 handoffs/bin/jarvis status </dev/null 2>&1) || st="jarvis: handoffs/bin/jarvis status failed: $(printf '%s\n' "$st" | tail -n 1)
+  st=$(JARVIS_MODELS_REFRESH_H=0 JARVIS_AGY_QUOTA_REFRESH_MIN=0 handoffs/bin/jarvis status </dev/null 2>&1) || st="jarvis: handoffs/bin/jarvis status failed: $(printf '%s\n' "$st" | tail -n 1)
 $st"
   for f in handoffs/OPEN*.md; do
     [ -f "$f" ] || continue
