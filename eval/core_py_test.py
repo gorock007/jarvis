@@ -1440,7 +1440,11 @@ class ProcsTest(ProcTemp):
         os.makedirs(self.path("home", ".claude"))
         os.symlink(sess, self.path("home", ".claude", "sessions"))  # the same folder twice: read once
         os.makedirs(self.path("bin"))
-        os.symlink(shutil.which("sleep"), self.path("bin", "claude"))
+        # a script, not a symlink to sleep: a multi-call coreutils (uutils, Ubuntu 26.04's) picks the tool by
+        # the name it's run as, so a "claude" link to it exits at once instead of sleeping
+        with open(self.path("bin", "claude"), "w") as fh:
+            fh.write("#!%s -I\nimport sys, time\ntime.sleep(float(sys.argv[1]))\n" % sys.executable)
+        os.chmod(self.path("bin", "claude"), 0o755)
         ok = self.spawn("sleep", "30")
         bad = self.spawn("sleep", "30")
         nostart = self.spawn("sleep", "30")
@@ -5379,7 +5383,9 @@ class WorktreeAttributionTest(WatchBase):
         os.symlink(self.manifest("real", "/x/via-link"), os.path.join(link, "owner"))
         os.unlink(os.path.join(self.state, "worktrees", "real", "owner"))
         got = procs.live_worktrees(self.ctx)
-        self.assertEqual(got, [good2, os.path.realpath(good2), self.tree, "/x/rec-only"])
+        # good2 as recorded, then as realpath when that differs (macOS's /var -> /private/var); each path once
+        want = [good2] + ([os.path.realpath(good2)] if os.path.realpath(good2) != good2 else []) + [self.tree, "/x/rec-only"]
+        self.assertEqual(got, want)
 
     def test_claude_here_sees_tree_session(self):
         sess = os.path.join(self.ctx.claude_dir, "sessions")

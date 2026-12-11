@@ -145,6 +145,7 @@ call() { # $1 slug, $2 invocation, $3 jq expression: from that turn's record in 
   jq -rs --arg s "$1" --arg i "$2" "map(select(.slug == \$s and .invocation == \$i)) | first | $3" "$HL_FAKE_DIR/calls.jsonl" 2>/dev/null
 }
 ncalls() { jq -r --arg s "$1" 'select(.slug == $s) | .invocation' "$HL_FAKE_DIR/calls.jsonl" 2>/dev/null | grep -c .; }   # $1 slug
+ncalls_here() { jq -r --arg s "$1" --arg d "$(pwd -P)" 'select(.slug == $s and .cwd == $d) | .invocation' "$HL_FAKE_DIR/calls.jsonl" 2>/dev/null | grep -c .; }   # $1 slug: in this repo only
 events() { jq -r '"\(.kind) \(.invocation) \(.generation)"' "handoffs/.jarvis/events/$1.jsonl" 2>/dev/null; }      # $1 slug
 backdate() { # $1 run, $2 key (started | ended), $3 seconds: the helper's record of the run moved back (a fixture)
   local f="handoffs/.jarvis/headless/$1/current.json"
@@ -575,8 +576,10 @@ hp sess-lead-1 | JARVIS_ROLE=worker JARVIS_RUN=hl-00000000000000bb JARVIS_HEADLE
 [ ! -e handoffs/.jarvis/session.json ] && grep -qx sess-lead-1 handoffs/.jarvis/sessions/hl-00000000000000bb; check "a headless worker's is recorded as its run's, never as Jarvis's" $?
 mkdir -p handoffs/skills/jarvis-run && cp -R "$here/../plugins/jarvis/skills/run/." handoffs/skills/jarvis-run/
 conf JARVIS_LEAD_AGENT=codex
+# counted in this repo only: an earlier status's background `agy -p /quota` (another repo's) isn't lead --print's
+n0=$(ncalls_here none)
 out=$(J lead --print 2>&1); rc=$?
-[ $rc = 0 ] && printf '%s' "$out" | grep -q 'launch/lead/preview/lead.sh' && [ "$(ncalls none)" = 0 ]; check "jarvis lead --print on headless: no terminal id needed, nothing run" $?
+[ $rc = 0 ] && printf '%s' "$out" | grep -q 'launch/lead/preview/lead.sh' && [ "$(ncalls_here none)" = "$n0" ]; check "jarvis lead --print on headless: no terminal id needed, nothing run" $?
 out=$(CLAUDECODE=1 J lead 2>&1); rc=$?
 [ $rc != 0 ] && printf '%s' "$out" | grep -q 'this runs inside an agent'; check "jarvis lead from inside an agent: refused as before" $?
 conf JARVIS_LEAD_AGENT=claude
