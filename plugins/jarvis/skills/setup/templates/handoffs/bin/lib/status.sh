@@ -246,6 +246,10 @@ status_inbox() { # the watcher's alerts waiting for Jarvis (any host), with the 
   [ -n "$ev" ] || return 0
   echo "alerts waiting for Jarvis (handled? handoffs/bin/jarvis watch --ack $(pending_token)):"
   printf '%s\n' "$ev" | tr ';' '\n' | sed -e 's/^[[:space:]]*//' -e '/^$/d' -e 's/^/  /'
+  # a managed lead's transition holds them (lib/jarvis_core/watch.py's Lead): why, from the effective lead
+  { [ -e "$STATE/lead-owner.json" ] || [ -L "$STATE/lead-owner.json" ]; } && have jq || return 0
+  ev=$(core_py lead-effective --json 2>/dev/null | jq -r 'select(.source != "primary" and .deliver != true) | .reason // "the owner state"' 2>/dev/null)
+  [ -z "$ev" ] || echo "  held: $ev — they go to the lead once the handover ends (jarvis handover --status)"
 }
 
 # Quiet when healthy: the terminal OPEN.md records for Jarvis is open and is this one.

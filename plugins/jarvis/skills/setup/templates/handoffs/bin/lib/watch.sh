@@ -36,20 +36,24 @@ jarvis_idle_min() { # minutes since the Jarvis transcript last changed; empty if
 # A wake that reached Jarvis: the send went through and, as `jarvis send` checks, its screen
 # then changed within JARVIS_WAKE_VERIFY_SEC (an agent that took the text redraws). A screen
 # that can't be read (or a headless run) has only the send's status; 0 disables the check.
-# Not delivered: 1, logged once as wake-failed, and never typed again in this call.
+# Not delivered: 1, logged once as wake-failed, and never typed again in this call; the
+# send's own exit code in JARVIS_SEND_RC (a managed lead's overlay: 69, 74, 75 or 76).
 send_jarvis() { # $1 = text
   local t before="" after="" n=0 sec=$JARVIS_WAKE_VERIFY_SEC
   t=$(jarvis_terminal)
   case "$sec" in ""|*[!0-9]*) sec=0 ;; esac
   hl_is "$t" && sec=0
+  JARVIS_SEND_RC=1
   [ "$sec" = 0 ] || before=$(host read "$t" 40 2>/dev/null)
-  host send "$t" "$1" >/dev/null 2>&1 || { watch_log wake-failed send; return 1; }
+  host send "$t" "$1" >/dev/null 2>&1 || { JARVIS_SEND_RC=$?; watch_log wake-failed send; return 1; }
+  JARVIS_SEND_RC=0
   [ -n "$before" ] || return 0
   while [ "$n" -lt $((sec * 2)) ]; do
     sleep 0.5; after=$(host read "$t" 40 2>/dev/null)
     [ -n "$after" ] && [ "$after" != "$before" ] && return 0
     n=$((n + 1))
   done
+  JARVIS_SEND_RC=1
   watch_log wake-failed unchanged
   echo "$(date +%H:%M) sent to Jarvis ($t), but its screen hasn't changed in ${sec}s: the wake didn't arrive"
   return 1
@@ -90,21 +94,35 @@ watch_lead() { # $1 = Jarvis's terminal
 
 # A non-Claude Jarvis's wake, when the batch is due: the fresh prompt still owed after a
 # clear, else a clear first when it's been idle long enough (lead_reset), else the plain
-# wake. 0 = the batch went out; 1 = it stays for a later tick (a send failed).
+# wake. 0 = the batch went out; else it stays for a later tick (a send failed): 1, or a
+# managed lead's overlay code (69, 74, 75, 76). A managed lead's sends carry the generation
+# the watcher pinned (JARVIS_LEAD_EXPECT_GENERATION), and a prompt owed after a clear of
+# another generation (prompt_generation) is dropped, never typed into this one: the core
+# archived it (watch.py's Lead.stale_prompt, by the same rule).
 watch_lead_wake() { # $1 = idle minutes, $2 = events, $3 = kinds
+  local pin=${JARVIS_LEAD_EXPECT_GENERATION:-}
+  JARVIS_SEND_RC=1
+  [ "$(lead_get prompt)" != pending ] || [ "$(lead_get prompt_generation)" = "$pin" ] || lead_put prompt "" prompt_generation ""
   if [ "$(lead_get prompt)" = pending ]; then
-    send_jarvis "$(lead_fresh_prompt "" "$2")" || { echo "$(date +%H:%M) still couldn't wake Jarvis after its clear; the events wait"; return 1; }
-    lead_put prompt ""; watch_log woke "$3"
+    send_jarvis "$(lead_fresh_prompt "" "$2")" || { echo "$(date +%H:%M) still couldn't wake Jarvis after its clear; the events wait"; return "$(wake_rc)"; }
+    lead_put prompt "" prompt_generation ""; watch_log woke "$3"
     echo "$(date +%H:%M) woke Jarvis after its clear:$2"
     return 0
   fi
   if lead_clearable "$1"; then
     lead_reset "$1" "$2" "$3"
-    case $? in 0) return 0 ;; 1) return 1 ;; esac
+    case $? in
+      0) return 0 ;;
+      1) [ "$(lead_get prompt)" != pending ] || lead_put prompt_generation "$pin"; return "$(wake_rc)" ;;
+    esac
   fi
-  send_jarvis "[jarvis watch]$2" || { echo "$(date +%H:%M) couldn't reach Jarvis; the events wait for the next tick"; return 1; }
+  send_jarvis "[jarvis watch]$2" || { echo "$(date +%H:%M) couldn't reach Jarvis; the events wait for the next tick"; return "$(wake_rc)"; }
   watch_log woke "$3"
   echo "$(date +%H:%M) woke Jarvis:$2"
+}
+
+wake_rc() { # the last send_jarvis's failure as watch_lead_wake returns it: a managed lead's overlay code, else 1
+  case "${JARVIS_SEND_RC:-1}" in 69|74|75|76) echo "$JARVIS_SEND_RC" ;; *) echo 1 ;; esac
 }
 
 watch_running() { # a `jarvis watch` loop for this checkout is alive

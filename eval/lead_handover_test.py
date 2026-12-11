@@ -35,6 +35,7 @@ import subprocess
 import sys
 import tempfile
 import termios
+import threading
 import time
 import unittest
 import unittest.mock
@@ -45,7 +46,7 @@ LIB = TPL / "handoffs/bin/lib"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(LIB))
 
-from jarvis_core import Die, context, lead_cli, lead_quota, lead_state, lead_supervisor  # noqa: E402
+from jarvis_core import Die, bridge, context, lead_cli, lead_quota, lead_state, lead_supervisor, pr_watch, procs, watch, watch_pending  # noqa: E402
 from jarvis_core.lead_quota import Settings  # noqa: E402
 from jarvis_core.lead_state import Busy, Conflict, StateError  # noqa: E402
 
@@ -2881,12 +2882,13 @@ class LeadHostTest(SupTemp):
         self.assertIn(worker, self.host_log(), "a worker's terminal still goes to the host")
 
         self.to_claude()
-        # the watcher's path keeps the overlay's exit code; jarvis send says why and exits 1
+        # the watcher's path and jarvis send both keep the overlay's exit code, and say why
         r = self.jv("_bridge", "host", "send", lead, "stale words", JARVIS_LEAD_EXPECT_GENERATION="1", **env)
         self.assertEqual(r.returncode, lead_cli.HOST_MOVED, r.stderr)
         r = self.jv("send", lead, "stale words", JARVIS_LEAD_EXPECT_GENERATION="1", **env)
-        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(r.returncode, lead_cli.HOST_MOVED, r.stderr)
         self.assertIn("[generation]", r.stderr)
+        self.assertIn("moved to a new generation", r.stderr)
         r = self.jv("send", lead, "fresh words", **env)
         self.assertEqual(r.returncode, 0, r.stderr)
         until(lambda: "fresh words" in (self.fake("in", 2) or ""), what="a send to generation 2")
@@ -2940,7 +2942,7 @@ class LeadHostTest(SupTemp):
                    'headless_send() { echo "HEADLESS send $*" >> "$FAKE_HOST_LOG"; }\n'
                    'headless_close() { echo "HEADLESS close $*" >> "$FAKE_HOST_LOG"; }\n')
         self.write(os.path.join(self.state, "runs", hl), "run: %s\nhost: headless\nstate: running\n" % hl)
-        for args, rc in [(("read", jl, "5"), lead_cli.HOST_GONE), (("send", jl, "hi"), 1),
+        for args, rc in [(("read", jl, "5"), lead_cli.HOST_GONE), (("send", jl, "hi"), lead_cli.HOST_GONE),
                          (("_bridge", "host", "send", jl, "hi"), lead_cli.HOST_GONE),
                          (("_bridge", "host", "send", jl, "--keys", "esc"), lead_cli.HOST_GONE),
                          (("_bridge", "host", "clear", jl), lead_cli.HOST_GONE), (("_bridge", "host", "close", jl), 1)]:
@@ -3015,6 +3017,515 @@ class LeadHostTest(SupTemp):
         self.assertFalse(os.path.exists(self.owner_file()))
         self.assertIsNone(lead_supervisor.read_info(self.state))
         self.assertFalse(os.path.exists(os.path.join(self.d, "prep.log")), "nothing started")
+
+
+class RecBridge:
+    """The watcher's bridge, recorded: each call with the generation it was pinned to
+    (JARVIS_LEAD_EXPECT_GENERATION in its environment). Sends pass; on_send runs first."""
+
+    def __init__(self, band="green"):
+        self.env, self.calls, self.band, self.on_send = {}, [], band, None
+
+    def _log(self, *call):
+        self.calls.append(call + (self.env.get(watch.EXPECT),))
+
+    def run(self, op, *args, timeout=None):
+        self._log(op, *args)
+        if op == "band":
+            return 0, "%s\tfake\n" % self.band, ""
+        if op == "watch-patterns":
+            return 0, "limit reached\0do you trust\0" "15\0" "0\0", ""
+        if op == "lead-wake" and self.on_send:
+            self.on_send()
+        return 0, "", ""
+
+    def host(self, op, *args, timeout=None):
+        self._log("host", op, *args)
+        if op == "send" and self.on_send:
+            self.on_send()
+        return 0, "", ""
+
+    def typed(self):
+        """Every call that types into or clears the lead: (op, its text or events, pin)."""
+        out = []
+        for c in self.calls:
+            if c[0] == "lead-wake":
+                out.append(("lead-wake", c[2], c[-1]))
+            elif c[0] == "host" and c[1] in ("send", "clear"):
+                out.append((c[1], c[3] if c[1] == "send" else "", c[-1]))
+        return out
+
+
+class WatchTemp(SupTemp):
+    """A throwaway checkout with the real bin/jarvis on a fake tmux, and the watcher's tick run
+    in-process: through the real bridge to the real supervisor (its fake CLI records what it
+    is typed), or through RecBridge. Events are handoffs; machine load stays out."""
+
+    LEAD = "%1"
+
+    def setUp(self):
+        super().setUp()
+        shutil.copytree(TPL / "handoffs", Path(self.root) / "handoffs", dirs_exist_ok=True)
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        self.jarvis = os.path.join(self.root, "handoffs/bin/jarvis")
+        self.bin = os.path.join(self.tmp, "hostbin")
+        self.write(os.path.join(self.bin, "tmux"), FAKE_HOST, 0o755)
+        self.hlog = os.path.join(self.tmp, "host.log")
+        self.write(os.path.join(self.root, "handoffs/jarvis.conf"),
+                   "JARVIS_HOST=tmux\nJARVIS_LEAD_AGENT=agy\nJARVIS_AGY_QUOTA_REFRESH_MIN=0\nJARVIS_WAKE_VERIFY_SEC=0\n")
+        self.write(self.open, "# Open\nJarvis session: %s · agy/gemini-4-neon-high\n## Running workers\n" % self.LEAD)
+        self.cfg = {"JARVIS_FASTPATH": "", "JARVIS_STALL_MIN": "15", "JARVIS_BUSY_STALL_MIN": "45", "JARVIS_BATCH_SEC": "0",
+                    "JARVIS_IDLE_MIN": "55", "JARVIS_WAKE_VERIFY_SEC": "0", "JARVIS_WATCH_SEC": "60", "JARVIS_STOP_GRACE": "0",
+                    "JARVIS_REAP": "1", "JARVIS_LEAD_AGENT": "agy", "JARVIS_LEAD_MODEL": "gemini-4-neon-high"}
+        self.n = 0
+
+    def wctx(self):
+        return context.Context(self.root, self.root, "handoffs/OPEN.md", "tmux", "lead", "", self.sjhome,
+                               os.path.join(self.tmp, "cc"), BASH, self.jarvis, self.root,
+                               os.path.join(self.root, "handoffs/bin/lib"), [], context.Config(self.cfg))
+
+    def real_bridge(self, ctx):
+        return bridge.Bridge(ctx, env={"PATH": self.bin + ":" + os.environ["PATH"], "HOME": self.tmp, "LC_ALL": "C",
+                                       "JARVIS_HOME": self.sjhome, "FAKE_HOST_LOG": self.hlog, "TMUX": "/nonexistent/tmux,1,0",
+                                       "TMUX_PANE": self.LEAD, "JARVIS_CORE_ENVKEYS": "JARVIS_HOME"})
+
+    def tick(self, br=None, pr=None):
+        ctx = self.wctx()
+        br = br or self.real_bridge(ctx)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
+                unittest.mock.patch.object(watch.machine, "watch_events", lambda *a, **k: []):
+            self.assertEqual(watch.watch_tick(ctx, br, watch.Patterns.load(br), pr=pr), 0)
+        return out.getvalue()
+
+    def handoff(self, name=None):
+        self.n += 1
+        name = name or "2026-12-10-00%02d-h%d.md" % (self.n, self.n)
+        self.write(os.path.join(self.root, "handoffs", name), "# h\nstatus: blocked\nbrief: handoffs/briefs/x.md\n")
+        return name
+
+    def jload(self, path):
+        with open(path) as f:
+            return json.load(f)
+
+    def text(self, path):
+        with open(path) as f:
+            return f.read()
+
+    def pend(self, key="events"):
+        return watch.pending_get(self.state, key)
+
+    def pending_bytes(self):
+        try:
+            with open(watch.pending_path(self.state), "rb") as f:
+                return f.read()
+        except FileNotFoundError:
+            return None
+
+    def log(self):
+        try:
+            with open(os.path.join(self.state, "watch.log")) as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    def typed_into(self, gen):
+        return self.fake("in", gen) or ""
+
+    def run_sup(self):
+        self.start_sup(terminal=self.LEAD, host="tmux")
+        self.wait_state(lambda d: d["phase"] == "active", "active")
+        until(lambda: "ready gen 1" in self.rpc("read")["text"], what="the screen tail")
+
+    def hand_over(self, rid):
+        """rid, opened already, through preparation to generation 2 (claude) accepting."""
+        self.assertTrue(self.rpc("prepare", request_id=rid, text="prepare the handover", idle=True)["sent"])
+        lead_state.update(self.state, lambda d: lead_state.mark_ready(d, rid, 1, "a" * 64, "b" * 64, time.time()))
+        self.assertTrue(self.rpc("handover", request_id=rid)["ok"])
+        self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2 accepted")
+
+    def archive(self, rid, name):
+        d = os.path.join(lead_state.archive_dir(self.state), rid)
+        return [os.path.join(d, n) for n in sorted(os.listdir(d)) if n.startswith(name)] if os.path.isdir(d) else []
+
+    def own_sup(self):
+        return {"pid": os.getpid(), "start": procs.lstart_of(os.getpid()), "boot_id": "c" * 32}
+
+    def owner(self, agent="agy", gen=1, sup=None):
+        """lead-owner.json with no supervisor process: this test's own PID stands in for a live one."""
+        model = "gemini-4-neon-high" if agent == "agy" else "claude-opus-5-5"
+        doc = lead_state.initial(self.root, self.open, "tmux", self.LEAD, sup or self.own_sup(),
+                                 lead_state.owner_tuple(agent, model, "", gen))
+        lead_state.create(self.state, doc)
+
+
+class WatchFenceTest(WatchTemp):
+    """watch.py's deliveries to a managed lead (2C-1): held while a handover is in flight, pinned
+    to the generation each tick read, the pending batch untouched by a failed or stale send,
+    old clear markers archived, and a wake that may have reached the outgoing lead noted."""
+
+    def test_events_during_a_handover_reach_the_new_lead_after_accept(self):
+        self.behave(gen2="accept")
+        self.run_sup()
+        first = self.handoff()
+        self.tick()
+        until(lambda: first in self.typed_into(1), what="a wake to generation 1")
+        self.assertIsNone(self.pending_bytes())
+        sent = self.jload(os.path.join(self.state, "lead-run", watch.SEND))
+        self.assertEqual((sent["generation"], sent["outcome"]), (1, "sent"))
+
+        rid = self.request()
+        a = self.handoff()
+        self.tick()
+        tok = watch.pending_token(self.state)
+        self.assertIn(a, self.pend())
+        b = self.handoff()
+        self.tick()
+        self.assertIn(b, self.pend(), "worker events keep collecting while held")
+        tok = watch.pending_token(self.state)
+        self.tick()
+        self.assertEqual(watch.pending_token(self.state), tok, "the hold alone never changes the token")
+        self.assertEqual(self.log().count("\tlead-hold\t"), 1, "logged once per request and phase")
+        r = subprocess.run([BASH, self.jarvis, "status"], cwd=self.root, text=True, stdin=subprocess.DEVNULL, capture_output=True,
+                           timeout=60, env={"PATH": self.bin + ":" + os.environ["PATH"], "HOME": self.tmp, "LC_ALL": "C",
+                                            "JARVIS_HOME": self.sjhome, "FAKE_HOST_LOG": self.hlog, "TMUX": "/nonexistent/tmux,1,0",
+                                            "TMUX_PANE": self.LEAD, "JARVIS_MODELS_REFRESH_H": "0"})
+        self.assertIn("held: phase preparing — they go to the lead once the handover ends", r.stdout, r.stdout + r.stderr)
+        self.assertTrue(self.archive(rid, watch.SEND), "the wake just before the request: archived for the successor")
+        self.assertEqual(self.jload(self.archive(rid, watch.SEND)[0])["generation"], 1)
+
+        self.hand_over(rid)
+        self.assertEqual(watch.pending_token(self.state), tok, "--accept acknowledged nothing")
+        self.tick()
+        until(lambda: b in self.typed_into(2), what="the held batch at generation 2")
+        got = self.typed_into(2)
+        self.assertIn(a, got)
+        self.assertIn("may have reached it", got, "the successor is told about the outgoing lead's last wake")
+        self.assertNotIn(a, self.typed_into(1), "nothing held went to the outgoing lead")
+        self.assertIsNone(self.pending_bytes())
+        self.assertEqual(self.jload(self.archive(rid, watch.SEND)[0])["told_generation"], 2)
+        c = self.handoff()
+        self.tick()
+        until(lambda: c in self.typed_into(2), what="the next wake")
+        self.assertEqual(self.typed_into(2).count("may have reached it"), 1, "told once")
+
+    def test_a_transition_ended_before_the_stop_resumes_the_source(self):
+        self.run_sup()
+        rid = self.request()
+        a = self.handoff()
+        self.tick()
+        self.assertNotIn(a, self.typed_into(1))
+        self.assertTrue(self.rpc("cancel", request_id=rid)["ok"])
+        self.wait_state(lambda d: d["phase"] == "active" and d["request"] is None, "the source active again")
+        self.tick()
+        until(lambda: a in self.typed_into(1), what="the batch at the source")
+        self.assertIsNone(self.pending_bytes())
+
+    def test_a_send_refused_just_before_the_write_leaves_pending_unchanged(self):
+        self.behave(gen2="accept")
+        self.run_sup()
+        ctx = self.wctx()
+        br = self.real_bridge(ctx)
+
+        def tick_then(change):
+            """A tick that read generation 1, with change made before its send."""
+            t = watch.Tick(ctx, br, watch.Patterns.load(br), watch.Settings(ctx))
+            self.assertEqual(t.read_lead().generation, 1)
+            name = self.handoff()
+            t.event("handoff handoffs/%s (blocked)" % name, "handoff")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                watch._settle(t, t.events, t.kinds, send=False)
+                before = self.pending_bytes()
+                change()
+                self.assertTrue(watch._settle(t, "", ""), "a delivery was tried")
+            self.assertEqual(self.pending_bytes(), before, "the refused send left watch.pending exactly as it was")
+            return name, out.getvalue()
+
+        rid = None
+
+        def open_request():
+            nonlocal rid
+            rid = self.request()
+        a, out = tick_then(open_request)  # preparing: the supervisor holds input (75)
+        self.assertIn("input is held", out)
+        self.assertNotIn(a, self.typed_into(1))
+        self.assertTrue(self.rpc("cancel", request_id=rid)["ok"])
+        self.wait_state(lambda d: d["phase"] == "active", "active")
+
+        b, out = tick_then(lambda: self.hand_over(self.request()))  # moved on to generation 2 (76)
+        self.assertIn("moved to a new generation", out)
+        time.sleep(0.3)
+        self.assertNotIn(b, self.typed_into(1) + (self.typed_into(2)))
+        self.tick()  # the next tick reads generation 2
+        until(lambda: b in self.typed_into(2), what="the batch at generation 2")
+        self.assertIn(a, self.typed_into(2))
+
+    def test_clear_markers_of_another_generation_are_archived_not_replayed(self):
+        self.behave(gen2="accept")
+        self.run_sup()
+        # agy (generation 1): a prompt owed after a clear recorded for no generation
+        self.write(os.path.join(self.state, "lead.state"), "prompt: pending\n")
+        a = self.handoff()
+        self.tick()
+        until(lambda: a in self.typed_into(1), what="the plain wake")
+        self.assertNotIn("Fresh session", self.typed_into(1), "the old prompt is never typed")
+        self.assertNotIn("prompt: pending", self.text(os.path.join(self.state, "lead.state")))
+        self.assertTrue([n for n in os.listdir(os.path.join(self.state, "lead-run")) if n.startswith("stale-clear.")])
+        # the same generation's owed prompt is sent as before
+        self.write(os.path.join(self.state, "lead.state"), "prompt: pending\nprompt_generation: 1\n")
+        b = self.handoff()
+        self.tick()
+        until(lambda: "Fresh session" in self.typed_into(1), what="the owed prompt")
+        self.assertIn(b, self.typed_into(1))
+
+        rid = self.request()
+        self.hand_over(rid)
+        marker = os.path.join(self.state, "claude-clear-pending")
+        self.write(marker, "70\n")
+        self.write(marker + ".generation", "1\n")  # the clear went to generation 1
+        c = self.handoff()
+        self.tick()
+        until(lambda: c in self.typed_into(2), what="a wake at generation 2")
+        self.assertNotIn("Fresh session", self.typed_into(2))
+        self.assertFalse(os.path.exists(marker))
+        arch = self.archive(rid, "stale-clear.")
+        self.assertEqual(len(arch), 1)
+        self.assertEqual(self.jload(arch[0])["generation"], "1")
+        self.write(marker, "70\n")
+        self.write(marker + ".generation", "2\n")
+        d = self.handoff()
+        self.tick()
+        until(lambda: "Fresh session: Jarvis was idle 70 min" in self.typed_into(2), what="this generation's owed prompt")
+        self.assertIn(d, self.typed_into(2))
+        self.assertFalse(os.path.exists(marker))
+
+    def test_no_clear_before_preparation(self):
+        self.behave(gen2="accept")
+        self.run_sup()
+        self.hand_over(self.request())
+        tp = os.path.join(self.root, "t.jsonl")
+        self.write(tp, "{}\n")
+        old = time.time() - 3 * 3600
+        os.utime(tp, (old, old))
+        self.write(os.path.join(self.state, "session.json"), json.dumps({"transcript_path": tp}))
+        rid = self.request(target={"agent": "agy", "model": "gemini-4-neon-high", "effort": ""})
+        a = self.handoff()
+        self.tick()
+        time.sleep(0.5)
+        self.assertNotIn("/clear", self.typed_into(2), "an idle lead preparing a handover is never cleared")
+        self.assertNotIn(a, self.typed_into(2))
+        self.assertFalse(os.path.exists(os.path.join(self.state, "claude-clear-pending")))
+        self.assertTrue(self.rpc("cancel", request_id=rid)["ok"])
+
+    def test_an_unknown_send_is_recorded_and_jarvis_send_says_so(self):
+        self.run_sup()
+        info_path = os.path.join(self.state, "lead-run", lead_supervisor.INFO)
+        with open(info_path) as f:
+            info = f.read()
+        mute = os.path.join(self.sjhome, "mute.sock")
+        srv = socket.socket(socket.AF_UNIX)
+        srv.bind(mute)
+        srv.listen(8)
+        srv.settimeout(0.2)
+        stop = []
+
+        def serve():  # takes each request and never answers
+            while not stop:
+                try:
+                    c, _ = srv.accept()
+                except OSError:
+                    continue
+                with contextlib.suppress(OSError):
+                    c.settimeout(2)
+                    c.recv(65536)
+                c.close()
+        th = threading.Thread(target=serve, daemon=True)
+        th.start()
+        try:
+            lead_state.write_atomic(info_path, json.dumps(dict(json.loads(info), socket=mute)).encode())
+            r = subprocess.run([BASH, self.jarvis, "send", self.LEAD, "hello"], cwd=self.root, text=True, stdin=subprocess.DEVNULL,
+                               capture_output=True, timeout=60,
+                               env={"PATH": self.bin + ":" + os.environ["PATH"], "HOME": self.tmp, "JARVIS_HOME": self.sjhome,
+                                    "LC_ALL": "C", "FAKE_HOST_LOG": self.hlog, "TMUX": "/nonexistent/tmux,1,0", "TMUX_PANE": self.LEAD,
+                                    "JARVIS_SEND_CHECK_SEC": "0"})
+            self.assertEqual(r.returncode, lead_cli.HOST_UNKNOWN, r.stderr)
+            self.assertIn("is unknown", r.stderr)
+            self.assertNotIn("nothing was sent", r.stderr)
+            a = self.handoff()
+            out = self.tick()
+            self.assertIn("whether it arrived is unknown", out)
+            self.assertIn(a, self.pend(), "the batch stays")
+            sent = self.jload(os.path.join(self.state, "lead-run", watch.SEND))
+            self.assertEqual((sent["generation"], sent["outcome"]), (1, "unknown"))
+            self.assertIn("\twake-unknown\t", self.log())
+        finally:
+            lead_state.write_atomic(info_path, info.encode())
+            stop.append(1)
+            th.join(5)
+            srv.close()
+        self.tick()
+        until(lambda: a in self.typed_into(1), what="the batch again")
+        self.assertIn("may already have arrived", self.typed_into(1), "marked as a possible repeat, never as unsent")
+        self.assertIsNone(self.pending_bytes())
+
+
+class WatchHoldTest(WatchTemp):
+    """The hold and the pin through RecBridge, the owner state written directly (this test's
+    own PID stands in for a live supervisor): every held phase holds both the plain and the
+    PR batch with the token unchanged; PR rules after accept; legacy leads unchanged."""
+
+    PR = {"JARVIS_PR_POLL_MIN": "1", "JARVIS_PR_REPO": "github.com/o/r", "JARVIS_GH_BIN": "/nonexistent/gh",
+          "JARVIS_PR_WARM_SEC": "0", "JARVIS_PR_COLD_SEC": "0"}
+
+    def outbox(self, *nums, rev="0123456789abcdef", seq=0):
+        st = pr_watch.load_state(self.state) or pr_watch.new_state("github.com/o/r")
+        now = int(time.time())
+        for i, n in enumerate(nums):
+            st["outbox"].append({"id": hashlib.sha256(("%d %s" % (n, rev)).encode()).hexdigest(), "seq": seq + i + 1,
+                                 "repo": "github.com/o/r", "number": n, "kind": "pr-opened", "object_id": n, "revision": rev,
+                                 "first_at": now - 60, "last_at": now - 60, "head_sha": "c" * 40, "count": 1})
+        pr_watch.save_state(self.state, st)
+
+    def pr(self):
+        state = self.state
+
+        class Idle:  # polling on, no slice due: the saved state drains as it is
+            sync, enabled = False, True
+
+            def collect(self, queued):
+                return pr_watch.load_state(state)
+
+            def submit(self):
+                pass
+        return Idle()
+
+    def phase(self, phase, agent="agy"):
+        """lead-owner.json in phase, its source agent generation 1."""
+        self.owner(agent)
+        tgt = {"agent": "agy", "model": "gemini-4-neon-high", "effort": ""} if agent == "claude" else target_claude()
+        rid = lead_state.new_id()
+        lead_state.update(self.state, lambda d: lead_state.open_request(d, tgt, "zero" if phase != "preparing" else "low-7d",
+                                                                        phase != "preparing", {}, time.time(), 120, rid=rid))
+        if phase in ("starting", "failed"):
+            lead_state.update(self.state, lambda d: lead_state.begin_start(d, rid))
+        if phase == "failed":
+            lead_state.update(self.state, lambda d: lead_state.fail(d, rid, "launch failed"))
+        self.assertEqual(lead_state.load(self.state)["phase"], phase)
+        return rid
+
+    def accept(self, rid, gen=2):
+        lead_state.update(self.state, lambda d: lead_state.mark_launch_attempted(d, rid))
+        lead_state.update(self.state, lambda d: lead_state.accept(d, rid, gen, None, time.time())[0])
+
+    def test_every_held_phase_holds_both_paths(self):
+        self.cfg.update(self.PR)
+        for agent in ("agy", "claude"):
+            for phase in ("preparing", "quiescing", "starting", "failed"):
+                with self.subTest(agent=agent, phase=phase):
+                    shutil.rmtree(self.state, ignore_errors=True)
+                    os.makedirs(self.state)
+                    self.cfg["JARVIS_LEAD_AGENT"] = agent
+                    if agent == "claude":  # idle three hours: a clear would be due
+                        tp = os.path.join(self.root, "t.jsonl")
+                        self.write(tp, "{}\n")
+                        os.utime(tp, (time.time() - 3 * 3600,) * 2)
+                        self.write(os.path.join(self.state, "session.json"), json.dumps({"transcript_path": tp}))
+                    self.phase(phase, agent)
+                    br = RecBridge()
+                    self.handoff()
+                    self.tick(br)  # the plain batch
+                    tok = watch.pending_token(self.state)
+                    self.tick(br)
+                    self.assertEqual(watch.pending_token(self.state), tok)
+                    self.outbox(1)
+                    self.tick(br, self.pr())  # the PR alert joins: collection goes on
+                    self.assertIn("pr-opened", self.pend("kinds"))
+                    tok = watch.pending_token(self.state)
+                    meta = watch_pending.read(self.state).meta
+                    self.tick(br, self.pr())
+                    self.assertEqual(watch.pending_token(self.state), tok, "the token unchanged by the hold")
+                    self.assertEqual(watch_pending.read(self.state).meta, meta, "nor the PR rules' hold and due time")
+                    self.assertEqual(br.typed(), [], "nothing typed, nothing cleared")
+                    self.assertEqual(self.log().count("\tlead-hold\t"), 1)
+
+    def test_prs_after_accept_keep_their_rules(self):
+        self.cfg.update(self.PR)
+        rid = self.phase("starting")
+        br = RecBridge(band="red")
+        self.outbox(1)
+        self.tick(br, self.pr())
+        tok = watch.pending_token(self.state)
+        a = self.handoff()
+        self.tick(br, self.pr())
+        self.assertEqual(br.typed(), [])
+        tok = watch.pending_token(self.state)
+        self.accept(rid)
+        self.assertEqual(watch.pending_token(self.state), tok, "--accept never acknowledges PR alerts")
+        self.cfg["JARVIS_LEAD_AGENT"] = "agy"  # the primary; the effective lead is claude generation 2
+        self.tick(br, self.pr())
+        typed = br.typed()
+        self.assertEqual(len(typed), 1)
+        self.assertIn(a, typed[0][1], "urgent first in red")
+        self.assertNotIn("PR github.com/o/r#1", typed[0][1], "the PR alert stays in red")
+        self.assertEqual(typed[0][2], "2", "pinned to the new lead's generation")
+        self.assertEqual(self.pend("kinds"), " pr-opened")
+        self.tick(br, self.pr())
+        self.assertEqual(len(br.typed()), 1, "a PR-only batch stays held in red")
+        self.assertIn("\tpr-hold\tred", self.log())
+        br.band = "green"
+        late = []
+
+        def revise():  # a later revision of the same PR arrives while the wake is sent
+            if not late:
+                late.append(1)
+                self.outbox(1, rev="fedcba9876543210", seq=10)
+        br.on_send = revise
+        self.tick(br, self.pr())
+        self.assertEqual(len(br.typed()), 2)
+        self.assertIn("PR github.com/o/r#1 opened", br.typed()[1][1])
+        later = [r for r in pr_watch.load_state(self.state)["outbox"] if r["revision"] == "fedcba9876543210"]
+        self.assertEqual(len(later), 1, "retirement took exactly what was sent, never the later revision")
+        br.band = "red"
+        self.tick(br, self.pr())
+        self.assertEqual(self.pend("kinds"), " pr-opened", "the later revision waits in the batch")
+
+    def test_disabled_pr_polling_stays_disabled(self):
+        self.cfg.update(self.PR)
+        rid = self.phase("preparing")
+        br = RecBridge()
+        self.outbox(1)
+        self.tick(br, self.pr())
+        self.cfg["JARVIS_PR_POLL_MIN"] = "0"
+        lead_state.update(self.state, lambda d: lead_state.begin_quiesce(d, rid))
+        lead_state.update(self.state, lambda d: lead_state.begin_start(d, rid))
+        self.accept(rid)
+        self.tick(br)
+        self.assertEqual(br.typed(), [], "a PR-only batch with polling off: still held")
+        self.assertIn("\tpr-hold\tpolling-off", self.log())
+        a = self.handoff()
+        self.tick(br)
+        self.assertEqual(len(br.typed()), 1)
+        self.assertIn(a, br.typed()[0][1])
+        self.assertNotIn("PR github.com", br.typed()[0][1], "urgent only with polling off")
+
+    def test_no_owner_and_a_stale_owner_are_the_legacy_lead(self):
+        br = RecBridge()
+        a = self.handoff()
+        self.tick(br)
+        self.assertEqual([(op, pin) for op, _, pin in br.typed()], [("lead-wake", None)], "no owner state: unpinned, as before")
+        self.assertIn(a, br.typed()[0][1])
+        self.assertFalse(os.path.exists(os.path.join(self.state, "lead-run", watch.SEND)), "nothing recorded for a legacy lead")
+        dead = {"pid": 4242, "start": "Thu_Jan_15_08:00:00_2027", "boot_id": "d" * 32}
+        self.owner("claude", gen=3, sup=dead)  # active, its supervisor gone: stale
+        lead_state.update(self.state, lambda d: lead_state.release(d, "d" * 32))
+        br = RecBridge()
+        b = self.handoff()
+        self.tick(br)
+        self.assertEqual([(op, pin) for op, _, pin in br.typed()], [("lead-wake", None)],
+                         "a stale owner: jarvis.conf's agy, legacy wake, no pin")
+        self.assertIn(b, br.typed()[0][1])
+        self.assertNotIn("lead-hold", self.log())
 
 
 class SectionsTest(unittest.TestCase):

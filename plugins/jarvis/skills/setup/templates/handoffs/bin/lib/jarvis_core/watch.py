@@ -8,6 +8,7 @@ loop built on them.
   pkg_stamps                               the core's files, so a watcher sees an upgrade
   watch_tick                               one pass: handoffs, workers' screens and events, the batch
   deliver / send_jarvis                    the batch typed into Jarvis, counted only once it arrived
+  Lead                                     a managed lead as one tick sees it: the hold and the generation pin
   cmd_watch                                jarvis watch: the loop, --once, --start, --stop, --ack, --pr-status
   PrLoop / _pr_*                           opt-in PR polling (pr_watch.py) and PR alerts' wake rules (watch_pending.py)
 
@@ -19,6 +20,7 @@ import concurrent.futures
 import contextlib
 import copy
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -26,7 +28,7 @@ import sys
 import time
 import traceback
 
-from jarvis_core import Die, bridge, budget, caps, cksum, fsutil, handoff, logs, machine, openmd, procs, pr_watch, prompt_guard, records, runs, textio, watch_pending
+from jarvis_core import Die, bridge, budget, caps, cksum, context, fsutil, handoff, lead_state, logs, machine, openmd, procs, pr_watch, prompt_guard, records, runs, textio, watch_pending
 from jarvis_core.locks import MkdirLock
 
 NON_HANDOFFS = ("OPEN.md", "OPEN.*.md", "OPEN-*.md", "TEMPLATE.md", "JARVIS.md", "LESSONS.md", "NOTES.md")
@@ -439,6 +441,15 @@ class Tick:
         self.events = ""
         self.kinds = ""
         self.done = set()  # running lines whose worker is through (ended, limited, exited): PR alerts needn't wait on them
+        self._lead = None
+
+    def read_lead(self):
+        """The lead as this tick sees it (Lead): read once, the first time it is asked for."""
+        if self._lead is None:
+            self._lead = Lead(self.ctx)
+        return self._lead
+
+    lead = property(read_lead)
 
     def has(self, key):
         return key in self.seen
@@ -980,40 +991,63 @@ def send_jarvis(ctx, br, term, text):
     JARVIS_WAKE_VERIFY_SEC (an agent that took the text redraws). A screen that can't be read
     (or a headless run) has only the send's status; 0 disables the check. Not delivered: False,
     logged once as wake-failed, and never typed again in this call."""
+    return _send(ctx, br, term, text) == 0
+
+
+def _send(ctx, br, term, text):
+    """send_jarvis's answer as an exit code: 0 delivered, else the send's own (a managed lead's
+    overlay says 69, 74, 75 or 76: lead_cli's HOST_*), or 1 for a screen that didn't change."""
     sec = ctx.config.raw("JARVIS_WAKE_VERIFY_SEC", "") or ""
     if not _DIGITS.fullmatch(sec) or runs.hl_is(ctx, term):
         sec = "0"
     before = ""
     if sec != "0":
         before = _subst(br.host("read", term, "40")[1])
-    if br.host("send", term, text)[0] != 0:
+    rc = br.host("send", term, text)[0]
+    if rc != 0:
         logs.watch_log(ctx.state, "wake-failed", "send")
-        return False
+        return rc
     if not before:
-        return True
+        return 0
     for _ in range(int(sec) * 2):
         time.sleep(0.5)
         after = _subst(br.host("read", term, "40")[1])
         if after and after != before:
-            return True
+            return 0
     logs.watch_log(ctx.state, "wake-failed", "unchanged")
     _say("%s sent to Jarvis (%s), but its screen hasn't changed in %ss: the wake didn't arrive" % (_hm(), term, sec))
-    return False
+    return 1
 
 
 def deliver(t, term, events, kinds):
     """The due batch to Jarvis: True once delivered (the caller drops watch.pending), False
-    when it stays for a later tick. A non-Claude Jarvis goes through lead.sh's wake (lead-wake);
-    a Claude one idle past JARVIS_IDLE_MIN is cleared first, and a clear whose fresh prompt
-    didn't arrive (claude-clear-pending holds the idle minutes) sends only the prompt again."""
-    ctx, br = t.ctx, t.br
+    when it stays for a later tick. A managed lead's sends and its /clear are pinned to the
+    generation this tick read (Lead), so none crosses into a new one; what the lead should
+    know about an earlier wake rides along as a note (the batch itself is unchanged)."""
+    lead = t.lead
+    text = events + lead.notes()
+    with _pinned(t.br, lead.generation):
+        rc = _deliver(t, term, text, kinds)
+    lead.sent(t, rc, text)
+    return rc == 0
+
+
+def _deliver(t, term, events, kinds):
+    """deliver's exit code: 0 delivered, else why not (_send's). A non-Claude Jarvis goes
+    through lead.sh's wake (lead-wake); a Claude one idle past JARVIS_IDLE_MIN is cleared
+    first, and a clear whose fresh prompt didn't arrive (claude-clear-pending holds the idle
+    minutes) sends only the prompt again: to the generation that was cleared, never another."""
+    ctx, br, lead = t.ctx, t.br, t.lead
     idle = jarvis_idle_min(ctx)
     if not caps.lead_is_claude(ctx):
         # a non-Claude Jarvis: its own clear command, and a failed send keeps the batch
+        lead.stale_prompt(t)
         rc, out, err = br.run("lead-wake", idle, events, kinds)
         _relay(out, err)
-        return rc == 0
+        return rc
     marker = os.path.join(ctx.state, "claude-clear-pending")
+    if os.path.isfile(marker):
+        lead.stale_marker(t, marker)
     if os.path.isfile(marker) or (idle and int(idle) >= t.cfg.idle_min):
         if os.path.isfile(marker):
             idle = _scr_get(marker)
@@ -1021,32 +1055,262 @@ def deliver(t, term, events, kinds):
             if t.pat.has_clear:
                 rc, out, err = br.host("clear", term)
                 _relay(out, err)
-                ok = rc == 0
-                if ok:
+                if rc == 0:
                     time.sleep(5)
             else:
-                ok = send_jarvis(ctx, br, term, "/clear")
-                if ok:
+                rc = _send(ctx, br, term, "/clear")
+                if rc == 0:
                     time.sleep(3)
-            if not ok:
+            if rc != 0:
                 _say("%s couldn't clear Jarvis; the events wait for the next tick" % _hm())
-                return False
+                return rc
+            lead.mark_clear(marker)
             _scr_put(marker, idle)
-        if not send_jarvis(ctx, br, term, "[jarvis watch] Fresh session: Jarvis was idle %s min, so its cache had expired. You are Jarvis — "
-                           "use the jarvis:run skill, read handoffs/JARVIS.md and %s, run handoffs/bin/jarvis status, then handle:%s"
-                           % (idle, _open_name(ctx), events)):
+        rc = _send(ctx, br, term, "[jarvis watch] Fresh session: Jarvis was idle %s min, so its cache had expired. You are Jarvis — "
+                   "use the jarvis:run skill, read handoffs/JARVIS.md and %s, run handoffs/bin/jarvis status, then handle:%s"
+                   % (idle, _open_name(ctx), events))
+        if rc != 0:
             _say("%s cleared Jarvis but couldn't wake it; the prompt goes again next tick" % _hm())
-            return False
-        with contextlib.suppress(OSError):
-            os.unlink(marker)
+            return rc
+        for f in (marker, marker + CLEAR_GEN):
+            with contextlib.suppress(OSError):
+                os.unlink(f)
         t.log("cleared", kinds)
         _say("%s cleared Jarvis (idle %s min) and woke it:%s" % (_hm(), idle, events))
-        return True
-    if not send_jarvis(ctx, br, term, "[jarvis watch]" + events):
+        return 0
+    rc = _send(ctx, br, term, "[jarvis watch]" + events)
+    if rc != 0:
         _say("%s couldn't verify/reach Jarvis; the events wait for the next tick" % _hm())
-        return False
+        return rc
     t.log("woke", kinds)
     _say("%s woke Jarvis:%s" % (_hm(), events))
+    return 0
+
+
+# ---------------------------------------------------------------- a managed lead: hold and pin
+
+EXPECT = "JARVIS_LEAD_EXPECT_GENERATION"  # lead_cli's pin: the supervisor refuses a send once the lead moved past it
+HOST_GONE, HOST_UNKNOWN, HOST_HELD, HOST_MOVED = 69, 74, 75, 76  # lead_cli's exit codes for host ops on the lead
+RUN_DIR = "lead-run"            # lead_supervisor.RUN_DIR
+SEND = "watch-send.json"        # lead-run/: the last wake of a managed lead; handovers/<id>/: one the outgoing lead may have got
+CLEAR_GEN = ".generation"       # claude-clear-pending.generation: the generation the watcher's /clear went to
+JUST_BEFORE_SEC = 120           # a wake this close before a handover opened may not have been handled before it
+_RC_SAY = {HOST_GONE: "no lead supervisor runs it", HOST_HELD: "its input is held (a handover in flight, or it is busy)",
+           HOST_MOVED: "it moved to a new generation since this tick read it",
+           HOST_UNKNOWN: "its supervisor took the text but never answered, so whether it arrived is unknown"}
+
+
+@contextlib.contextmanager
+def _pinned(br, gen):
+    """The bridge's calls in this block carry JARVIS_LEAD_EXPECT_GENERATION=gen (none for None)."""
+    env = getattr(br, "env", None)
+    if gen is None or env is None:
+        yield
+        return
+    old = env.get(EXPECT)
+    env[EXPECT] = str(gen)
+    try:
+        yield
+    finally:
+        if old is None:
+            env.pop(EXPECT, None)
+        else:
+            env[EXPECT] = old
+
+
+def _at(rec):
+    v = rec.get("at")
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+
+
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            v = json.loads(fh.read(64 * 1024))
+    except (OSError, ValueError):
+        return None
+    return v if isinstance(v, dict) else None
+
+
+def _private(path):
+    """path as a 0700 directory that is no symlink; False when it can't be."""
+    try:
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        return not os.path.islink(path) and os.path.isdir(path)
+    except OSError:
+        return False
+
+
+def _write_json(path, doc):
+    if _private(os.path.dirname(path)):
+        with contextlib.suppress(OSError, lead_state.StateError):
+            lead_state.write_atomic(path, json.dumps(doc, sort_keys=True).encode("utf-8") + b"\n")
+
+
+class Lead:
+    """The lead as one tick sees it, lead-owner.json read once (context.effective_lead).
+    managed: the owner state rules. generation: what every send and /clear this tick is
+    pinned to (None: unmanaged, or nothing may be sent). hold: why nothing goes to Jarvis
+    now, None when deliveries go: a handover preparing, quiescing or starting, one failed
+    with no owner, or an owner state that can't be trusted. Pending events stay as they are
+    and go to whoever owns the lead when it ends (the new lead after --accept, the source
+    after a transition that ended before it was stopped). A stale owner (active, its
+    supervisor gone) is unmanaged here, as the hooks and the host overlay have it."""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+        eff = context.effective_lead(ctx)
+        src = eff["source"]
+        self.managed = src in ("runtime", "unavailable", "invalid")
+        self.generation = eff["generation"] if src == "runtime" and eff["deliver"] else None
+        self.doc = None
+        if self.managed and src != "invalid":
+            with contextlib.suppress(lead_state.StateError):
+                self.doc = lead_state.load(ctx.state)
+        self.hold, self.hold_key = None, ""
+        if self.managed and not eff["deliver"]:
+            req = (self.doc or {}).get("request") or {}
+            self.hold = "handover %s %s" % (req["id"], eff["phase"]) if req.get("id") else (eff.get("reason") or src)
+            self.hold_key = "%s %s" % (req.get("id") or "-", eff.get("phase") or src)
+        self.run = os.path.join(ctx.state, RUN_DIR)
+        if self.managed:
+            self._archive_send()
+
+    def _archive_send(self):
+        """The last wake went to a generation now handing over (or handed over): it may have
+        reached that lead too late for it to act, so it goes into the handover's archive
+        (handovers/<id>/watch-send.json: generation, content hash, time), once, for the
+        successor to be told. Only a wake sent JUST_BEFORE_SEC before the request opened, or
+        later, or one whose outcome is unknown."""
+        rec = _read_json(os.path.join(self.run, SEND))
+        doc = self.doc
+        if not rec or rec.get("archived") or doc is None:
+            return
+        req, act = doc["request"], doc["active"]
+        rid = created = None
+        if req and req["source"]["generation"] == rec.get("generation"):
+            rid, created = req["id"], req["created_at"]
+        elif act and act["generation"] != rec.get("generation"):
+            rid = act.get("request_id")
+            if rid:
+                created = (_read_json(os.path.join(lead_state.archive_dir(self.ctx.state), rid, "request.json")) or {}).get("created_at")
+        else:
+            return  # the current generation's own wake: nothing to tell anyone
+        if rid and (rec.get("outcome") == "unknown" or not isinstance(created, (int, float))
+                    or _at(rec) >= created - JUST_BEFORE_SEC):
+            path = os.path.join(lead_state.archive_dir(self.ctx.state), rid, SEND)
+            if not os.path.lexists(path):
+                _write_json(path, dict(rec, request_id=rid))
+        _write_json(os.path.join(self.run, SEND), dict(rec, archived=rid or "-"))
+
+    def notes(self):
+        """What the lead should know about earlier wakes, as event lines: the last one to this
+        generation went unanswered (so this may repeat it), or one sent to the lead it took
+        over from may have reached that lead just before the handover froze."""
+        if self.generation is None:
+            return ""
+        out = ""
+        rec = _read_json(os.path.join(self.run, SEND))
+        if rec and rec.get("generation") == self.generation and rec.get("outcome") == "unknown":
+            out += " note: the watcher's last wake (%s) got no answer, so it may already have arrived: these alerts may repeat it;" \
+                % time.strftime("%H:%M", time.localtime(_at(rec)))
+        old = self._handed()
+        if old:
+            out += (" note: a watcher wake sent to the outgoing lead (generation %s, %s, sha256 %s) just before handover %s "
+                    "froze may have reached it: reconcile what it asked before redoing it;"
+                    % (old.get("generation"), time.strftime("%H:%M", time.localtime(_at(old))),
+                       str(old.get("sha256", ""))[:12], old.get("request_id")))
+        return out
+
+    def _handed(self):
+        act = (self.doc or {}).get("active") or {}
+        rid = act.get("request_id")
+        if not rid or act.get("generation") != self.generation:
+            return None
+        old = _read_json(os.path.join(lead_state.archive_dir(self.ctx.state), rid, SEND))
+        return old if old and not old.get("told_generation") else None
+
+    def sent(self, t, rc, text):
+        """After a delivery to a managed lead: its record (lead-run/watch-send.json), and why not."""
+        if self.generation is None:
+            return
+        if rc in (0, HOST_UNKNOWN):
+            _write_json(os.path.join(self.run, SEND), {"generation": self.generation, "at": _now(),
+                                                       "sha256": hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest(),
+                                                       "outcome": "sent" if rc == 0 else "unknown"})
+        if rc == 0:
+            old = self._handed()
+            if old:
+                rid = old.get("request_id")
+                _write_json(os.path.join(lead_state.archive_dir(self.ctx.state), rid, SEND),
+                            dict(old, told_generation=self.generation, told_at=_now()))
+        elif rc in _RC_SAY:
+            if rc == HOST_UNKNOWN:
+                t.log("wake-unknown", str(self.generation))
+            _say("%s the managed lead (generation %d): %s; the alerts stay as they are%s"
+                 % (_hm(), self.generation, _RC_SAY[rc], ", and go again marked as a possible repeat" if rc == HOST_UNKNOWN else ""))
+
+    def mark_clear(self, marker):
+        """The /clear just went to this generation: claude-clear-pending's generation beside it."""
+        g = marker + CLEAR_GEN
+        if self.generation is None:
+            with contextlib.suppress(OSError):
+                os.unlink(g)
+        else:
+            _scr_put(g, str(self.generation))
+
+    def _stale(self, gen):
+        return (gen or "") != ("" if self.generation is None else str(self.generation))
+
+    def stale_marker(self, t, marker):
+        """A Claude lead's clear-pending marker from another generation (or none recorded while
+        the lead is managed): archived and removed, its fresh prompt never sent to this lead."""
+        gen = _scr_get(marker + CLEAR_GEN)
+        if not self._stale(gen):
+            return
+        self._archive_clear(t, {"kind": "claude-clear-pending", "generation": gen, "idle": _scr_get(marker)})
+        for f in (marker, marker + CLEAR_GEN):
+            with contextlib.suppress(OSError):
+                os.unlink(f)
+
+    def stale_prompt(self, t):
+        """A non-Claude lead's lead.state "prompt: pending" from another generation: archived
+        here; lib/watch.sh's watch_lead_wake drops it by the same rule and never types it."""
+        try:
+            lines = textio.read_lines(os.path.join(self.ctx.state, "lead.state"))
+        except OSError:
+            return
+        gen = records.value_of(lines, "prompt_generation") or ""
+        if records.value_of(lines, "prompt") == "pending" and self._stale(gen):
+            self._archive_clear(t, {"kind": "lead.state prompt pending", "generation": gen})
+
+    def _archive_clear(self, t, what):
+        act = (self.doc or {}).get("active") or {}
+        req = (self.doc or {}).get("request") or {}
+        rid = act.get("request_id") or req.get("id")
+        d = os.path.join(lead_state.archive_dir(self.ctx.state), rid) if rid else self.run
+        _write_json(os.path.join(d, "stale-clear.%d.json" % int(time.time() * 1000)),
+                    dict(what, current_generation=self.generation, archived_at=_now()))
+        t.log("clear-archived", what["generation"] or "-")
+        _say("%s an earlier clear of Jarvis (generation %s) was for another lead: archived, its prompt not sent to this one"
+             % (_hm(), what["generation"] or "unknown"))
+
+
+def lead_held(t, new):
+    """A managed lead's transition holds every delivery: True while it does. Nothing is typed
+    and nothing in watch.pending changes (its token included); said and logged once per
+    request and phase."""
+    lead = t.lead
+    if lead.hold is None:
+        return False
+    key = "lead-hold %s" % lead.hold_key
+    if not t.has(key):
+        t.add(key)
+        t.log("lead-hold", lead.hold_key.split(" ")[-1])
+        _say("%s alerts held for Jarvis: %s; they go to the lead once the handover ends (jarvis handover --status)"
+             % (_hm(), lead.hold))
+    elif new:
+        _say("%s held for the handover:%s" % (_hm(), new))
     return True
 
 
@@ -1101,6 +1365,9 @@ def watch_tick(ctx, br=None, pat=None, settings=None, pr=None):
         term = openmd.jarvis_terminal(ctx.open)
         if term:
             _relay(*br.run("lead-watch", term)[1:])
+    # the lead as this tick sees it, read once here: a transition holds every delivery below and
+    # every send is pinned to its generation. 2C-2's handover decision goes here.
+    t.read_lead()
     tried = _settle(t, t.events, t.kinds, pr)
     if pr is not None:
         if pr.sync:
@@ -1147,6 +1414,8 @@ def _settle(t, new, new_kinds, pr=None, send=True):
     # jarvis status until the lead acknowledges it (watch --ack), logged once per revision
     if openmd.jarvis_external(ctx.open) or (ctx.host == "headless" and not openmd.jarvis_terminal(ctx.open)):
         _external(t)
+        return False
+    if lead_held(t, new):
         return False
     now = _now()
     if now - int(opened) < t.cfg.batch_sec:
@@ -1270,6 +1539,8 @@ def _pr_deliver(t, new, pr):
         return False
     if external:
         _external(t)
+        return False
+    if lead_held(t, new):  # before the PR rules: their hold and due time stay as they were
         return False
     now, conf = _now(), cfg.pr
     polling = conf.enabled and (pr is None or pr.enabled)
