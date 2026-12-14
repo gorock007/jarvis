@@ -12,6 +12,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -24,7 +26,9 @@ import unittest
 sys.dont_write_bytecode = True
 
 HERE = Path(__file__).resolve().parent
-SCRIPT = HERE.parent / "plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-ui.py"
+TEMPLATES = HERE.parent / "plugins/jarvis/skills/setup/templates"
+SCRIPT = TEMPLATES / "handoffs/bin/jarvis-ui.py"
+BASH = os.environ.get("CORE_TEST_BASH") or shutil.which("bash") or "/bin/bash"
 
 
 def _load_ui_module():
@@ -899,6 +903,329 @@ class TestXSSSafety(unittest.TestCase):
         self.assertIn("data-ask-merge=", html_src)
         self.assertIn("Sent — waiting for Jarvis…", html_src)
         self.assertIn("watcher updates", html_src)
+
+
+class TestJarvisUICliAndLead(unittest.TestCase):
+    _STRIP_ENV = (
+        "CLAUDECODE",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "ANTIGRAVITY_AGENT",
+        "OPENCODE",
+        "CODEX_THREAD_ID",
+        "CODEX_SHELL",
+        "JARVIS_LEAD_GENERATION",
+        "JARVIS_ROLE",
+        "JARVIS_BRIEF",
+        "JARVIS_RUN",
+        "JARVIS_HOST",
+        "JARVIS_UI",
+        "JARVIS_REX_BIN",
+        "JARVIS_OWNER",
+        "JARVIS_OPEN",
+        "REX_BLOCK",
+        "REX_BIN",
+        "SUPERSET_WORKSPACE_ID",
+        "SUPERSET_TERMINAL_ID",
+        "ULTRON_SESSION_ID",
+        "TMUX",
+        "TMUX_PANE",
+    )
+
+    def _make_repo(self, td: str):
+        root = Path(td)
+        repo = root / "repo"
+        bin_dir = root / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        repo.mkdir(parents=True, exist_ok=True)
+
+        shutil.copytree(
+            TEMPLATES / "handoffs",
+            repo / "handoffs",
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+        conf_txt = (TEMPLATES / "handoffs/jarvis.conf").read_text(encoding="utf-8")
+        conf_txt = (
+            conf_txt.replace("{{MAX_CLAUDE}}", "unlimited")
+            .replace("{{AMBER}}", "50")
+            .replace("{{RED}}", "75")
+        )
+        _write(repo / "handoffs/jarvis.conf", conf_txt)
+        _write(repo / "handoffs/skills/jarvis-run/SKILL.md", "# jarvis-run skill\n")
+
+        for name in ("jarvis", "jarvis-lock.pl", "jarvis-headless.py", "jarvis-ui.py"):
+            p = repo / "handoffs/bin" / name
+            if p.exists():
+                os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
+
+        rex_log = root / "rex-calls.jsonl"
+        codex_log = root / "codex-calls.jsonl"
+
+        fake_rex = bin_dir / "rex"
+        _write(
+            fake_rex,
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            f"with open({str(rex_log)!r}, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "if len(sys.argv) >= 3 and sys.argv[1] == 'block' and sys.argv[2] == 'ls':\n"
+            "    print('{\"blocks\":[]}')\n"
+            "    sys.exit(0)\n"
+            "if os.environ.get('FAKE_REX_FAIL') == '1' and len(sys.argv) >= 3 and sys.argv[1] == 'do':\n"
+            "    sys.stderr.write('rex unavailable\\n')\n"
+            "    sys.exit(2)\n",
+        )
+        os.chmod(fake_rex, os.stat(fake_rex).st_mode | stat.S_IXUSR)
+
+        fake_codex = bin_dir / "codex"
+        _write(
+            fake_codex,
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            f"with open({str(codex_log)!r}, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps({'argv': sys.argv[1:], 'role': os.environ.get('JARVIS_ROLE')}) + '\\n')\n",
+        )
+        os.chmod(fake_codex, os.stat(fake_codex).st_mode | stat.S_IXUSR)
+
+        git_env = {
+            **os.environ,
+            "HOME": str(root / "home"),
+            "GIT_AUTHOR_NAME": "test",
+            "GIT_AUTHOR_EMAIL": "test@example.invalid",
+            "GIT_COMMITTER_NAME": "test",
+            "GIT_COMMITTER_EMAIL": "test@example.invalid",
+        }
+        subprocess.run(["git", "init", "-q"], cwd=str(repo), env=git_env, check=True)
+        subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "init"], cwd=str(repo), env=git_env, check=True)
+
+        base_env = {k: v for k, v in os.environ.items() if k not in self._STRIP_ENV}
+        base_env.update({
+            "HOME": str(root / "home"),
+            "JARVIS_HOME": str(root / "jh"),
+            "CLAUDE_CONFIG_DIR": str(root / "cc"),
+            "PATH": str(bin_dir) + os.pathsep + base_env.get("PATH", ""),
+        })
+        return repo, base_env, rex_log, codex_log
+
+    def _run_jarvis(self, repo: Path, env: dict, *args: str, extra_env=None):
+        run_env = dict(env)
+        if extra_env:
+            run_env.update(extra_env)
+        return subprocess.run(
+            [BASH, str(repo / "handoffs/bin/jarvis"), *args],
+            cwd=str(repo),
+            env=run_env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+
+    def _force_cleanup_ui(self, repo: Path, env: dict):
+        try:
+            self._run_jarvis(repo, env, "ui", "--stop")
+        except Exception:
+            pass
+        pid_file = repo / "handoffs/.jarvis/ui.pid"
+        if pid_file.exists():
+            try:
+                parts = pid_file.read_text(encoding="utf-8").strip().split()
+                if parts and parts[0].isdigit():
+                    os.kill(int(parts[0]), signal.SIGTERM)
+            except OSError:
+                pass
+
+    def _read_jsonl(self, path: Path):
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def test_jarvis_ui_start_status_idempotent_stop_and_permissions(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo, env, _, _ = self._make_repo(td)
+            try:
+                st0 = self._run_jarvis(repo, env, "ui", "--status")
+                self.assertEqual(st0.returncode, 0, st0.stderr)
+                self.assertEqual(st0.stdout.strip(), "jarvis ui: not running")
+
+                r1 = self._run_jarvis(repo, env, "ui", "--start", "--no-open")
+                self.assertEqual(r1.returncode, 0, r1.stderr)
+                m = re.search(r"jarvis ui: started \(pid (\d+), http://127\.0\.0\.1:(\d+)\)", r1.stdout)
+                self.assertIsNotNone(m, f"unexpected --start output: {r1.stdout!r}")
+                pid = int(m.group(1))
+                port = int(m.group(2))
+
+                url_file = repo / "handoffs/.jarvis/ui.url"
+                pid_file = repo / "handoffs/.jarvis/ui.pid"
+                log_file = repo / "handoffs/.jarvis/ui.log"
+                self.assertTrue(url_file.is_file())
+                self.assertTrue(pid_file.is_file())
+                self.assertTrue(log_file.is_file())
+                self.assertEqual(stat.S_IMODE(url_file.stat().st_mode), 0o600)
+                self.assertEqual(stat.S_IMODE(pid_file.stat().st_mode), 0o600)
+                self.assertEqual(stat.S_IMODE(log_file.stat().st_mode), 0o600)
+
+                url = url_file.read_text(encoding="utf-8").strip()
+                tok_m = re.search(r"\?token=([A-Za-z0-9_-]+)$", url)
+                self.assertIsNotNone(tok_m, f"unexpected ui.url: {url!r}")
+                token = tok_m.group(1)
+                self.assertNotIn(token, r1.stdout)
+                self.assertNotIn(token, r1.stderr)
+
+                # Confirm the background server actually serves /api/state with that token
+                conn = HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    conn.request("GET", "/api/state", headers={"X-Jarvis-Token": token})
+                    resp = conn.getresponse()
+                    self.assertEqual(resp.status, 200)
+                    body = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(body["repo"]["name"], "repo")
+                finally:
+                    conn.close()
+
+                # --status reports pid and port, never prints the secret token
+                st1 = self._run_jarvis(repo, env, "ui", "--status")
+                self.assertEqual(st1.returncode, 0, st1.stderr)
+                self.assertEqual(st1.stdout.strip(), f"jarvis ui: running (pid {pid}, port {port})")
+                self.assertNotIn(token, st1.stdout)
+                self.assertNotIn(token, st1.stderr)
+
+                # Second --start is idempotent and keeps the exact same PID
+                r2 = self._run_jarvis(repo, env, "ui", "--start", "--no-open")
+                self.assertEqual(r2.returncode, 0, r2.stderr)
+                self.assertIn(f"jarvis ui: already running (pid {pid})", r2.stdout)
+                self.assertEqual(int(pid_file.read_text(encoding="utf-8").split()[0]), pid)
+
+                # Passthrough args (e.g. --once-state) work directly
+                once = self._run_jarvis(repo, env, "ui", "--once-state")
+                self.assertEqual(once.returncode, 0, once.stderr)
+                self.assertEqual(json.loads(once.stdout)["repo"]["name"], "repo")
+
+                # --stop terminates the verified PID and cleans ui.pid and ui.url
+                stop1 = self._run_jarvis(repo, env, "ui", "--stop")
+                self.assertEqual(stop1.returncode, 0, stop1.stderr)
+                self.assertEqual(stop1.stdout.strip(), "jarvis ui: stopped")
+                self.assertFalse(pid_file.exists())
+                self.assertFalse(url_file.exists())
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+
+                # Second --stop reports not running
+                stop2 = self._run_jarvis(repo, env, "ui", "--stop")
+                self.assertEqual(stop2.returncode, 0, stop2.stderr)
+                self.assertEqual(stop2.stdout.strip(), "jarvis ui: not running")
+            finally:
+                self._force_cleanup_ui(repo, env)
+
+    def test_jarvis_lead_auto_ui_on_rex_opt_outs_and_fail_open(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo, env, rex_log, codex_log = self._make_repo(td)
+            with (repo / "handoffs/jarvis.conf").open("a", encoding="utf-8") as fh:
+                fh.write("\nJARVIS_LEAD_AGENT=codex\nJARVIS_LEAD_MODEL=gpt-6-astra\n")
+
+            rex_env = {"REX_BLOCK": "block:11111111-1111-1111-1111-111111111111"}
+            pid_file = repo / "handoffs/.jarvis/ui.pid"
+            url_file = repo / "handoffs/.jarvis/ui.url"
+            try:
+                # 1. jarvis lead --print must NOT start UI or call rex leaf_browser
+                pr = self._run_jarvis(repo, env, "lead", "--print", extra_env={**rex_env, "JARVIS_UI": "auto"})
+                self.assertEqual(pr.returncode, 0, pr.stderr)
+                self.assertFalse(pid_file.exists())
+                self.assertEqual(self._read_jsonl(rex_log), [])
+
+                # 2. jarvis lead --no-ui runs lead without starting UI
+                nu = self._run_jarvis(repo, env, "lead", "--no-ui", extra_env={**rex_env, "JARVIS_UI": "auto"})
+                self.assertEqual(nu.returncode, 0, nu.stderr)
+                self.assertFalse(pid_file.exists())
+                self.assertEqual(len(self._read_jsonl(codex_log)), 1)
+                self.assertEqual([c for c in self._read_jsonl(rex_log) if c[:2] == ["do", "leaf_browser"]], [])
+
+                # 3. JARVIS_UI=0 does NOT start UI even when HOST=rex
+                off = self._run_jarvis(repo, env, "lead", extra_env={**rex_env, "JARVIS_UI": "0"})
+                self.assertEqual(off.returncode, 0, off.stderr)
+                self.assertFalse(pid_file.exists())
+                self.assertEqual(len(self._read_jsonl(codex_log)), 2)
+                self.assertEqual([c for c in self._read_jsonl(rex_log) if c[:2] == ["do", "leaf_browser"]], [])
+
+                # 4. JARVIS_UI=auto on non-Rex (headless) does NOT start UI
+                non_rex = self._run_jarvis(repo, env, "lead", extra_env={"JARVIS_HOST": "headless", "JARVIS_UI": "auto"})
+                self.assertEqual(non_rex.returncode, 0, non_rex.stderr)
+                self.assertFalse(pid_file.exists())
+                self.assertEqual(len(self._read_jsonl(codex_log)), 3)
+
+                # 5. JARVIS_UI=auto on HOST=rex starts UI and calls rex do leaf_browser url=...
+                auto = self._run_jarvis(repo, env, "lead", extra_env={**rex_env, "JARVIS_UI": "auto"})
+                self.assertEqual(auto.returncode, 0, auto.stderr)
+                self.assertEqual(len(self._read_jsonl(codex_log)), 4)
+                self.assertTrue(pid_file.is_file())
+                self.assertTrue(url_file.is_file())
+                self.assertEqual(stat.S_IMODE(url_file.stat().st_mode), 0o600)
+                ui_url = url_file.read_text(encoding="utf-8").strip()
+                self.assertRegex(ui_url, r"^http://127\.0\.0\.1:\d+/\?token=[A-Za-z0-9_-]+$")
+                browser_calls = [c for c in self._read_jsonl(rex_log) if c[:2] == ["do", "leaf_browser"]]
+                self.assertEqual(browser_calls, [["do", "leaf_browser", f"url={ui_url}"]])
+
+                # 6. jarvis ui --open while running keeps same PID and re-opens in Rex
+                running_pid = pid_file.read_text(encoding="utf-8").split()[0]
+                op = self._run_jarvis(repo, env, "ui", "--open", extra_env=rex_env)
+                self.assertEqual(op.returncode, 0, op.stderr)
+                self.assertEqual(pid_file.read_text(encoding="utf-8").split()[0], running_pid)
+                browser_calls2 = [c for c in self._read_jsonl(rex_log) if c[:2] == ["do", "leaf_browser"]]
+                self.assertEqual(len(browser_calls2), 2)
+
+                # Stop before testing fail-open
+                self.assertEqual(self._run_jarvis(repo, env, "ui", "--stop").returncode, 0)
+                self.assertFalse(pid_file.exists())
+
+                # 7. Fail-open: rex failure never blocks jarvis lead
+                fo = self._run_jarvis(
+                    repo,
+                    env,
+                    "lead",
+                    extra_env={**rex_env, "JARVIS_UI": "auto", "FAKE_REX_FAIL": "1"},
+                )
+                self.assertEqual(fo.returncode, 0, fo.stderr)
+                self.assertEqual(len(self._read_jsonl(codex_log)), 5)
+                self.assertIn("warning: failed to open in Rex", fo.stderr)
+                self.assertTrue(pid_file.is_file())
+
+                # Clean stop
+                self.assertEqual(self._run_jarvis(repo, env, "ui", "--stop").returncode, 0)
+                self.assertFalse(pid_file.exists())
+
+                # 8. JARVIS_UI=1 on non-Rex (headless) starts UI without calling rex
+                rex_before = len(self._read_jsonl(rex_log))
+                always_on = self._run_jarvis(repo, env, "lead", extra_env={"JARVIS_HOST": "headless", "JARVIS_UI": "1"})
+                self.assertEqual(always_on.returncode, 0, always_on.stderr)
+                self.assertEqual(len(self._read_jsonl(codex_log)), 6)
+                self.assertTrue(pid_file.is_file())
+                self.assertEqual(len(self._read_jsonl(rex_log)), rex_before)
+                self.assertEqual(self._run_jarvis(repo, env, "ui", "--stop").returncode, 0)
+            finally:
+                self._force_cleanup_ui(repo, env)
+
+    def test_jarvis_ui_stop_never_signals_unverified_pid(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo, env, _, _ = self._make_repo(td)
+            decoy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            try:
+                pid_file = _write(
+                    repo / "handoffs/.jarvis/ui.pid",
+                    f"{decoy.pid} Mon_Jan_01_00:00:00_1990\n",
+                )
+                st = self._run_jarvis(repo, env, "ui", "--status")
+                self.assertEqual(st.returncode, 0, st.stderr)
+                self.assertEqual(st.stdout.strip(), "jarvis ui: not running")
+
+                stop = self._run_jarvis(repo, env, "ui", "--stop")
+                self.assertEqual(stop.returncode, 0, stop.stderr)
+                self.assertEqual(stop.stdout.strip(), "jarvis ui: not running")
+                self.assertFalse(pid_file.exists())
+                # Decoy process must still be alive (never signaled!)
+                self.assertIsNone(decoy.poll())
+            finally:
+                decoy.terminate()
+                decoy.wait(timeout=5)
 
 
 if __name__ == "__main__":

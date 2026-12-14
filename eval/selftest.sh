@@ -126,6 +126,7 @@ unset REX_BLOCK REX_BIN SUPERSET_WORKSPACE_ID SUPERSET_TERMINAL_ID ULTRON_SESSIO
   JARVIS_VERIFY_CONTEXT JARVIS_SPAWN_LEASE JARVIS_SPAWN_RAN JARVIS_HEADLESS_JOB ANTIGRAVITY_AGENT \
   JARVIS_LOCK_DIR JARVIS_LOCKS_HELD JARVIS_LOCK_NOINHERIT \
   CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT \
+  JARVIS_UI JARVIS_REX_BIN \
   JARVIS_PR_POLL_MIN JARVIS_GH_BIN JARVIS_PR_REPO JARVIS_PR_WARM_SEC JARVIS_PR_COLD_SEC JARVIS_PR_AMBER_MIN JARVIS_PR_IGNORE_AUTHORS
 export JARVIS_MODELS_REFRESH_H=0 JARVIS_AGY_QUOTA_REFRESH_MIN=0   # jarvis status lists the real agent CLIs' models, and reads agy's quota, in the background otherwise
 export JARVIS_LOAD_WARN=0   # the watcher and status would warn about this machine's real load
@@ -406,6 +407,7 @@ suite "bin/jarvis watch fast paths (eval/selftest-fastpath.sh)" selftest-fastpat
 suite "telemetry ledger and producers (eval/telemetrytest.sh)" telemetrytest.sh telemetry          # [35]
 suite "core_py (eval/core_py_test.py)" core_py_test.py core_py                                    # [35]
 suite "PR polling (eval/pr_watch_test.py)" pr_watch_test.py pr_watch                               # [30]
+suite "Jarvis GUI chat (eval/ui_test.py)" ui_test.py ui                                           # [5]
 suite "lead handover state and quota policy (eval/lead_handover_test.py)" lead_handover_test.py lead_handover  # [2]
 suite "machine load and selftest tmux (eval/machine_test.py)" machine_test.py machine               # [5]
 suite "vision capture and Bash guard (eval/visiontest.sh)" visiontest.sh vision                   # [30]

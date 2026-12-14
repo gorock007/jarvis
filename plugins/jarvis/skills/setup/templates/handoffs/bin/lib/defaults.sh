@@ -75,6 +75,7 @@ JARVIS_LEAD_AGENT=claude # the agent Jarvis itself runs on: claude, or agy, code
 JARVIS_LEAD_MODEL=""     # a non-Claude Jarvis's model; empty = agy gemini-4-neon-high, codex gpt-6-astra; opencode needs provider/model
 JARVIS_LEAD_EFFORT=""    # a codex Jarvis's effort; empty = high. agy and opencode take none
 JARVIS_LEAD_PERMISSIONS=full  # full: the lead skips its CLI's permission prompts, as workers do; ask: it asks
+JARVIS_UI=${JARVIS_UI:-auto}  # auto = open GUI chat automatically on jarvis lead when running on Rex; 1 = always start UI on jarvis lead; 0 = off
 # Automatic lead handover between agy and Claude (lib/jarvis_core/lead_quota.py, lead_state.py):
 # a managed lead low on quota hands over to the other agent. Worker quota thresholds are separate.
 # Kept from the environment when set there, then jarvis.conf decides. Invalid values turn
