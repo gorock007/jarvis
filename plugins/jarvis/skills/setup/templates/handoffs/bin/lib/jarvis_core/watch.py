@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import time
 import traceback
@@ -1144,12 +1145,16 @@ def _read_json(path):
 def _private(path, base):
     """path, inside base (the state folder), as 0700 directories: each one under base made here
     0700 (handovers/ and handovers/<id>/ as lead_state.archive makes them), none a symlink;
-    False when it can't be."""
-    rel = os.path.relpath(path, base)
-    if rel == os.curdir or rel.split(os.sep)[0] == os.pardir:
+    False when it can't be. Read as written, never normalized first: relpath would collapse
+    a symlink/.. before the walk below could see the symlink, so any .. is refused."""
+    root = base.rstrip(os.sep) + os.sep
+    if not path.startswith(root):
+        return False
+    parts = [part for part in path[len(root):].split(os.sep) if part not in ("", os.curdir)]
+    if not parts or os.pardir in parts:
         return False
     p = base
-    for part in rel.split(os.sep):
+    for part in parts:
         p = os.path.join(p, part)
         try:
             os.mkdir(p, 0o700)
@@ -1338,6 +1343,8 @@ def lead_held(t, new):
 # ---------------------------------------------------------------- the automatic handover (2C-2a)
 
 HOLD = "handover.hold"  # why the last automatic handover was held, "<epoch> <reason>": said and logged when it changes
+REFRESH_SEC = 10  # the agy quota refresh job's deadline
+REFRESH_RETRY_SEC = 60  # a refresh that wrote no agy-quota.tried (a lock it couldn't take) isn't started again sooner
 
 
 class Handover:
@@ -1354,24 +1361,39 @@ class Handover:
     then on. While preparing, a preparation still queued is typed at the source's next stop
     (one wake: the supervisor marks it sent), and a limit bound to the source's generation
     moves the request on to quiescing (an emergency: no wait for --exec). A transition in any
-    other phase is the supervisor's: nothing here resumes, resets or relaunches it."""
+    other phase is the supervisor's: nothing here resumes, resets or relaunches it.
+    While agy leads or is the target, its quota is refreshed by a second BoundedJob
+    (jarvis-provider.py --refresh-agy-quota, whose machine-wide lock and agy-quota.tried every
+    repo shares), at most every JARVIS_AGY_QUOTA_REFRESH_MIN; the new agy-quota.json's stamp
+    then invalidates the cached snapshot."""
 
-    def __init__(self, ctx, sync=False, argv=None, clock=time.monotonic):
-        self.ctx, self.sync, self.argv = ctx, sync, argv
+    def __init__(self, ctx, sync=False, argv=None, clock=time.monotonic, refresh_argv=None):
+        self.ctx, self.sync, self.argv, self.refresh_argv, self.clock = ctx, sync, argv, refresh_argv, clock
         self.cache = lead_quota.Cache(clock=clock)
         self.job = self.job_key = None
+        self.refresh_job = self.refresh_at = None
 
     def shutdown(self):
-        """A snapshot job still running is killed (its own session) and reaped."""
+        """A snapshot or refresh job still running is killed (its own session) and reaped."""
+        for job in (self.job, self.refresh_job):
+            if job is not None:
+                job.stop()
+        self.job = self.refresh_job = None
+
+    def _reap(self):
+        """Never waits: a finished child is reaped now, on every tick, whatever it returns early
+        for. The snapshot's result stays for _snapshot; the refresh's is of no use."""
         if self.job is not None:
-            self.job.stop()
-            self.job = None
+            self.job.poll()
+        if self.refresh_job is not None and self.refresh_job.poll() is not None:
+            self.refresh_job = None
 
     def _write(self, change, **checks):
         return lead_state.update(self.ctx.state, change, **checks)
 
     def tick(self, t):
         ctx = self.ctx
+        self._reap()
         try:
             doc = lead_state.load(ctx.state)
         except lead_state.StateError:
@@ -1383,8 +1405,10 @@ class Handover:
         except Die:
             info = None  # ps can't tell: no automatic move
         if doc["phase"] == "preparing":
+            self._held(t, None)  # a request is open: what held the last one no longer does
             return self._preparing(t, doc, info)
         settings = lead_quota.Settings.from_ctx(ctx)
+        self._refresh(doc, info, settings)  # before the gate below: a stale agy reading is when it's needed
         scope = lead_state.supported_scope(ctx)
         blank = lead_quota.observation("-")
         pre = lead_quota.decide(doc, settings, blank, blank, {}, time.time(), scope_error=scope, supervisor_ok=info is not None)
@@ -1394,6 +1418,39 @@ class Handover:
         if snap is None or "error" in snap:
             return
         self._decide(t, doc, info, settings, scope, snap)
+
+    def _refresh(self, doc, info, settings):
+        """Starts the agy quota refresh when it is due: automatic handovers on, a live supervisor,
+        an active lead with agy as it or its target, JARVIS_AGY_QUOTA_REFRESH_MIN above 0, the agy
+        CLI there, and agy-quota.tried missing, unreadable, ahead of the clock or that many
+        minutes old. Polled like the snapshot; only a synchronous tick (watch --once) waits."""
+        ctx = self.ctx
+        if self.refresh_job is not None or not settings.enabled or info is None or doc["phase"] != "active":
+            return
+        src = doc["active"]["agent"]
+        target, _ = settings.target_for(src)
+        if "agy" not in (src, target and target["agent"]):
+            return
+        if self.refresh_at is not None and self.clock() - self.refresh_at < REFRESH_RETRY_SEC:
+            return
+        mins = refresh_min(ctx)
+        if not mins or shutil.which(ctx.config.raw("JARVIS_AGY_BIN") or "agy") is None:
+            return
+        try:
+            with open(os.path.join(ctx.jhome, "agy-quota.tried"), encoding="utf-8") as fh:
+                tried = fh.readline().strip()
+        except (OSError, ValueError):
+            tried = ""
+        now = _now()
+        if _DIGITS.fullmatch(tried) and int(tried) <= now and now - int(tried) < mins * 60:
+            return
+        argv = self.refresh_argv or [sys.executable, "-I", "-B", os.path.join(ctx.lib, os.pardir, "jarvis-provider.py"),
+                                     "--refresh-agy-quota", "--home", ctx.jhome]
+        self.refresh_at = self.clock()
+        self.refresh_job = lead_quota.BoundedJob(argv, timeout=REFRESH_SEC, env=lead_quota.job_env(ctx), cwd=ctx.root).start()
+        if self.sync:
+            self.refresh_job.wait()  # watch --once: the snapshot below reads what it wrote
+        self._reap()
 
     def _snapshot(self, doc):
         """The cached snapshot, or the job's result once it has one ({"error": why} when it
@@ -1526,6 +1583,13 @@ class Handover:
         _say("%s automatic handover held: %s" % (_hm(), reason))
 
 
+def refresh_min(ctx):
+    """JARVIS_AGY_QUOTA_REFRESH_MIN as band.sh takes it: whole minutes 0–1440 (0: never), 15
+    when unset or not that."""
+    v = ctx.config.raw("JARVIS_AGY_QUOTA_REFRESH_MIN", "15")
+    return int(v) if _DIGITS.fullmatch(v or "") and len(v) <= 4 and int(v) <= 1440 else 15
+
+
 def _drop_pending(state):
     with contextlib.suppress(OSError):
         os.unlink(pending_path(state))
@@ -1577,9 +1641,11 @@ def watch_tick(ctx, br=None, pat=None, settings=None, pr=None, ho=None):
                 os.unlink(os.path.join(state, n))
     if not caps.lead_is_claude(ctx):
         term = openmd.jarvis_terminal(ctx.open)
-        if term:
-            # a managed lead's screen is read pinned to its generation: a limit it shows is that generation's
-            eff = context.effective_lead(ctx)
+        eff = context.effective_lead(ctx)
+        # a managed lead's screen is read pinned to its generation: a limit it shows is that
+        # generation's. With no generation to pin to (a transition, an owner state that can't be
+        # trusted) it isn't read: an unscoped lead-limit then would block every scoped one after.
+        if term and eff["source"] not in ("unavailable", "invalid"):
             with _pinned(br, eff["generation"] if eff["source"] == "runtime" else None):
                 _relay(*br.run("lead-watch", term)[1:])
     # the automatic handover decides on what was collected, and may open a request: before the

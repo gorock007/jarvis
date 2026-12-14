@@ -3643,7 +3643,7 @@ WATCH_PRELUDE = ('cd "$1" || exit 1; ROOT=$2; ROOTP=$3; shift 3; H=handoffs; STA
 
 
 def watch_ctx(root, rootp=None, **config):
-    cfg = {"JARVIS_FASTPATH": "trust edit nudge"}
+    cfg = {"JARVIS_FASTPATH": "trust edit nudge", "JARVIS_AGY_QUOTA_REFRESH_MIN": "0", "JARVIS_AGY_BIN": "/nonexistent/agy"}  # never the host's agy
     cfg.update(config)
     return context.Context(root, rootp or os.path.realpath(root), "handoffs/OPEN.md", "fakeh", "lead", "", os.path.join(root, "jh"),
                            os.path.join(root, "cc"), BASH, os.path.join(root, "handoffs/bin/jarvis"), root, str(LIB), [],

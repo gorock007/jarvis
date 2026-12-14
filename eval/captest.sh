@@ -35,12 +35,14 @@ export FAKE_LOG="$tmp/fake.log" SUPERSET_WORKSPACE_ID=ws SUPERSET_TERMINAL_ID=ja
 unset TYPESAFE_API_KEY TMUX TMUX_PANE ULTRON_SESSION_ID REX_BLOCK JARVIS_HOST JARVIS_LOCK_DIR ANTHROPIC_MODEL ANTHROPIC_DEFAULT_OPUS_MODEL \
   ANTHROPIC_DEFAULT_SONNET_MODEL ANTHROPIC_DEFAULT_HAIKU_MODEL ANTHROPIC_SMALL_FAST_MODEL CLAUDE_CODE_SUBAGENT_MODEL
 mkdir -p "$tmp/fake" "$CLAUDE_CONFIG_DIR/sessions" "$JARVIS_HOME" "$tmp/sshome/state" "$tmp/agy"
-# A fake `agy -p /quota`, off PATH, so nothing here ever runs the host's agy; status and
-# band refresh it in the background only where a test asks.
+# A fake agy, off PATH, so nothing here ever runs the host's agy; status and band refresh
+# it in the background only where a test asks. It is an agy older than 1.5.22: `usage
+# --json` fails, so each refresh falls back to `agy -p /quota`.
 export JARVIS_AGY_BIN="$tmp/agy/agy" JARVIS_AGY_QUOTA_REFRESH_MIN=0
 cat > "$JARVIS_AGY_BIN" <<'EOT'
 #!/bin/sh
 echo "agy $*" >> "${JARVIS_AGY_BIN%/agy}/calls"
+[ "$1" = usage ] && { echo "error: unknown command usage" >&2; exit 2; }
 cat "${JARVIS_AGY_BIN%/agy}/out" 2>/dev/null
 EOT
 chmod +x "$JARVIS_AGY_BIN"
@@ -788,7 +790,7 @@ watch_lead fixture-terminal
             "weekly": {"remaining_pct": 36, "resets": "2026-12-13 08:54 AEDT"}}})
         self.assertEqual(cache.stat().st_mode & 0o777, 0o600)
         self.assertEqual((self.home / "agy-quota.tried").read_text().strip(), str(N//1000))
-        self.assertEqual((self.root / "agy-bin/calls").read_text(), "-p /quota\n")
+        self.assertEqual((self.root / "agy-bin/calls").read_text(), "usage --json\n-p /quota\n", "/quota after usage --json fails")
         good = cache.read_bytes()
         for out, rc in (("Quota:\nnothing here\n", 0), ("Gemini Models Weekly Limit Remaining 140% x\n", 0), (self.QUOTA, 1)):
             r = self.refresh(self.fake_agy(out, rc), N//1000 + 60)
@@ -807,6 +809,100 @@ watch_lead fixture-terminal
         self.assertIn("symlink", r.stderr)
         self.assertFalse((self.root / "elsewhere").exists())
         self.assertEqual(json.loads(cache.read_text())["ts"], N//1000 + 120)
+
+    USAGE = {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [
+        {"name": "Gemini Models", "buckets": [
+            {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.97, "reset_time": "2026-12-21T00:36:36Z"},
+            {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.884, "reset_time": "2026-12-14T05:36:36Z"}]},
+        {"name": "Claude and GPT models", "buckets": [
+            {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.01, "reset_time": "2026-12-20T00:00:00Z"},
+            {"id": "3p-5h", "window": "5h", "remaining_fraction": 0.02, "reset_time": "2026-12-14T01:00:00Z"}]}]}}}
+
+    def fake_agy2(self, usage, usage_rc=0, quota=None, quota_rc=0):
+        """An agy whose `usage --json` and `-p /quota` answer differently."""
+        bin_ = self.root / "agy2-bin"
+        bin_.mkdir(exist_ok=True)
+        (bin_ / "usage").write_text(usage)
+        (bin_ / "quota").write_text(self.QUOTA if quota is None else quota)
+        agy = bin_ / "agy"
+        agy.write_text('#!/bin/sh\necho "$@" >> "%s/calls"\nif [ "$1" = usage ]; then cat "%s/usage"; exit %d; fi\n'
+                       'cat "%s/quota"\nexit %d\n' % (bin_, bin_, usage_rc, bin_, quota_rc))
+        agy.chmod(0o755)
+        with contextlib.suppress(FileNotFoundError):
+            (bin_ / "calls").unlink()
+        return agy
+
+    def calls2(self):
+        return (self.root / "agy2-bin/calls").read_text().splitlines()
+
+    def test_agy_usage_json_refresh(self):
+        cache = self.home / "agy-quota.json"
+        r = self.refresh(self.fake_agy2(json.dumps(self.USAGE)))
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+        self.assertEqual(json.loads(cache.read_text()), {"schema": 1, "ts": N//1000, "gemini": {
+            "five_hour": {"remaining_pct": 88, "resets": "2026-12-14T05:36:36Z"},
+            "weekly": {"remaining_pct": 97, "resets": "2026-12-21T00:36:36Z"}}}, "Gemini only; the 3p-* buckets ignored")
+        self.assertEqual(self.calls2(), ["usage --json"], "/quota never runs once usage --json gave a reading")
+        self.assertEqual((self.home / "agy-quota.tried").read_text().strip(), str(N//1000))
+        row = self.agy_row(query={"agent": "agy"})
+        self.assertEqual((row["quota"]["five_hour"]["remaining_pct"], row["quota"]["weekly"]["remaining_pct"]), (88, 97))
+        # an epoch-0, empty or missing reset is no reset; a bucket by its gemini- id counts in any group
+        u = json.loads(json.dumps(self.USAGE))
+        g = u["command"]["data"]["groups"]
+        g[0]["buckets"][0]["reset_time"] = "1970-01-01T00:00:00Z"
+        g[0]["buckets"][1]["reset_time"] = ""
+        g[1]["buckets"].insert(0, {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.5})
+        g[0]["buckets"].pop(1)
+        r = self.refresh(self.fake_agy2(json.dumps(u)), N//1000 + 60)
+        self.assertEqual(json.loads(cache.read_text())["gemini"], {
+            "five_hour": {"remaining_pct": 50, "resets": None}, "weekly": {"remaining_pct": 97, "resets": None}})
+        self.assertEqual(self.calls2(), ["usage --json"])
+
+    def test_agy_usage_json_parser_rejects(self):
+        mod = p
+        ok = json.dumps(self.USAGE)
+        self.assertEqual(set(mod.parse_agy_usage_json(ok)), {"five_hour", "weekly"})
+        for name, change in (
+                ("not SUCCESS", lambda u: u.update(status="ERROR")),
+                ("another command", lambda u: u["command"].update(name="models")),
+                ("groups not a list", lambda u: u["command"]["data"].update(groups={})),
+                ("no data", lambda u: u["command"].pop("data"))):
+            u = json.loads(ok)
+            change(u)
+            self.assertEqual(mod.parse_agy_usage_json(json.dumps(u)), {}, name)
+        for text in ("", "garbage", "[]", "null", "3", '"x"', '{"status": "SUCCESS", "command": "usage"}', None):
+            self.assertEqual(mod.parse_agy_usage_json(text), {}, text)
+        for bad in (True, 1.2, -0.1, "0.5", None, float("nan"), float("inf")):
+            u = json.loads(ok)
+            for b in u["command"]["data"]["groups"][0]["buckets"]:
+                b["remaining_fraction"] = bad
+            self.assertEqual(mod.parse_agy_usage_json(json.dumps(u)), {}, bad)
+        u = json.loads(ok)
+        u["command"]["data"]["groups"][0]["buckets"][0].update(remaining_fraction=1, window="monthly")
+        u["command"]["data"]["groups"][0]["buckets"][1].update(remaining_fraction=0, reset_time="soon")
+        self.assertEqual(mod.parse_agy_usage_json(json.dumps(u)), {"five_hour": {"remaining_pct": 0, "resets": None}},
+                         "an unknown window is skipped; 0 is a reading; an unparseable reset is none")
+
+    def test_agy_usage_json_falls_back_to_quota(self):
+        cache = self.home / "agy-quota.json"
+        want = {"five_hour": {"remaining_pct": 71, "resets": "2026-12-08 12:12 AEDT"},
+                "weekly": {"remaining_pct": 36, "resets": "2026-12-13 08:54 AEDT"}}
+        for i, (usage, rc) in enumerate(((json.dumps(self.USAGE), 2), ("garbage\n", 0), ("", 0),
+                                         (json.dumps(dict(self.USAGE, status="ERROR")), 0))):
+            with self.subTest(usage=usage[:20], rc=rc):
+                with contextlib.suppress(FileNotFoundError):
+                    cache.unlink()
+                r = self.refresh(self.fake_agy2(usage, rc), N//1000 + i)
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+                self.assertEqual(self.calls2(), ["usage --json", "-p /quota"])
+                self.assertEqual(json.loads(cache.read_text()), {"schema": 1, "ts": N//1000 + i, "gemini": want})
+        good = cache.read_bytes()
+        for usage, urc, quota, qrc in (("garbage", 0, "Quota:\nnothing\n", 0), ("", 2, self.QUOTA, 1), ("{}", 1, "", 0)):
+            r = self.refresh(self.fake_agy2(usage, urc, quota, qrc), N//1000 + 60)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+            self.assertEqual(self.calls2(), ["usage --json", "-p /quota"])
+            self.assertEqual(cache.read_bytes(), good, "both failing leaves the prior cache")
+            self.assertEqual((self.home / "agy-quota.tried").read_text().strip(), str(N//1000 + 60))
 
     def test_agy_quota_thresholds(self):
         for fh, wk, band in ((71, 50, "green"), (71, 41, "green"), (71, 36, "amber"), (50, 80, "amber"), (51, 80, "green"),
@@ -980,21 +1076,22 @@ green
 
 echo "agy quota advisory"
 reset
-agycalls() { cat "$tmp/agy/calls" 2>/dev/null | wc -l | tr -d ' '; }
+agycalls() { cat "$tmp/agy/calls" 2>/dev/null | grep -c '^agy -p /quota$'; }  # refreshes: each ends in the /quota fallback
 printf '%s\n' 'Quota:' \
   'Gemini Models          Weekly Limit Remaining     36%   2026-12-13 08:54 AEDT' \
   'Gemini Models          Five Hour Limit Remaining  71%   2026-12-08 12:12 AEDT' \
   'Claude and GPT models  Weekly Limit Remaining     100%  1970-01-01 10:00 AEST' > "$tmp/agy/out"
 echo 'JARVIS_LEAD_AGENT=agy' >> "$tmp/A/handoffs/jarvis.conf"
 J A status >/dev/null 2>&1; J A band >/dev/null 2>&1; J A band --json >/dev/null 2>&1
-[ "$(agycalls)" = 0 ] && [ ! -e "$JARVIS_HOME/agy-quota.tried" ]
+[ ! -s "$tmp/agy/calls" ] && [ ! -e "$JARVIS_HOME/agy-quota.tried" ]
 check "JARVIS_AGY_QUOTA_REFRESH_MIN=0: status and band never run agy" $?
 legacy=$(J A band --claude)
 out=$(J A band --refresh); rc=$?
-[ "$rc" = 0 ] && [ "$(agycalls)" = 1 ] && [ "$(printf '%s\n' "$out" | head -n 1)" = "$legacy" ] \
+[ "$rc" = 0 ] && [ "$(agycalls)" = 1 ] && [ "$(head -n 1 "$tmp/agy/calls")" = 'agy usage --json' ] \
+  && [ "$(printf '%s\n' "$out" | head -n 1)" = "$legacy" ] \
   && printf '%s' "$out" | grep -q '^provider agy:google:default: amber · gemini quota tightening (5h 71% left, 7d 36% left, resets 2026-12-13 08:54 AEDT) · read 0 min ago · source quota$' \
   && [ "$(ls -l "$JARVIS_HOME/agy-quota.json" | cut -c1-10)" = '-rw-------' ]
-check "band --refresh reads agy's quota now and prints the Gemini line under the legacy one" $?
+check "band --refresh reads agy's quota now (usage --json, then /quota from an older agy) and prints the Gemini line under the legacy one" $?
 J A band --json | jq -e '.claude_enforcement.band == "green" and ([.providers[] | select(.bucket == "agy:google:default")
   | .quota.five_hour.remaining_pct == 71 and .quota.weekly.remaining_pct == 36 and .quota.stale == false and .band == "amber"] == [true])' >/dev/null
 check "band --json carries the quota on agy:google:default and leaves Claude enforcement alone" $?

@@ -290,6 +290,56 @@ def parse_agy_quota(text):
     return out
 
 
+AGY_WINDOWS = {"5h": "five_hour", "weekly": "weekly"}
+
+
+def agy_reset(v):
+    """An ISO reset time as given, or None: missing, empty, unparseable, or at/before the Unix
+    epoch (what agy reports for a bucket with no reset)."""
+    if not isinstance(v, str) or not v.strip():
+        return None
+    s = v.strip()
+    try:
+        dt = datetime.fromisoformat(s[:-1] + "+00:00" if s.endswith("Z") else s)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    try:
+        return v if dt.timestamp() > 0 else None
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def parse_agy_usage_json(text):
+    """`agy usage --json` (Antigravity 1.5.22+): the Gemini 5h and weekly buckets as
+    parse_agy_quota gives them; {} when it isn't that command's successful output."""
+    try:
+        doc = json.loads(text or "")
+        cmd = doc["command"]
+        groups = cmd["data"]["groups"]
+    except (ValueError, TypeError, KeyError):
+        return {}
+    if doc.get("status") != "SUCCESS" or not isinstance(cmd, dict) or cmd.get("name") != "usage" or not isinstance(groups, list):
+        return {}
+    out = {}
+    for g in groups:
+        if not isinstance(g, dict) or not isinstance(g.get("buckets"), list):
+            continue
+        gemini = isinstance(g.get("name"), str) and g["name"].strip().lower().startswith("gemini")
+        for b in g["buckets"]:
+            if not isinstance(b, dict):
+                continue
+            if not (gemini or (isinstance(b.get("id"), str) and b["id"].startswith("gemini-"))):
+                continue
+            key = AGY_WINDOWS.get(b.get("window")) if isinstance(b.get("window"), str) else None
+            f = b.get("remaining_fraction")
+            if key is None or type(f) not in (int, float) or not math.isfinite(f) or not 0.0 <= f <= 1.0:
+                continue
+            out.setdefault(key, {"remaining_pct": max(0, min(100, int(round(f * 100)))), "resets": agy_reset(b.get("reset_time"))})
+    return out
+
+
 def write_atomic(home, name, text):
     fd, tmp = tempfile.mkstemp(prefix="." + name + ".", dir=str(home))
     try:
@@ -305,8 +355,18 @@ def write_atomic(home, name, text):
         raise
 
 
+def agy_run(args):
+    try:
+        r = subprocess.run([os.environ.get("JARVIS_AGY_BIN") or "agy"] + args, stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=10, text=True)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
 def refresh_agy_quota(home, now_s):
-    """The only path that runs agy: one `agy -p /quota` (no model call) under a lock.
+    """The only path that runs agy, under a lock and never a model call: `agy usage --json`,
+    or, from an agy older than 1.5.22 (it fails, or prints something else), `agy -p /quota`.
     A missing, failing or unparseable agy leaves a good prior cache as it is."""
     home = Path(home)
     try:
@@ -326,11 +386,12 @@ def refresh_agy_quota(home, now_s):
             return 0  # another refresh holds it
         try:
             write_atomic(home, "agy-quota.tried", "%d\n" % now_s)
-            r = subprocess.run([os.environ.get("JARVIS_AGY_BIN") or "agy", "-p", "/quota"], stdin=subprocess.DEVNULL,
-                               capture_output=True, timeout=10, text=True)
-        except (OSError, ValueError, subprocess.SubprocessError):
+        except OSError:
             return 0
-        rows = parse_agy_quota(r.stdout) if r.returncode == 0 else {}
+        rows = parse_agy_usage_json(agy_run(["usage", "--json"]))
+        if not rows:
+            out = agy_run(["-p", "/quota"])
+            rows = parse_agy_quota(out) if out is not None else {}
         if not rows:
             return 0
         data = {"schema": 1, "ts": now_s, "gemini": {"five_hour": rows.get("five_hour"), "weekly": rows.get("weekly")}}
@@ -494,7 +555,7 @@ def main():
     p.add_argument("--model")
     for key in AGY_LIMITS:
         p.add_argument("--agy-" + key.replace("_", "-"), dest="agy_" + key, default=str(AGY_LIMITS[key]))
-    p.add_argument("--refresh-agy-quota", action="store_true", help="run `agy -p /quota` once and cache it (the only mode that runs a CLI)")
+    p.add_argument("--refresh-agy-quota", action="store_true", help="run `agy usage --json` (else `agy -p /quota`) once and cache it (the only mode that runs a CLI)")
     a = p.parse_args()
     if a.refresh_agy_quota:
         sys.exit(refresh_agy_quota(a.home, int(time.time() if a.now is None else a.now)))

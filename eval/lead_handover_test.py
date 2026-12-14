@@ -3090,7 +3090,9 @@ class WatchTemp(SupTemp):
         self.write(self.open, "# Open\nJarvis session: %s · agy/gemini-4-neon-high\n## Running workers\n" % self.LEAD)
         self.cfg = {"JARVIS_FASTPATH": "", "JARVIS_STALL_MIN": "15", "JARVIS_BUSY_STALL_MIN": "45", "JARVIS_BATCH_SEC": "0",
                     "JARVIS_IDLE_MIN": "55", "JARVIS_WAKE_VERIFY_SEC": "0", "JARVIS_WATCH_SEC": "60", "JARVIS_STOP_GRACE": "0",
-                    "JARVIS_REAP": "1", "JARVIS_LEAD_AGENT": "agy", "JARVIS_LEAD_MODEL": "gemini-4-neon-high"}
+                    "JARVIS_REAP": "1", "JARVIS_LEAD_AGENT": "agy", "JARVIS_LEAD_MODEL": "gemini-4-neon-high",
+                    # the watcher's agy quota refresh off, and no agy to find: never the host's
+                    "JARVIS_AGY_QUOTA_REFRESH_MIN": "0", "JARVIS_AGY_BIN": "/nonexistent/agy"}
         self.n = 0
 
     def wctx(self):
@@ -3938,6 +3940,267 @@ class AutoScreenTest(AutoTemp):
         self.assertEqual((req["reason"], req["emergency"]), ("limit", True))
         self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2")
         self.assertEqual(self.preps(), 0)
+
+
+def zombie(pid):
+    """pid has exited and no one has reaped it yet (ps, so nothing here reaps it)."""
+    r = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return r.stdout.strip().startswith("Z")
+
+
+class AgyRefreshTest(AutoTemp):
+    """The watcher's agy quota refresh (2C-2b): a second BoundedJob in watch.Handover, run by
+    the real jarvis-provider.py on a fake agy, or a fake argv; never the host's agy."""
+
+    USAGE = {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [
+        {"name": "Gemini Models", "buckets": [
+            {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.8, "reset_time": "2026-12-21T00:36:36Z"},
+            {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.03, "reset_time": "1970-01-01T00:00:00Z"}]},
+        {"name": "Claude and GPT models", "buckets": [
+            {"id": "3p-5h", "window": "5h", "remaining_fraction": 1.0, "reset_time": "2026-12-14T05:36:36Z"}]}]}}}
+
+    def setUp(self):
+        super().setUp()
+        self.agy = os.path.join(self.tmp, "agybin", "agy")
+        self.agy_calls = os.path.join(self.tmp, "agy-calls")
+        self.write(os.path.join(self.tmp, "agy-usage.json"), json.dumps(self.USAGE))
+        self.write(self.agy, '#!/bin/sh\necho "$*" >> %s\n[ "$1" = usage ] && exec cat %s\nexit 1\n'
+                   % (shlex.quote(self.agy_calls), shlex.quote(os.path.join(self.tmp, "agy-usage.json"))), 0o755)
+        self.cfg.update(JARVIS_AGY_BIN=self.agy, JARVIS_AGY_QUOTA_REFRESH_MIN="15")
+        self.marker = os.path.join(self.tmp, "refreshes")
+        self.tried = os.path.join(self.sjhome, "agy-quota.tried")
+
+    def calls(self):
+        try:
+            with open(self.agy_calls) as f:
+                return f.read().splitlines()
+        except OSError:
+            return []
+
+    def counting(self):
+        """A refresh argv that only counts its runs."""
+        return [PY, "-I", "-B", "-c", "import sys; open(sys.argv[1], 'a').write('x')", self.marker]
+
+    def runs(self):
+        try:
+            with open(self.marker) as f:
+                return len(f.read())
+        except OSError:
+            return 0
+
+    def test_once_refreshes_a_stale_agy_reading_before_it_decides(self):
+        self.behave(gen2="accept")
+        self.run_sup()
+        self.stamp("stop")
+        self.quota(agy=(95, 95), agy_age=3 * 3600)  # high, but stale: unknown, asks for nothing
+        self.cfg["JARVIS_AGY_QUOTA_REFRESH_MIN"] = "0"
+        self.tick()
+        self.assertIsNone(self.doc()["request"], "refresh off: the stale reading stays and asks for nothing")
+        self.assertEqual(self.calls(), [])
+        self.cfg["JARVIS_AGY_QUOTA_REFRESH_MIN"] = "15"
+        out = self.tick()
+        self.assertEqual(self.calls(), ["usage --json"], "agy usage --json, by the real jarvis-provider.py")
+        q = self.jload(os.path.join(self.sjhome, "agy-quota.json"))
+        self.assertEqual(q["gemini"], {"five_hour": {"remaining_pct": 3, "resets": None},
+                                       "weekly": {"remaining_pct": 80, "resets": "2026-12-21T00:36:36Z"}})
+        self.assertLessEqual(abs(int(self.text(self.tried)) - time.time()), 5)
+        req = self.doc()["request"]
+        self.assertIsNotNone(req, out)
+        self.assertEqual((req["reason"], req["source_observation"]["five_hour_remaining"]), ("low-5h", 3),
+                         "watch --once decides on the reading it refreshed in the same tick")
+        self.tick()
+        self.assertEqual(self.calls(), ["usage --json"], "not again within JARVIS_AGY_QUOTA_REFRESH_MIN")
+
+    def test_when_a_refresh_is_due(self):
+        ctx = self.wctx()
+        settings = Settings.from_ctx(ctx)
+        agy = {"phase": "active", "active": {"agent": "agy"}}
+        claude = {"phase": "active", "active": {"agent": "claude"}}
+
+        def runs_with(doc=agy, info=None, cfg=None, tried=None, settings=settings):
+            if tried is None:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(self.tried)
+            else:
+                self.write(self.tried, tried)
+            before, saved = self.runs(), dict(self.cfg)
+            self.cfg.update(cfg or {})
+            ctx = self.wctx()
+            self.cfg = saved
+            ho = watch.Handover(ctx, sync=True, refresh_argv=self.counting())
+            self.addCleanup(ho.shutdown)
+            ho._refresh(doc, {} if info is None else info, settings)
+            self.assertIsNone(ho.refresh_job, "a synchronous tick waited for it and reaped it")
+            return self.runs() - before
+        now = int(time.time())
+        self.assertEqual(runs_with(), 1, "agy leads, nothing tried yet")
+        self.assertEqual(runs_with(claude), 1, "agy is Claude's target")
+        self.assertEqual(runs_with(claude, settings=Settings.from_raw(dict(JARVIS_LEAD_FAILOVER_AGENT="agy").get)), 1)
+        self.assertEqual(runs_with(claude, settings=Settings.from_raw(dict(JARVIS_LEAD_FAILOVER_AGENT="claude").get)), 0,
+                         "neither leads nor is the target")
+        self.assertEqual(runs_with(settings=Settings.from_raw(dict(JARVIS_LEAD_FAILOVER_AGENT="none").get)), 0, "disabled")
+        self.assertEqual(runs_with(settings=Settings.from_raw(dict(JARVIS_LEAD_HANDOVER_PCT="0").get)), 0, "disabled")
+        self.assertEqual(runs_with(settings=Settings.from_raw(dict(JARVIS_LEAD_HANDOVER_PCT="x").get)), 0, "invalid settings")
+        self.assertEqual(runs_with(dict(agy, phase="preparing")), 0, "only while active")
+        before = self.runs()
+        ho = watch.Handover(ctx, sync=True, refresh_argv=self.counting())
+        ho._refresh(agy, None, settings)
+        self.assertEqual((ho.refresh_job, self.runs()), (None, before), "no live supervisor: none")
+        for tried, n, why in (("%d\n" % now, 0, "tried just now"), ("%d\n" % (now - 14 * 60), 0, "14 min ago"),
+                              ("%d\n" % (now - 15 * 60), 1, "15 min ago"), ("%d\n" % (now + 3600), 1, "ahead of the clock"),
+                              ("soon\n", 1, "unreadable"), ("", 1, "empty")):
+            self.assertEqual(runs_with(tried=tried), n, why)
+        stale = "%d\n" % (now - 20 * 60)
+        self.assertEqual(runs_with(tried=stale, cfg={"JARVIS_AGY_QUOTA_REFRESH_MIN": "0"}), 0, "0: never")
+        self.assertEqual(runs_with(tried=stale, cfg={"JARVIS_AGY_QUOTA_REFRESH_MIN": "30"}), 0, "30 min not up yet")
+        self.assertEqual(runs_with(tried=stale, cfg={"JARVIS_AGY_QUOTA_REFRESH_MIN": "1441"}), 1, "out of range: 15")
+        self.assertEqual(runs_with(tried=stale, cfg={"JARVIS_AGY_QUOTA_REFRESH_MIN": "soon"}), 1, "not a number: 15")
+        self.assertEqual(runs_with(cfg={"JARVIS_AGY_BIN": os.path.join(self.tmp, "no-such-agy")}), 0, "no agy CLI")
+        plain = os.path.join(self.tmp, "agy-not-executable")
+        self.write(plain, "#!/bin/sh\n", 0o644)
+        self.assertEqual(runs_with(cfg={"JARVIS_AGY_BIN": plain}), 0, "not executable")
+        self.assertEqual(self.calls(), [], "the fake argv only: no agy ran")
+
+    def test_a_slow_refresh_never_holds_up_the_tick_and_is_reaped(self):
+        self.run_sup()
+        self.stamp("stop")
+        ctx = self.wctx()
+        slow = [PY, "-I", "-B", "-c", "import time; time.sleep(120)"]
+        with unittest.mock.patch.object(watch, "REFRESH_SEC", 2):
+            ho = watch.Handover(ctx, refresh_argv=slow)
+            self.addCleanup(ho.shutdown)
+            a = self.handoff()
+            t0 = time.monotonic()
+            self.tick(ho=ho)
+            self.assertLess(time.monotonic() - t0, 2, "the tick never waits on the refresh")
+            until(lambda: a in self.typed_into(1), what="the worker event delivered meanwhile")
+            job = ho.refresh_job
+            self.assertIsNotNone(job)
+            self.assertIsNone(job.proc.returncode)
+            time.sleep(max(0, job.deadline - time.monotonic()) + 0.2)
+            self.tick(ho=ho)
+            self.assertIsNone(ho.refresh_job, "timed out")
+            self.assertIsNotNone(job.proc.returncode, "killed and reaped")
+            self.assertEqual(job.result[0], "timeout")
+            self.tick(ho=ho)
+            self.assertIsNone(ho.refresh_job, "not started again at once (agy-quota.tried never written)")
+        ho2 = watch.Handover(ctx, refresh_argv=slow, argv=slow)
+        self.tick(ho=ho2)
+        jobs = [ho2.job, ho2.refresh_job]
+        self.assertTrue(all(j is not None and j.proc.returncode is None for j in jobs), "both running")
+        ho2.shutdown()
+        self.assertEqual((ho2.job, ho2.refresh_job), (None, None))
+        for j in jobs:
+            self.assertIsNotNone(j.proc.returncode, "shutdown kills and reaps both")
+            self.assertFalse(alive(j.proc.pid))
+
+    def test_a_missing_or_failing_agy_never_fails_the_tick(self):
+        self.run_sup()
+        self.stamp("stop")
+        good = self.text(os.path.join(self.sjhome, "agy-quota.json"))
+        self.write(self.agy, "#!/bin/sh\necho \"$*\" >> %s\necho garbage\nexit 3\n" % shlex.quote(self.agy_calls), 0o755)
+        self.tick()
+        self.assertEqual(self.calls(), ["usage --json", "-p /quota"])
+        self.assertEqual(self.text(os.path.join(self.sjhome, "agy-quota.json")), good, "the prior reading stays")
+        self.assertTrue(os.path.exists(self.tried))
+        self.assertIsNone(self.doc()["request"])
+        os.unlink(self.tried)
+        lock = os.open(os.path.join(self.sjhome, "agy-quota.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, lock)
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # another repo's refresh holds it
+        self.tick()
+        self.assertEqual(len(self.calls()), 2, "the lock is taken: agy not run")
+        self.assertFalse(os.path.exists(self.tried))
+
+    def test_early_returns_reap_finished_jobs_and_preparing_clears_the_hold(self):
+        ctx = self.wctx()
+        ho = watch.Handover(ctx)
+        self.addCleanup(ho.shutdown)
+        quick = [PY, "-I", "-B", "-c", "print('{}')"]
+        ho.job = lead_quota.BoundedJob(quick).start()
+        ho.refresh_job = lead_quota.BoundedJob(quick).start()
+        jobs = [ho.job, ho.refresh_job]
+        for j in jobs:
+            until(lambda: zombie(j.proc.pid), what="the job exited")
+        self.assertIsNone(self.doc(), "no owner state: tick returns at once")
+        self.tick(ho=ho)
+        self.assertIsNone(ho.refresh_job, "a finished refresh is dropped")
+        self.assertIs(ho.job, jobs[0], "the snapshot's result stays for _snapshot")
+        self.assertEqual(ho.job.result, ("ok", {}))
+        for j in jobs:
+            self.assertEqual(j.proc.returncode, 0, "reaped")
+        self.behave(gen2="accept")
+        self.run_sup()
+        self.stamp("working")
+        self.cfg["JARVIS_AGY_QUOTA_REFRESH_MIN"] = "0"
+        self.quota(agy=(3, 80))
+        ho = watch.Handover(ctx)
+        self.addCleanup(ho.shutdown)
+        until(lambda: self.tick(ho=ho) is not None and self.doc()["phase"] == "preparing", what="a request preparing")
+        self.write(os.path.join(self.state, watch.HOLD), "%d cooldown: 60 s left\n" % int(time.time()))
+        ho.refresh_job = lead_quota.BoundedJob(quick).start()
+        job = ho.refresh_job
+        until(lambda: zombie(job.proc.pid), what="the job exited")
+        self.tick(ho=ho)
+        self.assertFalse(os.path.exists(os.path.join(self.state, watch.HOLD)), "a request is open: the old hold is gone")
+        self.assertIsNone(ho.refresh_job)
+        self.assertEqual(job.proc.returncode, 0, "reaped while preparing")
+
+
+class ScreenScopeTest(AutoTemp):
+    """2C-2a review: a lead's screen is never read with no generation to pin to, and a screen
+    limit never takes a hook's generation from the environment."""
+
+    def test_no_screen_read_while_the_owner_is_unavailable_or_invalid(self):
+        for phase in ("starting", "failed"):
+            with self.subTest(phase=phase):
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(lead_state.owner_path(self.state))
+                rid = self.open_phase(phase)
+                self.assertEqual(context.effective_lead(self.wctx())["source"], "unavailable", rid)
+                br = RecBridge()
+                self.tick(br)
+                self.assertNotIn("lead-watch", [c[0] for c in br.calls], "no generation to pin a limit to")
+        self.write(lead_state.owner_path(self.state), "{not json")
+        br = RecBridge()
+        self.tick(br)
+        self.assertNotIn("lead-watch", [c[0] for c in br.calls], "an owner state that can't be trusted")
+        os.unlink(lead_state.owner_path(self.state))
+        br = RecBridge()
+        self.tick(br)
+        self.assertIn("lead-watch", [c[0] for c in br.calls], "a legacy agy lead is read as before")
+
+    def open_phase(self, phase):
+        doc = lead_state.initial(self.root, self.open, "tmux", self.LEAD,
+                                 {"pid": os.getpid(), "start": procs.lstart_of(os.getpid()), "boot_id": "c" * 32},
+                                 lead_state.owner_tuple("agy", "gemini-4-neon-high", "", 1))
+        lead_state.create(self.state, doc)
+        rid = lead_state.new_id()
+        lead_state.update(self.state, lambda d: lead_state.open_request(d, target_claude(), "zero", True, {}, time.time(), 120,
+                                                                        rid=rid))
+        lead_state.update(self.state, lambda d: lead_state.begin_start(d, rid))
+        if phase == "failed":
+            lead_state.update(self.state, lambda d: lead_state.fail(d, rid, "launch failed"))
+        return rid
+
+    def test_only_a_hook_takes_its_generation_from_the_environment(self):
+        script = 'now() { date +%%s; }; STATE=%s; . %s; rm -f "$STATE/lead-limit"; lead_limit_set "$@"; cat "$STATE/lead-limit"' % (
+            shlex.quote(self.state), shlex.quote(str(LIB / "lead.sh")))
+        env = dict(os.environ, JARVIS_LEAD_GENERATION="4", JARVIS_LEAD_LAUNCHED_AGENT="agy", JARVIS_LEAD_TERMINAL="%9")
+
+        def rec(*args):
+            r = subprocess.run([BASH, "-c", script, "lead-test"] + list(args), env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout
+        out = rec("hook", "RESOURCE_EXHAUSTED (code 429)")
+        self.assertIn("source: hook\n", out)
+        self.assertIn("agent: agy\ngeneration: 4\nterminal: %9\n", out, "a managed lead's hook: its own environment")
+        out = rec("screen", "RESOURCE_EXHAUSTED (code 429)")
+        self.assertNotIn("generation:", out, "an unpinned screen read stays unscoped, whatever the environment says")
+        out = rec("screen", "RESOURCE_EXHAUSTED (code 429)", "2", "agy", "%1")
+        self.assertIn("agent: agy\ngeneration: 2\nterminal: %1\n", out, "a pinned one: what the watcher gave")
+        out = rec("hook", "x", "3", "claude", "%2")
+        self.assertIn("agent: claude\ngeneration: 3\nterminal: %2\n", out, "given arguments win over the environment")
 
 
 class RcBridge(RecBridge):
