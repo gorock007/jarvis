@@ -77,8 +77,9 @@ def _h(*parts):
 class PrConfig:
     """The PR settings, read once at the watcher's start; error says why polling stays off."""
 
-    def __init__(self, poll_min=0, gh="gh", repo="", warm=60, cold=600, amber_min=30, ignore=(), error=""):
+    def __init__(self, poll_min=0, gh="gh", repo="", warm=60, cold=600, amber_min=30, ignore=(), error="", comment_cap=10, warning=""):
         self.poll_min, self.gh, self.repo = poll_min, gh, repo
+        self.comment_cap, self.warning = comment_cap, warning  # consecutive comment-only wakes per PR; 0 = no cap
         self.warm, self.cold, self.amber_min = warm, cold, amber_min
         self.ignore = frozenset(ignore)
         self.error = error
@@ -121,7 +122,12 @@ class PrConfig:
                 ignore.append(w.lower())
         except ValueError as e:
             return cls(poll_min=poll, error=str(e))
-        return cls(poll, gh, repo, warm, cold, amber, ignore)
+        cap, warning = 10, ""
+        try:
+            cap = num("JARVIS_PR_MAX_COMMENT_WAKES", 10, 0, 100)
+        except ValueError as e:  # a bad cap never turns polling off: it falls back to 10
+            warning = "%s; using 10" % e
+        return cls(poll, gh, repo, warm, cold, amber, ignore, comment_cap=cap, warning=warning)
 
 
 def valid_gh(gh):
@@ -446,6 +452,10 @@ def valid_state(s):
     for k in ("retry_at", "last_error_at"):  # older 2A files lack them; load_state defaults them
         if k in s and type(s[k]) is not int:
             return False
+    for p in s["prs"].values():  # the comment-wake counters are newer than schema-1's first files
+        if not isinstance(p, dict) or any(k in p and (type(p[k]) is not int or p[k] < 0)
+                                          for k in ("comment_streak", "comment_suppressed")):
+            return False
     a = s.get("actor", False)
     if a is not None and not (isinstance(a, dict) and type(a.get("id")) is int and isinstance(a.get("login"), str)
                               and type(a.get("checked_at")) is int):
@@ -692,8 +702,12 @@ def _finish_detail(sl, cur):
     if emit and (prev is None or reopened):
         _add_item(sl, n, "pr-opened", n, _h("open", episode, obs["head_sha"])[:16], obs["head_sha"])
     elif emit:
+        streak, suppressed = prev.get("comment_streak", 0), prev.get("comment_suppressed", 0)
+        loud = False  # a PR update, reopen or submitted review lets comments wake again
+        comments = []
         if prev.get("head_sha") != obs["head_sha"] or prev.get("material_hash") != obs["material_hash"]:
             _add_item(sl, n, "pr-updated", n, _h(obs["head_sha"], obs["material_hash"])[:16], obs["head_sha"])
+            loud = True
         for fam in FAMILIES:
             old = prev.get(fam, {})
             changed = []
@@ -708,9 +722,23 @@ def _finish_detail(sl, cur):
             if fam == "reviews":
                 for oid, e in changed:  # each submitted review is its own summary: its state matters
                     _add_item(sl, n, "pr-review", oid, e["fingerprint"][:16], obs["head_sha"], state=e["state"])
+                loud = True
             else:
-                rev = _h([(o, e["fingerprint"]) for o, e in changed])[:16]
-                _add_item(sl, n, FAMILY_KIND[fam], changed[-1][0], rev, obs["head_sha"], count=len(changed))
+                comments.append((fam, changed))
+        if loud:
+            streak = suppressed = 0  # this poll's comments ride along with it, uncounted
+        if comments:
+            if not loud and conf.comment_cap > 0 and streak >= conf.comment_cap:
+                suppressed += len(comments)  # baselines still advance below: these never replay
+            else:
+                for fam, changed in comments:
+                    rev = _h([(o, e["fingerprint"]) for o, e in changed])[:16]
+                    _add_item(sl, n, FAMILY_KIND[fam], changed[-1][0], rev, obs["head_sha"], count=len(changed))
+                if not loud:
+                    streak += 1
+        new["comment_streak"], new["comment_suppressed"] = streak, suppressed
+    elif prev is not None:
+        new["comment_streak"], new["comment_suppressed"] = prev.get("comment_streak", 0), prev.get("comment_suppressed", 0)
     st["prs"][key] = new
 
 

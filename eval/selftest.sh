@@ -449,6 +449,13 @@ if want "skill size limits"; then
   [ "$(wc -c < "$skills/run/SKILL.md")" -lt 24000 ]; check "run/SKILL.md is under agy's 24000-byte skill limit" $?
   [ "$(wc -c < "$skills/setup/SKILL.md")" -lt 24000 ]; check "setup/SKILL.md is under agy's 24000-byte skill limit" $?
   [ -s "$skills/setup/references/inventory.md" ] && [ -s "$skills/setup/references/upgrading.md" ]; check "setup/references/inventory.md and upgrading.md exist and are not empty" $?
+  # every worker reads these at launch: keep them small
+  [ "$(wc -c < "$tpl/AGENTS.md")" -lt 8192 ]; check "templates/AGENTS.md is under 8192 bytes" $?
+  [ "$(wc -c < "$tpl/handoffs/briefs/TEMPLATE.md")" -lt 4096 ]; check "handoffs/briefs/TEMPLATE.md is under 4096 bytes" $?
+  # spawn.sh's own prompt lines, run for the longest case (agy, with --after, a 60-char brief path)
+  prompt_src=$(sed -n '/^  prompt="You are a Jarvis worker/,/Put every question in one first handoff/p' "$tpl/handoffs/bin/lib/spawn.sh")
+  prompt_len=$(brief=$(printf 'handoffs/briefs/%042d.md' 0) after=$(printf 'handoffs/%047d.md' 0) worker=agy bash -c "$prompt_src"'; printf %s "$prompt" | wc -c' | tr -d ' ')
+  [ -n "$prompt_src" ] && [ "${prompt_len:-9999}" -gt 100 ] && [ "$prompt_len" -lt 512 ]; check "the worst-case worker launch prompt is under 512 bytes ($prompt_len)" $?
 fi
 
 [ -z "$list" ] || exit 0

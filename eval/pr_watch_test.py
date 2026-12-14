@@ -260,6 +260,14 @@ class ConfigTest(Temp):
         self.assertEqual((c.poll_min, c.gh, c.repo, c.warm, c.cold, c.amber_min), (5, "/opt/bin/gh", "ghe.example.com/Org/App", 30, 900, 45))
         self.assertEqual(c.ignore, {"dependabot[bot]", "renovate"})
 
+    def test_comment_cap_setting(self):
+        for kv, want in (({}, 10), ({"JARVIS_PR_MAX_COMMENT_WAKES": "0"}, 0), ({"JARVIS_PR_MAX_COMMENT_WAKES": "100"}, 100),
+                         ({"JARVIS_PR_MAX_COMMENT_WAKES": "x"}, 10), ({"JARVIS_PR_MAX_COMMENT_WAKES": "101"}, 10),
+                         ({"JARVIS_PR_MAX_COMMENT_WAKES": "-1"}, 10)):
+            c = self.conf(JARVIS_PR_POLL_MIN="5", **kv)
+            self.assertEqual((c.comment_cap, c.error, c.enabled), (want, "", True), kv)
+            self.assertEqual(bool(c.warning), kv.get("JARVIS_PR_MAX_COMMENT_WAKES") in ("x", "101", "-1"), kv)
+
     def test_remotes(self):
         ok = {"https://github.com/Octo/App.git": "github.com/octo/app", "https://github.com/octo/app": "github.com/octo/app",
               "git@github.com:Octo/my.repo.git": "github.com/octo/my.repo", "ssh://git@github.com/o/r.git": CANON,
@@ -521,6 +529,75 @@ class SliceTest(SliceBase):
                      reviews={1: pending})
         self.assertEqual(self.slice()[0], [], "a pending review is recorded, never a wake")
         self.assertIn("22", self.st["prs"]["1"]["reviews"])
+
+    def comment_wake(self, i, pr=1, **kw):
+        """One poll where PR 1 gains comment i (and nothing else); the wake kinds it makes."""
+        n = len(self.comments)
+        self.comments.append(comment(i))
+        self.gh.repo([pull(pr, updated="2027-01-%02dT00:00:00Z" % (n + 1), **kw)], comments={pr: list(self.comments)})
+        self.st["next_poll_at"] = 0
+        items, err = self.slice()
+        self.assertIsNone(err)
+        return self.kinds(items)
+
+    def test_comment_wake_cap(self):
+        self.seed([pull(1)])
+        self.comments = []
+        for i in range(10):
+            self.assertEqual(self.comment_wake(100 + i), [(1, "pr-comment")], "wake %d" % (i + 1))
+        self.assertEqual(self.st["prs"]["1"]["comment_streak"], 10)
+        for i in range(3):
+            self.assertEqual(self.comment_wake(200 + i), [], "held back")
+        pr = self.st["prs"]["1"]
+        self.assertEqual((pr["comment_streak"], pr["comment_suppressed"]), (10, 3))
+        self.assertEqual(len(pr["issue_comments"]), 13, "baselines advance past the suppressed comments")
+        self.assertNotIn("hello", json.dumps(self.st), "never a comment body in state")
+        # a push resets it, and the suppressed comments never replay
+        self.comments.append(comment(300))
+        self.gh.repo([pull(1, updated="2027-02-01T00:00:00Z", head=sha("new"))], comments={1: list(self.comments)})
+        self.st["next_poll_at"] = 0
+        self.assertEqual(self.kinds(self.slice()[0]), [(1, "pr-updated"), (1, "pr-comment")])
+        self.assertEqual(self.st["prs"]["1"]["comment_streak"], 0)
+        self.assertEqual(self.st["prs"]["1"]["comment_suppressed"], 0)
+        self.assertEqual(self.comment_wake(301, head=sha("new")), [(1, "pr-comment")])
+
+    def test_comment_cap_resets(self):
+        for what in ("review", "reopen"):
+            self.setUp()
+            self.seed([pull(1)])
+            self.comments = []
+            for i in range(11):
+                self.comment_wake(100 + i)
+            self.assertEqual(self.st["prs"]["1"]["comment_suppressed"], 1)
+            if what == "review":
+                self.gh.repo([pull(1, updated="2027-03-01T00:00:00Z")], comments={1: list(self.comments)},
+                             reviews={1: [review(50, "APPROVED")]})
+                self.st["next_poll_at"] = 0
+                self.assertEqual(self.kinds(self.slice()[0]), [(1, "pr-review")])
+            else:
+                self.gh.repo([pull(2)])
+                self.st["next_poll_at"] = 0
+                self.slice()
+                self.gh.repo([pull(1, updated="2027-03-01T00:00:00Z")], comments={1: list(self.comments)})
+                self.st["next_poll_at"] = 0
+                self.assertEqual(self.kinds(self.slice()[0]), [(1, "pr-opened")])
+            self.assertEqual((self.st["prs"]["1"].get("comment_streak", 0), self.st["prs"]["1"].get("comment_suppressed", 0)), (0, 0), what)
+            self.assertEqual(self.comment_wake(400), [(1, "pr-comment")], what)
+
+    def test_comment_cap_off_and_state_compat(self):
+        self.seed([pull(1)])
+        self.comments = []
+        self.conf = pr_watch.PrConfig(poll_min=5, gh=self.gh.path, comment_cap=0)
+        for i in range(15):
+            self.assertEqual(self.comment_wake(100 + i), [(1, "pr-comment")])
+        old = copy.deepcopy(self.st)
+        for k in ("comment_streak", "comment_suppressed"):
+            del old["prs"]["1"][k]
+        self.assertTrue(pr_watch.valid_state(old), "schema-1 files from before the cap load")
+        for k, v in (("comment_streak", -1), ("comment_suppressed", "3"), ("comment_streak", True)):
+            bad = copy.deepcopy(self.st)
+            bad["prs"]["1"][k] = v
+            self.assertFalse(pr_watch.valid_state(bad), (k, v))
 
     def test_metadata_and_head(self):
         self.seed([pull(1)])
