@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Jarvis local web chat UI (Step 1 prototype).
+"""Jarvis local web chat UI.
 
 Zero-dependency Python 3.9+ stdlib server that renders live structured
 conversations from agy and Claude Code transcripts, displays live worker,
-question, and handoff state from handoffs/OPEN.md, and forwards replies to
-the active Jarvis terminal via `jarvis send`.
+question, and handoff state from handoffs/OPEN.md, forwards replies to
+the active Jarvis terminal via `jarvis send`, and exposes allowlisted Rex
+and Jarvis actions.
 
 Localhost-only (127.0.0.1) with token + HttpOnly cookie auth and CSRF checks.
 Run with: python3 -I -B jarvis-ui.py [options]
@@ -22,12 +23,13 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import parse_qs, urlparse
 
 sys.dont_write_bytecode = True
@@ -59,7 +61,7 @@ _BAND_RE = re.compile(r"^Usage band:\s*(.*)$")
 _BAND_WORD_RE = re.compile(r"^(green|amber|red)\b", re.I)
 _CONF_LINE_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
 _USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
-_EXCLUDED_HANDOFFS = {"OPEN.md", "JARVIS.md", "LESSONS.md"}
+_EXCLUDED_HANDOFFS = {"OPEN.md", "JARVIS.md", "LESSONS.md", "TEMPLATE.md"}
 
 
 def _now_iso() -> str:
@@ -296,7 +298,7 @@ def parse_open_md(path: Path) -> Dict[str, Any]:
 
 
 def scan_handoffs(handoffs_dir: Path) -> List[Dict[str, Any]]:
-    """Scan unmerged handoffs/*.md excluding OPEN.md, JARVIS.md, LESSONS.md."""
+    """Scan unmerged handoffs/*.md excluding OPEN.md, JARVIS.md, LESSONS.md, TEMPLATE.md."""
     results: List[Dict[str, Any]] = []
     try:
         entries = sorted(handoffs_dir.iterdir(), key=lambda p: p.name, reverse=True)
@@ -1103,6 +1105,46 @@ def render_markdown_safe(text: str) -> str:
 # State aggregation & change fingerprint
 # ---------------------------------------------------------------------------
 
+def is_rex_available(rex_bin: str) -> bool:
+    """Return True if rex_bin resolves to an executable binary."""
+    if not isinstance(rex_bin, str) or not rex_bin.strip():
+        return False
+    if "/" in rex_bin or (os.sep != "/" and os.sep in rex_bin):
+        return os.path.isfile(rex_bin) and os.access(rex_bin, os.X_OK)
+    return bool(shutil.which(rex_bin))
+
+
+def _resolve_allowed_handoff(repo_dir: Path, file_name: Any) -> Tuple[Optional[Path], Optional[str]]:
+    """Validate a handoff basename against current scan_handoffs and <repo>/handoffs/."""
+    if not isinstance(file_name, str) or not file_name:
+        return (None, "handoff file name is required")
+    if (
+        "/" in file_name
+        or "\\" in file_name
+        or ".." in file_name
+        or "\x00" in file_name
+        or Path(file_name).name != file_name
+    ):
+        return (None, "invalid handoff file name")
+
+    handoffs_dir = repo_dir / "handoffs"
+    allowed = {h["name"] for h in scan_handoffs(handoffs_dir)}
+    if file_name not in allowed:
+        return (None, "handoff not found")
+
+    try:
+        handoffs_real = handoffs_dir.resolve()
+        target_real = (handoffs_dir / file_name).resolve()
+        target_real.relative_to(handoffs_real)
+    except (OSError, ValueError):
+        return (None, "handoff path outside handoffs directory")
+
+    if target_real == handoffs_real or not target_real.is_file():
+        return (None, "handoff not found")
+
+    return (target_real, None)
+
+
 class UIConfig:
     def __init__(
         self,
@@ -1112,6 +1154,7 @@ class UIConfig:
         agy_brain_dir: Optional[Path] = None,
         jarvis_home: Optional[Path] = None,
         jarvis_bin: Optional[Path] = None,
+        rex_bin: Union[str, Path] = "rex",
         token: Optional[str] = None,
         open_rex: bool = False,
         max_messages: int = DEFAULT_MAX_MESSAGES,
@@ -1135,6 +1178,7 @@ class UIConfig:
             if jarvis_bin is not None
             else (self.repo_dir / "handoffs" / "bin" / "jarvis")
         )
+        self.rex_bin = str(rex_bin) if rex_bin else "rex"
         self.token = token if token is not None else secrets.token_urlsafe(32)
         self.open_rex = open_rex
         self.max_messages = max_messages
@@ -1212,6 +1256,7 @@ def build_state(cfg: UIConfig) -> Dict[str, Any]:
             "available": t_path is not None and t_path.is_file(),
             "name": t_path.name if t_path is not None else None,
         },
+        "rex_available": is_rex_available(cfg.rex_bin),
         "updated_at": _now_iso(),
     }
 
@@ -1435,7 +1480,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
     cursor: pointer;
     white-space: nowrap;
   }
-  .btn-icon:hover { background: var(--subtle); }
+  .btn-icon:not(:disabled):hover { background: var(--subtle); }
+  .btn-icon:disabled { opacity: 0.4; cursor: not-allowed; }
   .btn-icon.active { background: var(--subtle); border-color: var(--border-strong); }
 
   .conn-dot {
@@ -1499,6 +1545,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
     border-radius: 14px 14px 4px 14px;
     padding: 10px 14px;
   }
+  .msg-pending {
+    opacity: 0.78;
+    border-style: dashed;
+    border-color: var(--border-strong);
+  }
+  .pending-pill {
+    font-style: italic;
+    color: var(--ink-muted);
+  }
   .msg-assistant {
     align-self: stretch;
     padding: 2px 0;
@@ -1539,6 +1594,19 @@ INDEX_HTML = r"""<!DOCTYPE html>
     cursor: pointer;
   }
   .watcher-btn:hover { background: var(--subtle); color: var(--ink-muted); }
+  .watcher-group-list {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .watcher-item-time {
+    display: block;
+    margin-bottom: 4px;
+    font-family: var(--font-sans);
+    font-size: 11px;
+    color: var(--ink-soft);
+  }
   .watcher-body {
     width: 100%;
     padding: 10px 12px;
@@ -1802,6 +1870,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
     color: var(--ink-muted);
   }
   .card-bullets li { margin: 2px 0; }
+  .card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+  }
   .card-action {
     margin-top: 8px;
     padding: 4px 9px;
@@ -1809,10 +1883,21 @@ INDEX_HTML = r"""<!DOCTYPE html>
     border: 1px solid var(--border-strong);
     background: var(--surface);
     color: var(--ink);
+    font-family: var(--font-sans);
     font-size: 12px;
     cursor: pointer;
   }
-  .card-action:hover { background: var(--subtle); }
+  .card-actions .card-action { margin-top: 0; }
+  .card-action:not(:disabled):hover { background: var(--subtle); }
+  .card-action:disabled { opacity: 0.45; cursor: not-allowed; }
+  .card-feedback {
+    margin-top: 6px;
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    word-break: break-word;
+  }
+  .card-feedback.ok { color: var(--green); }
+  .card-feedback.err { color: var(--red); }
   .muted-empty {
     font-size: 12.5px;
     color: var(--ink-soft);
@@ -1846,6 +1931,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <span class="pill mono hide-sm hidden" id="quotaBadge"></span>
     </div>
     <div class="top-right">
+      <button class="btn-icon hidden" id="diffBtn" type="button" title="Open branch diff in Rex">Diff</button>
+      <button class="btn-icon hidden" id="termBtn" type="button" title="Focus Jarvis terminal in Rex">Terminal</button>
       <button class="btn-icon" id="drawerBtn" type="button">Status</button>
       <button class="btn-icon" id="themeBtn" type="button" title="Toggle light/dark theme">Theme</button>
       <span class="conn-dot" id="connDot" title="Disconnected"></span>
@@ -1911,6 +1998,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
     ctxText: document.getElementById("ctxText"),
     ctxFill: document.getElementById("ctxFill"),
     quotaBadge: document.getElementById("quotaBadge"),
+    diffBtn: document.getElementById("diffBtn"),
+    termBtn: document.getElementById("termBtn"),
     drawerBtn: document.getElementById("drawerBtn"),
     themeBtn: document.getElementById("themeBtn"),
     connDot: document.getElementById("connDot"),
@@ -1935,8 +2024,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   let currentState = null;
   let sending = false;
+  let pendingSend = null;
   let followBottom = true;
   let statusTimer = null;
+  const topActionBusy = { diff: false, term: false };
+  const workerFocusBusy = new Set();
+  const handoffActionState = new Map();
   const expandedTools = new Set();
   const expandedWatchers = new Set();
 
@@ -2072,6 +2165,56 @@ INDEX_HTML = r"""<!DOCTYPE html>
     return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   }
 
+  function fmtElapsed(startedStr) {
+    if (!startedStr) return "";
+    const s = String(startedStr).trim();
+    let d = null;
+    const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(s);
+    if (m) {
+      d = new Date(
+        parseInt(m[1], 10),
+        parseInt(m[2], 10) - 1,
+        parseInt(m[3], 10),
+        parseInt(m[4], 10),
+        parseInt(m[5], 10),
+        m[6] ? parseInt(m[6], 10) : 0
+      );
+    } else if (s.indexOf("T") !== -1) {
+      d = new Date(s);
+    }
+    if (!d || isNaN(d.getTime())) return "";
+    const diffMs = Date.now() - d.getTime();
+    if (diffMs < -60000) return "";
+    const mins = Math.floor(Math.max(0, diffMs) / 60000);
+    if (mins < 1) return "<1m";
+    if (mins < 60) return mins + "m";
+    if (mins < 1440) {
+      const h = Math.floor(mins / 60);
+      const rem = mins % 60;
+      return rem ? (h + "h " + rem + "m") : (h + "h");
+    }
+    const days = Math.floor(mins / 1440);
+    const hrs = Math.floor((mins % 1440) / 60);
+    return hrs ? (days + "d " + hrs + "h") : (days + "d");
+  }
+
+  async function postAction(payload) {
+    try {
+      const res = await fetch("/api/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(function() { return {}; });
+      if (!res.ok || data.ok === false) {
+        return { ok: false, error: data.error || ("Action failed (" + res.status + ")"), data: data };
+      }
+      return { ok: true, data: data };
+    } catch (_) {
+      return { ok: false, error: "Network error while running action", data: {} };
+    }
+  }
+
   function isNearBottom() {
     const s = el.timelineScroll;
     return (s.scrollHeight - s.scrollTop - s.clientHeight) < 84;
@@ -2157,8 +2300,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
     if (hLen) summaryBits.push(hLen + (hLen === 1 ? " handoff" : " handoffs"));
     el.drawerBtn.textContent = summaryBits.length ? "Status · " + summaryBits.join(" · ") : "Status";
 
-    // Composer enabled state
+    // Top bar Rex actions
     const hasTerm = Boolean(lead.terminal);
+    const rexAvail = Boolean(st.rex_available);
+    el.diffBtn.classList.toggle("hidden", !rexAvail);
+    el.termBtn.classList.toggle("hidden", !rexAvail);
+    el.diffBtn.disabled = !rexAvail || topActionBusy.diff;
+    el.termBtn.disabled = !rexAvail || !hasTerm || topActionBusy.term;
+
+    // Composer enabled state
     el.composer.disabled = !hasTerm || sending;
     el.sendBtn.disabled = !hasTerm || sending;
     if (!hasTerm) {
@@ -2176,7 +2326,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const msgs = st.messages || [];
     const html = [];
 
-    if (!msgs.length && !st.working) {
+    if (!msgs.length && !st.working && !pendingSend) {
       const src = st.transcript_source || {};
       const hint = src.available
         ? "Transcript is empty — waiting for the first message."
@@ -2185,24 +2335,60 @@ INDEX_HTML = r"""<!DOCTYPE html>
     } else {
       for (let i = 0; i < msgs.length; i++) {
         const m = msgs[i];
-        const mid = escapeHtml(m.id || ("m-" + i));
-        const timeStr = fmtTime(m.ts);
 
         if (m.kind === "watcher") {
-          const isOpen = expandedWatchers.has(m.id);
-          html.push('<div class="msg-watcher">');
-          html.push(
-            '<button class="watcher-btn" type="button" data-watcher="' + mid + '">' +
-            "Watcher update" + (timeStr ? " · " + escapeHtml(timeStr) : "") +
-            (isOpen ? " ▾" : " ▸") +
-            "</button>"
-          );
-          if (isOpen) {
-            html.push('<div class="watcher-body">' + escapeHtml(m.text) + "</div>");
+          let j = i + 1;
+          while (j < msgs.length && msgs[j].kind === "watcher") {
+            j++;
           }
-          html.push("</div>");
+          const group = msgs.slice(i, j);
+          i = j - 1;
+
+          if (group.length === 1) {
+            const wKey = String(m.id || ("m-" + i));
+            const isOpen = expandedWatchers.has(wKey);
+            const timeStr = fmtTime(m.ts);
+            html.push('<div class="msg-watcher">');
+            html.push(
+              '<button class="watcher-btn" type="button" data-watcher="' + escapeHtml(wKey) + '">' +
+              "Watcher update" + (timeStr ? " · " + escapeHtml(timeStr) : "") +
+              (isOpen ? " ▾" : " ▸") +
+              "</button>"
+            );
+            if (isOpen) {
+              html.push('<div class="watcher-body">' + escapeHtml(m.text) + "</div>");
+            }
+            html.push("</div>");
+          } else {
+            const gKey = "wg:" + String(group[0].id || i);
+            const isOpen = expandedWatchers.has(gKey);
+            html.push('<div class="msg-watcher">');
+            html.push(
+              '<button class="watcher-btn" type="button" data-watcher="' + escapeHtml(gKey) + '">' +
+              group.length + " watcher updates" + (isOpen ? " ▾" : " ▸") +
+              "</button>"
+            );
+            if (isOpen) {
+              html.push('<div class="watcher-group-list">');
+              for (let k = 0; k < group.length; k++) {
+                const wm = group[k];
+                const wt = fmtTime(wm.ts);
+                html.push(
+                  '<div class="watcher-body">' +
+                  (wt ? '<span class="watcher-item-time">' + escapeHtml(wt) + "</span>" : "") +
+                  escapeHtml(wm.text) +
+                  "</div>"
+                );
+              }
+              html.push("</div>");
+            }
+            html.push("</div>");
+          }
           continue;
         }
+
+        const mid = escapeHtml(m.id || ("m-" + i));
+        const timeStr = fmtTime(m.ts);
 
         if (m.kind === "user") {
           html.push('<div class="msg-user">');
@@ -2250,6 +2436,19 @@ INDEX_HTML = r"""<!DOCTYPE html>
         html.push("</article>");
       }
 
+      if (pendingSend) {
+        const pendingLabel = pendingSend.status === "sending"
+          ? "Sending…"
+          : "Sent — waiting for Jarvis…";
+        html.push('<div class="msg-user msg-pending">');
+        html.push(
+          '<div class="msg-meta"><span class="role">You</span>' +
+          '<span class="pending-pill">' + escapeHtml(pendingLabel) + "</span></div>"
+        );
+        html.push('<div class="prose">' + renderMarkdown(pendingSend.text) + "</div>");
+        html.push("</div>");
+      }
+
       if (st.working) {
         const extra = st.active_tools_summary ? " · " + st.active_tools_summary : "";
         html.push(
@@ -2266,6 +2465,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
 
   function renderSidePanel(st) {
+    const rexAvail = Boolean(st.rex_available);
+    const hasLeadTerm = Boolean(st.lead && st.lead.terminal);
+
     // Questions
     const qs = st.questions || [];
     el.qCount.textContent = String(qs.length);
@@ -2293,14 +2495,28 @@ INDEX_HTML = r"""<!DOCTYPE html>
       el.workersList.innerHTML = ws.map(function(w) {
         const title = w.slug || w.brief || w.raw;
         const model = [w.agent, w.model].filter(Boolean).join("/") + (w.effort ? " " + w.effort : "");
-        const meta = [];
-        if (w.started) meta.push(w.started);
-        if (w.terminal) meta.push("term " + w.terminal.slice(0, 10));
+        const metaParts = [];
+        if (w.started) {
+          const elapsed = fmtElapsed(w.started);
+          metaParts.push(
+            escapeHtml(w.started) +
+            (elapsed ? ' (<span class="worker-elapsed" data-started="' + escapeHtml(w.started) + '">' + escapeHtml(elapsed) + "</span>)" : "")
+          );
+        }
+        if (w.terminal) {
+          metaParts.push(escapeHtml("term " + w.terminal.slice(0, 10)));
+        }
+        const focusBtn = (rexAvail && w.terminal)
+          ? '<div class="card-actions"><button class="card-action" type="button" data-focus-worker="' +
+            escapeHtml(w.terminal) + '"' + (workerFocusBusy.has(w.terminal) ? " disabled" : "") +
+            ">Focus tab</button></div>"
+          : "";
         return (
           '<div class="card">' +
             '<div class="card-title">' + escapeHtml(title) + "</div>" +
             (model ? '<div class="card-sub">' + escapeHtml(model) + "</div>" : "") +
-            (meta.length ? '<div class="card-meta">' + meta.map(escapeHtml).join(" · ") + "</div>" : "") +
+            (metaParts.length ? '<div class="card-meta">' + metaParts.join(" · ") + "</div>" : "") +
+            focusBtn +
           "</div>"
         );
       }).join("");
@@ -2317,12 +2533,27 @@ INDEX_HTML = r"""<!DOCTYPE html>
         const bullets = (h.what_changed || []).map(function(b) {
           return "<li>" + escapeHtml(b) + "</li>";
         }).join("");
+        const act = handoffActionState.get(h.name) || { readBusy: false, mergeBusy: false, msg: "", kind: "" };
+        const readBtn = rexAvail
+          ? '<button class="card-action" type="button" data-open-handoff="' + escapeHtml(h.name) + '"' +
+            (act.readBusy ? " disabled" : "") + ">Read</button>"
+          : "";
+        const mergeDisabled = (!hasLeadTerm || act.mergeBusy) ? " disabled" : "";
+        const mergeLabel = act.mergeBusy ? "Sending…" : "Ask Jarvis to merge";
+        const mergeBtn =
+          '<button class="card-action" type="button" data-ask-merge="' + escapeHtml(h.name) + '"' +
+          mergeDisabled + ">" + mergeLabel + "</button>";
+        const feedback = act.msg
+          ? '<div class="card-feedback ' + escapeHtml(act.kind || "") + '">' + escapeHtml(act.msg) + "</div>"
+          : "";
         return (
           '<div class="card">' +
             '<div class="card-title">' + escapeHtml(h.title) + "</div>" +
             '<div class="card-meta"><span class="pill ' + cls + '">' + escapeHtml(h.status) + "</span>" +
             (h.agent ? "<span>" + escapeHtml(h.agent) + "</span>" : "") + "</div>" +
             (bullets ? '<ul class="card-bullets">' + bullets + "</ul>" : "") +
+            '<div class="card-actions">' + readBtn + mergeBtn + "</div>" +
+            feedback +
           "</div>"
         );
       }).join("");
@@ -2338,6 +2569,19 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
 
   function applyState(st) {
+    if (pendingSend) {
+      const msgs = st.messages || [];
+      const lastId = msgs.length ? (msgs[msgs.length - 1].id || null) : null;
+      const hasNewer = msgs.length > pendingSend.baselineCount ||
+        (lastId !== null && lastId !== pendingSend.baselineLastId);
+      if (hasNewer || (pendingSend.status === "sent" && st.working)) {
+        pendingSend = null;
+      }
+    }
+    const activeNames = new Set((st.handoffs || []).map(function(h) { return h.name; }));
+    handoffActionState.forEach(function(_, key) {
+      if (!activeNames.has(key)) handoffActionState.delete(key);
+    });
     currentState = st;
     renderHeader(st);
     renderTimeline(st);
@@ -2376,6 +2620,91 @@ INDEX_HTML = r"""<!DOCTYPE html>
     el.composer.focus();
   });
 
+  // Top bar Rex actions
+  el.diffBtn.addEventListener("click", async function() {
+    if (topActionBusy.diff || el.diffBtn.disabled) return;
+    topActionBusy.diff = true;
+    renderHeader(currentState || {});
+    const res = await postAction({ action: "open_diff" });
+    topActionBusy.diff = false;
+    renderHeader(currentState || {});
+    setStatus(res.ok ? "Opened branch diff in Rex" : res.error, res.ok ? "ok" : "err");
+  });
+
+  el.termBtn.addEventListener("click", async function() {
+    if (topActionBusy.term || el.termBtn.disabled) return;
+    topActionBusy.term = true;
+    renderHeader(currentState || {});
+    const res = await postAction({ action: "focus_lead" });
+    topActionBusy.term = false;
+    renderHeader(currentState || {});
+    setStatus(res.ok ? "Focused Jarvis terminal" : res.error, res.ok ? "ok" : "err");
+  });
+
+  // Delegate "Focus tab" on worker cards
+  el.workersList.addEventListener("click", async function(ev) {
+    const btn = ev.target.closest("[data-focus-worker]");
+    if (!btn || btn.disabled) return;
+    const term = btn.getAttribute("data-focus-worker");
+    if (!term || workerFocusBusy.has(term)) return;
+    workerFocusBusy.add(term);
+    if (currentState) renderSidePanel(currentState);
+    const res = await postAction({ action: "focus_worker", terminal: term });
+    workerFocusBusy.delete(term);
+    if (currentState) renderSidePanel(currentState);
+    setStatus(res.ok ? ("Focused worker " + term.slice(0, 10)) : res.error, res.ok ? "ok" : "err");
+  });
+
+  // Delegate "Read" and "Ask Jarvis to merge" on handoff cards
+  el.handoffsList.addEventListener("click", async function(ev) {
+    const readBtn = ev.target.closest("[data-open-handoff]");
+    if (readBtn && !readBtn.disabled) {
+      const name = readBtn.getAttribute("data-open-handoff");
+      if (!name) return;
+      const cur = handoffActionState.get(name) || { readBusy: false, mergeBusy: false, msg: "", kind: "" };
+      if (cur.readBusy) return;
+      cur.readBusy = true;
+      handoffActionState.set(name, cur);
+      if (currentState) renderSidePanel(currentState);
+      const res = await postAction({ action: "open_handoff", file: name });
+      cur.readBusy = false;
+      cur.msg = res.ok ? "Opened in Rex" : res.error;
+      cur.kind = res.ok ? "ok" : "err";
+      handoffActionState.set(name, cur);
+      if (currentState) renderSidePanel(currentState);
+      return;
+    }
+
+    const mergeBtn = ev.target.closest("[data-ask-merge]");
+    if (mergeBtn && !mergeBtn.disabled) {
+      const name = mergeBtn.getAttribute("data-ask-merge");
+      if (!name) return;
+      const cur = handoffActionState.get(name) || { readBusy: false, mergeBusy: false, msg: "", kind: "" };
+      if (cur.mergeBusy) return;
+      cur.mergeBusy = true;
+      cur.msg = "";
+      cur.kind = "";
+      handoffActionState.set(name, cur);
+      if (currentState) renderSidePanel(currentState);
+      const res = await postAction({ action: "ask_merge", file: name });
+      cur.mergeBusy = false;
+      cur.msg = res.ok ? "Asked Jarvis to review and merge" : res.error;
+      cur.kind = res.ok ? "ok" : "err";
+      handoffActionState.set(name, cur);
+      if (currentState) renderSidePanel(currentState);
+      setStatus(res.ok ? ("Asked Jarvis to merge " + name) : res.error, res.ok ? "ok" : "err");
+    }
+  });
+
+  // Keep worker elapsed times fresh without DOM churn
+  setInterval(function() {
+    const nodes = el.workersList.querySelectorAll(".worker-elapsed[data-started]");
+    for (let i = 0; i < nodes.length; i++) {
+      const elapsed = fmtElapsed(nodes[i].getAttribute("data-started"));
+      if (elapsed) nodes[i].textContent = elapsed;
+    }
+  }, 30000);
+
   function autoGrow() {
     el.composer.style.height = "auto";
     el.composer.style.height = Math.min(180, Math.max(24, el.composer.scrollHeight)) + "px";
@@ -2387,7 +2716,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const text = el.composer.value;
     if (!text.trim()) return;
     sending = true;
+    const msgs = (currentState && currentState.messages) || [];
+    pendingSend = {
+      text: text,
+      status: "sending",
+      baselineCount: msgs.length,
+      baselineLastId: msgs.length ? (msgs[msgs.length - 1].id || null) : null,
+    };
+    followBottom = true;
     renderHeader(currentState || {});
+    renderTimeline(currentState || { messages: [] });
     setStatus("Sending…", "");
     try {
       const res = await fetch("/api/send", {
@@ -2397,14 +2735,22 @@ INDEX_HTML = r"""<!DOCTYPE html>
       });
       const data = await res.json().catch(function() { return {}; });
       if (!res.ok) {
+        pendingSend = null;
+        renderTimeline(currentState || { messages: [] });
         setStatus(data.error || ("Send failed (" + res.status + ")"), "err");
       } else {
         el.composer.value = "";
         autoGrow();
         followBottom = true;
+        if (pendingSend) {
+          pendingSend.status = "sent";
+          renderTimeline(currentState || { messages: [] });
+        }
         setStatus("Sent to Jarvis", "ok");
       }
     } catch (err) {
+      pendingSend = null;
+      renderTimeline(currentState || { messages: [] });
       setStatus("Network error while sending", "err");
     } finally {
       sending = false;
@@ -2593,40 +2939,72 @@ class JarvisUIHandler(BaseHTTPRequestHandler):
 
         self._send_json(404, {"error": "not found"})
 
-    def do_POST(self) -> None:  # noqa: N802
-        parsed = urlparse(self.path)
-        if parsed.path != "/api/send":
-            self._send_json(404, {"error": "not found"})
-            return
-
+    def _read_post_json(self) -> Optional[Dict[str, Any]]:
         if not self._is_authenticated():
             self._send_json(403, {"error": "forbidden"})
-            return
+            return None
 
         csrf_err = self._check_csrf()
         if csrf_err is not None:
             self._send_json(403, {"error": csrf_err})
-            return
+            return None
 
         try:
             length = int(self.headers.get("Content-Length") or "0")
         except ValueError:
             self._send_json(400, {"error": "invalid content-length"})
-            return
+            return None
         if length <= 0 or length > MAX_BODY_BYTES:
             self._send_json(400, {"error": "invalid body size"})
-            return
+            return None
 
         raw = self.rfile.read(length)
         try:
             payload = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             self._send_json(400, {"error": "invalid json"})
-            return
+            return None
         if not isinstance(payload, dict):
             self._send_json(400, {"error": "json object required"})
+            return None
+        return payload
+
+    def _run_subprocess(
+        self,
+        cmd: List[str],
+        timeout_sec: int,
+        label: str,
+        ok_extra: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        try:
+            proc = subprocess.run(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+            )
+        except FileNotFoundError:
+            self._send_json(500, {"ok": False, "error": f"binary not found: {cmd[0]}"})
+            return
+        except subprocess.TimeoutExpired:
+            self._send_json(504, {"ok": False, "error": f"{label} timed out"})
+            return
+        except OSError as exc:
+            self._send_json(500, {"ok": False, "error": f"{label} failed: {exc}"})
             return
 
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip() or f"exit {proc.returncode}"
+            self._send_json(502, {"ok": False, "error": detail})
+            return
+
+        body: Dict[str, Any] = {"ok": True}
+        if ok_extra:
+            body.update(ok_extra)
+        self._send_json(200, body)
+
+    def _handle_send(self, payload: Dict[str, Any]) -> None:
         text = payload.get("text")
         if not isinstance(text, str) or not text.strip():
             self._send_json(400, {"error": "message text must be non-empty"})
@@ -2643,30 +3021,106 @@ class JarvisUIHandler(BaseHTTPRequestHandler):
             return
 
         cmd = [str(cfg.jarvis_bin), "send", terminal, text]
-        try:
-            proc = subprocess.run(
-                cmd,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=SEND_TIMEOUT_SEC,
+        self._run_subprocess(cmd, SEND_TIMEOUT_SEC, "jarvis send", {"terminal": terminal})
+
+    def _handle_action(self, payload: Dict[str, Any]) -> None:
+        action = payload.get("action")
+        if not isinstance(action, str) or not action:
+            self._send_json(400, {"ok": False, "error": "action is required"})
+            return
+
+        cfg: UIConfig = self.server.cfg  # type: ignore[attr-defined]
+
+        if action == "focus_lead":
+            open_info = parse_open_md(cfg.repo_dir / "handoffs" / "OPEN.md")
+            terminal = open_info["terminal"]
+            if not terminal:
+                self._send_json(400, {"ok": False, "error": "no active Jarvis terminal in OPEN.md"})
+                return
+            self._run_subprocess(
+                [cfg.rex_bin, "focus", terminal],
+                REX_TIMEOUT_SEC,
+                "focus_lead",
+                {"action": action, "terminal": terminal},
             )
-        except FileNotFoundError:
-            self._send_json(500, {"error": f"jarvis binary not found: {cfg.jarvis_bin}"})
-            return
-        except subprocess.TimeoutExpired:
-            self._send_json(504, {"error": "jarvis send timed out"})
-            return
-        except OSError as exc:
-            self._send_json(500, {"error": f"jarvis send failed: {exc}"})
             return
 
-        if proc.returncode != 0:
-            detail = (proc.stderr or proc.stdout or "").strip() or f"exit {proc.returncode}"
-            self._send_json(502, {"ok": False, "error": detail})
+        if action == "focus_worker":
+            terminal = payload.get("terminal")
+            if not isinstance(terminal, str) or not terminal:
+                self._send_json(400, {"ok": False, "error": "worker terminal is required"})
+                return
+            open_info = parse_open_md(cfg.repo_dir / "handoffs" / "OPEN.md")
+            running_terms = {w["terminal"] for w in open_info["workers"] if w.get("terminal")}
+            if terminal not in running_terms:
+                self._send_json(400, {"ok": False, "error": "worker terminal not listed in OPEN.md"})
+                return
+            self._run_subprocess(
+                [cfg.rex_bin, "focus", terminal],
+                REX_TIMEOUT_SEC,
+                "focus_worker",
+                {"action": action, "terminal": terminal},
+            )
             return
 
-        self._send_json(200, {"ok": True, "terminal": terminal})
+        if action == "open_diff":
+            self._run_subprocess(
+                [cfg.rex_bin, "do", "leaf_review_branch"],
+                REX_TIMEOUT_SEC,
+                "open_diff",
+                {"action": action},
+            )
+            return
+
+        if action == "open_handoff":
+            file_arg = payload.get("file")
+            target_real, err = _resolve_allowed_handoff(cfg.repo_dir, file_arg)
+            if target_real is None:
+                self._send_json(400, {"ok": False, "error": err or "invalid handoff"})
+                return
+            self._run_subprocess(
+                [cfg.rex_bin, "do", "leaf_open", f"target={target_real}"],
+                REX_TIMEOUT_SEC,
+                "open_handoff",
+                {"action": action, "file": file_arg},
+            )
+            return
+
+        if action == "ask_merge":
+            file_arg = payload.get("file")
+            target_real, err = _resolve_allowed_handoff(cfg.repo_dir, file_arg)
+            if target_real is None:
+                self._send_json(400, {"ok": False, "error": err or "invalid handoff"})
+                return
+            open_info = parse_open_md(cfg.repo_dir / "handoffs" / "OPEN.md")
+            lead_terminal = open_info["terminal"]
+            if not lead_terminal:
+                self._send_json(400, {"ok": False, "error": "no active Jarvis terminal in OPEN.md"})
+                return
+            self._run_subprocess(
+                [str(cfg.jarvis_bin), "send", lead_terminal, f"Please review and merge handoffs/{file_arg}"],
+                SEND_TIMEOUT_SEC,
+                "ask_merge",
+                {"action": action, "file": file_arg, "terminal": lead_terminal},
+            )
+            return
+
+        self._send_json(400, {"ok": False, "error": f"unsupported action: {action}"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        if parsed.path not in ("/api/send", "/api/action"):
+            self._send_json(404, {"error": "not found"})
+            return
+
+        payload = self._read_post_json()
+        if payload is None:
+            return
+
+        if parsed.path == "/api/send":
+            self._handle_send(payload)
+        else:
+            self._handle_action(payload)
 
     def _handle_sse(self) -> None:
         srv: JarvisUIServer = self.server  # type: ignore[assignment]
@@ -2703,18 +3157,18 @@ class JarvisUIHandler(BaseHTTPRequestHandler):
             return
 
 
-def open_in_rex(url: str) -> bool:
+def open_in_rex(url: str, rex_bin: str = "rex") -> bool:
     """Open the UI URL inside Rex's built-in browser pane without shell interpolation."""
     try:
         proc = subprocess.run(
-            ["rex", "do", "leaf_browser", f"url={url}"],
+            [rex_bin, "do", "leaf_browser", f"url={url}"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=REX_TIMEOUT_SEC,
         )
     except FileNotFoundError:
-        print("jarvis-ui: warning: rex not found on PATH; keeping server running", file=sys.stderr, flush=True)
+        print(f"jarvis-ui: warning: {rex_bin} not found; keeping server running", file=sys.stderr, flush=True)
         return False
     except (subprocess.SubprocessError, OSError) as exc:
         print(f"jarvis-ui: warning: rex launch failed ({exc}); keeping server running", file=sys.stderr, flush=True)
@@ -2735,13 +3189,14 @@ def create_server(cfg: UIConfig, poll_interval: float = SSE_POLL_SEC) -> JarvisU
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Jarvis local web chat UI (Step 1 prototype)")
+    p = argparse.ArgumentParser(description="Jarvis local web chat UI")
     p.add_argument("--repo", default=".", help="Repository root containing handoffs/ (default: .)")
     p.add_argument("--port", type=int, default=DEFAULT_PORT, help="Localhost port to bind (default: 0 = ephemeral)")
     p.add_argument("--transcript", default=None, help="Explicit transcript JSONL path override")
     p.add_argument("--agy-brain-dir", default=None, help="Override ~/.gemini/antigravity-cli/brain directory")
     p.add_argument("--jarvis-home", default=None, help="Override $JARVIS_HOME or ~/.jarvis directory")
     p.add_argument("--jarvis-bin", default=None, help="Override <repo>/handoffs/bin/jarvis path")
+    p.add_argument("--rex-bin", default="rex", help="Override rex binary name or path (default: rex)")
     p.add_argument("--token", default=None, help="Optional fixed auth token (default: random)")
     p.add_argument("--open-rex", action="store_true", help="Open UI in Rex's WebKit browser pane after binding")
     p.add_argument("--once-state", action="store_true", help="Print JSON state snapshot once and exit")
@@ -2758,6 +3213,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         agy_brain_dir=Path(args.agy_brain_dir) if args.agy_brain_dir else None,
         jarvis_home=Path(args.jarvis_home) if args.jarvis_home else None,
         jarvis_bin=Path(args.jarvis_bin) if args.jarvis_bin else None,
+        rex_bin=args.rex_bin,
         token=args.token,
         open_rex=args.open_rex,
         max_messages=args.max_messages,
@@ -2783,7 +3239,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     signal.signal(signal.SIGTERM, _request_stop)
 
     if cfg.open_rex:
-        threading.Thread(target=open_in_rex, args=(server.url,), daemon=True).start()
+        threading.Thread(target=open_in_rex, args=(server.url, cfg.rex_bin), daemon=True).start()
 
     try:
         server.serve_forever(poll_interval=0.25)

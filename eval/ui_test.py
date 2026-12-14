@@ -273,6 +273,7 @@ Usage band: amber (Claude: 5h 64% used, 14:19)
             )
             _write(repo / "handoffs/JARVIS.md", "# Ignored\n")
             _write(repo / "handoffs/LESSONS.md", "# Ignored\n")
+            _write(repo / "handoffs/TEMPLATE.md", "# Ignored template\nstatus: done\n")
             _write(
                 repo / "handoffs/2026-12-14-1400-done.md",
                 """# Demo feature handoff
@@ -374,12 +375,22 @@ class TestHTTPServerAndSecurity(unittest.TestCase):
         self.brain = self.root / "brain"
         self.home = self.root / "jarvis-home"
         self.send_log = self.root / "send-argv.json"
+        self.rex_log = self.root / "rex-argv.json"
         self.fake_jarvis = self.root / "fake-jarvis"
+        self.fake_rex = self.root / "fake-rex"
         self.transcript = self.root / "live.jsonl"
 
         _write(
             self.repo / "handoffs/OPEN.md",
-            "Jarvis session: term-live-42 · agy/gemini-4-neon-high\n\n## Running workers\n",
+            "Jarvis session: term-live-42 · agy/gemini-4-neon-high\n\n"
+            "## Running workers\n"
+            "- 2026-12-14 14:20 · agy/gemini-4-neon-high · term w-term-1 · handoffs/briefs/2026-12-14-1420-demo.md\n",
+        )
+        _write(self.repo / "handoffs/TEMPLATE.md", "# Template\nstatus: done\n")
+        self.handoff_name = "2026-12-14-1425-demo.md"
+        self.handoff_path = _write(
+            self.repo / "handoffs" / self.handoff_name,
+            "# Demo handoff\nstatus: done\nagent: agy gemini-4-neon-high\n## What changed\n- Did thing\n",
         )
         _write_jsonl(
             self.transcript,
@@ -398,6 +409,16 @@ class TestHTTPServerAndSecurity(unittest.TestCase):
         )
         os.chmod(self.fake_jarvis, os.stat(self.fake_jarvis).st_mode | stat.S_IXUSR)
 
+        # Fake rex binary that records exact argv to JSON
+        _write(
+            self.fake_rex,
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            f"with open({str(self.rex_log)!r}, 'w', encoding='utf-8') as f:\n"
+            "    json.dump(sys.argv, f)\n",
+        )
+        os.chmod(self.fake_rex, os.stat(self.fake_rex).st_mode | stat.S_IXUSR)
+
         self.token = "test-secret-token-123456"
         self.cfg = UI.UIConfig(
             repo_dir=self.repo,
@@ -406,6 +427,7 @@ class TestHTTPServerAndSecurity(unittest.TestCase):
             agy_brain_dir=self.brain,
             jarvis_home=self.home,
             jarvis_bin=self.fake_jarvis,
+            rex_bin=str(self.fake_rex),
             token=self.token,
         )
         self.server = UI.create_server(self.cfg, poll_interval=0.1)
@@ -458,9 +480,14 @@ class TestHTTPServerAndSecurity(unittest.TestCase):
         st, _, data = self._req("GET", "/api/state", headers={"X-Jarvis-Token": self.token})
         self.assertEqual(st, 200)
         payload = json.loads(data.decode("utf-8"))
-        for key in ("repo", "lead", "context", "quota", "workers", "questions", "handoffs", "working", "messages", "transcript_source", "updated_at"):
+        for key in (
+            "repo", "lead", "context", "quota", "workers", "questions",
+            "handoffs", "working", "messages", "transcript_source", "rex_available", "updated_at",
+        ):
             self.assertIn(key, payload)
         self.assertEqual(payload["lead"]["terminal"], "term-live-42")
+        self.assertTrue(payload["rex_available"])
+        self.assertEqual([h["name"] for h in payload["handoffs"]], [self.handoff_name])
         self.assertEqual(len(payload["messages"]), 2)
 
         st2, _, _ = self._req("GET", "/api/state", headers={"Cookie": f"jarvis_ui_token={self.token}"})
@@ -521,6 +548,175 @@ class TestHTTPServerAndSecurity(unittest.TestCase):
         _write(self.repo / "handoffs/OPEN.md", "Jarvis session: external · agy/gemini-4-neon-high\n")
         st, _, _ = self._req("POST", "/api/send", headers=base_hdrs, body=payload)
         self.assertEqual(st, 400)
+
+    def test_action_auth_csrf_and_rejections(self):
+        base_hdrs = {
+            "X-Jarvis-Token": self.token,
+            "Content-Type": "application/json",
+            "Origin": f"http://127.0.0.1:{self.port}",
+            "Sec-Fetch-Site": "same-origin",
+        }
+        body_diff = json.dumps({"action": "open_diff"}).encode("utf-8")
+
+        # Auth required (403)
+        st, _, _ = self._req(
+            "POST",
+            "/api/action",
+            headers={"Content-Type": "application/json"},
+            body=body_diff,
+        )
+        self.assertEqual(st, 403)
+
+        # CSRF: bad Origin (403)
+        st, _, _ = self._req(
+            "POST",
+            "/api/action",
+            headers={**base_hdrs, "Origin": "http://evil.example:9999"},
+            body=body_diff,
+        )
+        self.assertEqual(st, 403)
+
+        # CSRF: cross-site Sec-Fetch-Site (403)
+        st, _, _ = self._req(
+            "POST",
+            "/api/action",
+            headers={**base_hdrs, "Sec-Fetch-Site": "cross-site"},
+            body=body_diff,
+        )
+        self.assertEqual(st, 403)
+        self.assertFalse(self.rex_log.exists())
+
+        # Symlink inside handoffs/ escaping outside handoffs/ must be rejected
+        outside = _write(self.root / "secret.md", "# Outside\nstatus: done\n")
+        sym_handoff = self.repo / "handoffs" / "2026-12-14-1426-escape.md"
+        sym_handoff.symlink_to(outside)
+
+        bad_payloads = [
+            {},
+            {"action": "unknown_cmd"},
+            {"action": "focus_worker"},
+            {"action": "focus_worker", "terminal": "not-listed-term"},
+            {"action": "open_handoff", "file": "../OPEN.md"},
+            {"action": "open_handoff", "file": "sub/2026-12-14-1425-demo.md"},
+            {"action": "open_handoff", "file": "TEMPLATE.md"},
+            {"action": "open_handoff", "file": "OPEN.md"},
+            {"action": "open_handoff", "file": "nonexistent.md"},
+            {"action": "open_handoff", "file": sym_handoff.name},
+            {"action": "ask_merge", "file": "../OPEN.md"},
+            {"action": "ask_merge", "file": "TEMPLATE.md"},
+            {"action": "ask_merge", "file": "nonexistent.md"},
+            {"action": "ask_merge", "file": sym_handoff.name},
+        ]
+        for bad in bad_payloads:
+            st, _, _ = self._req(
+                "POST",
+                "/api/action",
+                headers=base_hdrs,
+                body=json.dumps(bad).encode("utf-8"),
+            )
+            self.assertEqual(st, 400, f"expected 400 for {bad!r}, got {st}")
+
+        self.assertFalse(self.rex_log.exists())
+        self.assertFalse(self.send_log.exists())
+
+        # focus_lead and ask_merge reject when OPEN.md has no active terminal
+        _write(self.repo / "handoffs/OPEN.md", "Jarvis session: external · agy/gemini-4-neon-high\n")
+        st, _, _ = self._req(
+            "POST",
+            "/api/action",
+            headers=base_hdrs,
+            body=json.dumps({"action": "focus_lead"}).encode("utf-8"),
+        )
+        self.assertEqual(st, 400)
+        st, _, _ = self._req(
+            "POST",
+            "/api/action",
+            headers=base_hdrs,
+            body=json.dumps({"action": "ask_merge", "file": self.handoff_name}).encode("utf-8"),
+        )
+        self.assertEqual(st, 400)
+
+    def test_action_happy_paths_and_subprocess_errors(self):
+        hdrs = {
+            "X-Jarvis-Token": self.token,
+            "Content-Type": "application/json",
+            "Origin": f"http://127.0.0.1:{self.port}",
+            "Sec-Fetch-Site": "same-origin",
+        }
+
+        # 1. focus_lead
+        st, _, data = self._req("POST", "/api/action", headers=hdrs, body=json.dumps({"action": "focus_lead"}).encode())
+        self.assertEqual(st, 200)
+        self.assertTrue(json.loads(data.decode())["ok"])
+        self.assertEqual(json.loads(self.rex_log.read_text()), [str(self.fake_rex), "focus", "term-live-42"])
+
+        # 2. focus_worker
+        st, _, data = self._req(
+            "POST",
+            "/api/action",
+            headers=hdrs,
+            body=json.dumps({"action": "focus_worker", "terminal": "w-term-1"}).encode(),
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(json.loads(data.decode())["ok"])
+        self.assertEqual(json.loads(self.rex_log.read_text()), [str(self.fake_rex), "focus", "w-term-1"])
+
+        # 3. open_diff
+        st, _, data = self._req("POST", "/api/action", headers=hdrs, body=json.dumps({"action": "open_diff"}).encode())
+        self.assertEqual(st, 200)
+        self.assertTrue(json.loads(data.decode())["ok"])
+        self.assertEqual(json.loads(self.rex_log.read_text()), [str(self.fake_rex), "do", "leaf_review_branch"])
+
+        # 4. open_handoff
+        st, _, data = self._req(
+            "POST",
+            "/api/action",
+            headers=hdrs,
+            body=json.dumps({"action": "open_handoff", "file": self.handoff_name}).encode(),
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(json.loads(data.decode())["ok"])
+        self.assertEqual(
+            json.loads(self.rex_log.read_text()),
+            [str(self.fake_rex), "do", "leaf_open", f"target={self.handoff_path.resolve()}"],
+        )
+
+        # 5. ask_merge
+        st, _, data = self._req(
+            "POST",
+            "/api/action",
+            headers=hdrs,
+            body=json.dumps({"action": "ask_merge", "file": self.handoff_name}).encode(),
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(json.loads(data.decode())["ok"])
+        self.assertEqual(
+            json.loads(self.send_log.read_text()),
+            [
+                str(self.fake_jarvis.resolve()),
+                "send",
+                "term-live-42",
+                f"Please review and merge handoffs/{self.handoff_name}",
+            ],
+        )
+
+        # 6. Non-zero exit from rex returns 502
+        _write(self.fake_rex, f"#!{sys.executable}\nimport sys\nsys.stderr.write('boom\\n')\nsys.exit(2)\n")
+        os.chmod(self.fake_rex, os.stat(self.fake_rex).st_mode | stat.S_IXUSR)
+        st, _, data = self._req("POST", "/api/action", headers=hdrs, body=json.dumps({"action": "open_diff"}).encode())
+        self.assertEqual(st, 502)
+        err_body = json.loads(data.decode())
+        self.assertFalse(err_body["ok"])
+        self.assertIn("boom", err_body["error"])
+
+        # 7. Missing rex_bin reports rex_available=False and returns 500 on action
+        self.cfg.rex_bin = str(self.root / "no-such-rex")
+        st_state, _, state_raw = self._req("GET", "/api/state", headers={"X-Jarvis-Token": self.token})
+        self.assertEqual(st_state, 200)
+        self.assertFalse(json.loads(state_raw.decode())["rex_available"])
+        st, _, data = self._req("POST", "/api/action", headers=hdrs, body=json.dumps({"action": "open_diff"}).encode())
+        self.assertEqual(st, 500)
+        self.assertFalse(json.loads(data.decode())["ok"])
 
     def test_sse_delivers_initial_and_live_update_without_blocking(self):
         conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
@@ -605,9 +801,12 @@ class TestCLIAndShutdown(unittest.TestCase):
                 argv = json.loads(log_path.read_text(encoding="utf-8"))
                 self.assertEqual(argv[1:], ["do", "leaf_browser", f"url={url}"])
 
-                # Missing rex returns False cleanly without raising
+                # Explicit rex_bin works even when PATH is empty
                 os.environ["PATH"] = str(Path(td) / "empty-bin")
                 self.assertFalse(UI.open_in_rex(url))
+                self.assertTrue(UI.open_in_rex(url, rex_bin=str(fake_rex)))
+                self.assertTrue(UI.is_rex_available(str(fake_rex)))
+                self.assertFalse(UI.is_rex_available(str(Path(td) / "missing-rex")))
             finally:
                 os.environ["PATH"] = old_path
 
@@ -623,6 +822,7 @@ class TestCLIAndShutdown(unittest.TestCase):
                     sys.executable, "-I", "-B", str(SCRIPT),
                     "--repo", str(repo),
                     "--transcript", str(t),
+                    "--rex-bin", str(Path(td) / "nonexistent-rex"),
                     "--once-state",
                 ],
                 capture_output=True,
@@ -633,6 +833,7 @@ class TestCLIAndShutdown(unittest.TestCase):
             snap = json.loads(out.stdout)
             self.assertEqual(snap["repo"]["name"], "cli-repo")
             self.assertEqual(snap["lead"]["terminal"], "term-cli")
+            self.assertFalse(snap["rex_available"])
             self.assertTrue(snap["working"])
 
             # Spawn real server subprocess on ephemeral port, verify URL line, then SIGTERM cleanly
@@ -690,6 +891,14 @@ class TestXSSSafety(unittest.TestCase):
         self.assertIn("function escapeHtml(", html_src)
         self.assertIn("const escaped = escapeHtml(raw);", html_src)
         self.assertIn("/^https?:\\/\\//i.test(url)", html_src)
+        # Step 2 UI controls & polish present
+        self.assertIn('id="diffBtn"', html_src)
+        self.assertIn('id="termBtn"', html_src)
+        self.assertIn("data-focus-worker=", html_src)
+        self.assertIn("data-open-handoff=", html_src)
+        self.assertIn("data-ask-merge=", html_src)
+        self.assertIn("Sent — waiting for Jarvis…", html_src)
+        self.assertIn("watcher updates", html_src)
 
 
 if __name__ == "__main__":
