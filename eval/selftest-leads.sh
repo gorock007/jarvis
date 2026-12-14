@@ -133,10 +133,15 @@ EOT
       $J watch --once >/dev/null; ! grep -q 'text /clear' "$FAKE_LOG" && grep -q 'send .*--text \[jarvis watch\] handoff handoffs/hl1.md' "$FAKE_LOG"
       check "watch: an agy Jarvis mid-turn (last stamp working) is woken, never cleared" $?
       echo "$(( $(date +%s) - 70 * 60 )) stop" > handoffs/.jarvis/lead.stamp; : > "$FAKE_LOG"
+      printf '# t\nstatus: done\nbrief: handoffs/briefs/l1b.md\n## Files\n- x\n' > handoffs/hl1b.md
+      $J watch --once >/dev/null; ! grep -q 'text /clear' "$FAKE_LOG" && grep -q 'send .*--text \[jarvis watch\] handoff handoffs/hl1b.md' "$FAKE_LOG"
+      check "…idle 70 min after its Stop, agy is woken, not cleared (JARVIS_AGY_IDLE_CLEAR defaults to 0)" $?
+      echo 'JARVIS_AGY_IDLE_CLEAR=1' >> handoffs/jarvis.conf
+      echo "$(( $(date +%s) - 70 * 60 )) stop" > handoffs/.jarvis/lead.stamp; : > "$FAKE_LOG"
       printf '# t\nstatus: done\nbrief: handoffs/briefs/l2.md\n## Files\n- x\n' > handoffs/hl2.md
       $J watch --once >/dev/null; grep -q 'send .*--text /clear' "$FAKE_LOG" && grep -q 'send .*Fresh session.*You are Jarvis, on agy.*hl2.md' "$FAKE_LOG" \
         && grep -q ' cleared$' handoffs/.jarvis/lead.stamp && tail -n 1 handoffs/.jarvis/watch.log | grep -q "$(printf '\tcleared\thandoff\t1')"
-      check "…idle 70 min after its Stop: agy's /clear, then the start prompt with the handoff; the idle clock restarts" $?
+      check "…with JARVIS_AGY_IDLE_CLEAR=1, idle 70 min after its Stop: agy's /clear, then the start prompt with the handoff; the idle clock restarts" $?
       # the watcher's clear is no turn: idle stays unknown (never cleared again) until a real one
       echo "$(( $(date +%s) - 70 * 60 )) cleared" > handoffs/.jarvis/lead.stamp; : > "$FAKE_LOG"
       $J status | grep -qx 'jarvis: idle unknown; automatic clear disabled until turn signals arrive'; check "…a 70-min-old cleared stamp is unknown idle in status" $?

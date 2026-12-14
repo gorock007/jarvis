@@ -34,6 +34,7 @@ JARVIS_BURN_AMBER=15     # points per JARVIS_BURN_MIN that turn the band amber w
 # shellcheck disable=SC2034 # read by lib/status.sh
 JARVIS_OPEN_MAX_KB=16    # OPEN.md over this many KB: jarvis status says to move finished notes to jarvis log
 JARVIS_IDLE_MIN=55       # minutes idle after which a big context is cheaper to clear than reload
+JARVIS_AGY_IDLE_CLEAR=${JARVIS_AGY_IDLE_CLEAR:-0}  # 0 = don't idle-clear agy (1M window); 1 = clear agy after JARVIS_IDLE_MIN
 JARVIS_GUARD_TOKENS=100000
 JARVIS_WATCH_SEC=60
 JARVIS_LOAD_WARN=${JARVIS_LOAD_WARN:-1.0}  # status and the watcher warn when the 5-minute load passes this x the core count; 0 = off

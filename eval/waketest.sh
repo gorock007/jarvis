@@ -153,11 +153,15 @@ reset_screen; pend a2; FAKE_SEND_DROP=1 tick >/dev/null
 [ -f "$st/watch.pending" ] && [ "$(logged)" = wake-failed ] && [ "$(sends)" = 1 ]; check "agy: a silently dropped wake keeps the batch, typed once" $?
 : > "$FAKE_LOG"; tick >/dev/null; [ ! -f "$st/watch.pending" ] && [ "$(nlog woke)" = 2 ]; check "…delivered on the next tick" $?
 
-stop70; reset_screen; pend a3; out=$(FAKE_DROP_FRESH=1 tick)
+stop70; reset_screen; pend a3; : > "$FAKE_LOG"; tick >/dev/null
+[ ! -f "$st/watch.pending" ] && [ "$(sent 'text /clear')" = 0 ] && [ "$(sent 'text \[jarvis watch\] handoff')" = 1 ] && [ "$(nlog woke)" = 3 ]
+check "agy: idle clear is off by default (JARVIS_AGY_IDLE_CLEAR=0): a 70-min-idle agy is woken, never cleared" $?
+echo 'JARVIS_AGY_IDLE_CLEAR=1' >> handoffs/jarvis.conf
+stop70; reset_screen; pend a3b; out=$(FAKE_DROP_FRESH=1 tick)
 [ -f "$st/watch.pending" ] && [ "$(lst prompt)" = pending ] && [ "$(sent 'text /clear')" = 1 ] && [ "$(sent 'Fresh session')" = 1 ]
 check "agy idle clear: /clear went in, the fresh prompt dropped → batch and lead's pending prompt kept" $?
 : > "$FAKE_LOG"; tick >/dev/null
-[ ! -f "$st/watch.pending" ] && [ -z "$(lst prompt)" ] && [ "$(sent 'text /clear')" = 0 ] && [ "$(sent 'Fresh session')" = 1 ] && [ "$(nlog woke)" = 3 ]
+[ ! -f "$st/watch.pending" ] && [ -z "$(lst prompt)" ] && [ "$(sent 'text /clear')" = 0 ] && [ "$(sent 'Fresh session')" = 1 ] && [ "$(nlog woke)" = 4 ]
 check "…the next tick sends only the fresh prompt, never a second /clear" $?
 
 # a managed lead's wake is pinned to a generation (JARVIS_LEAD_EXPECT_GENERATION): one its

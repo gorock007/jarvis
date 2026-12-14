@@ -441,6 +441,7 @@ lead_prepare_job() {
 # unconfirmed or half-sent, not limited. Unknown idle never clears.
 lead_clearable() { # $1 = idle minutes
   case "$(lead_stamp_kind)" in stop) ;; *) return 1 ;; esac
+  [ "$(lead_agent)" = agy ] && [ "${JARVIS_AGY_IDLE_CLEAR:-0}" != 1 ] && return 1
   ! lead_launch_stale || return 1
   [ -n "$1" ] && [ "$1" -ge "$JARVIS_IDLE_MIN" ] || return 1
   [ -z "$(lead_get reset)" ] && [ -z "$(lead_get prompt)" ] && [ ! -f "$STATE/lead-limit" ]
