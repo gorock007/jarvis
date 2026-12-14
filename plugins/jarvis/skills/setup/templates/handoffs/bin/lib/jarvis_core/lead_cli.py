@@ -51,7 +51,7 @@ OPEN_MAX = 1024 * 1024
 UNKNOWN = "unknown — not recovered from the outgoing conversation"
 MARKERS = ("CLAUDECODE", "ANTIGRAVITY_AGENT", "OPENCODE", "CODEX_THREAD_ID", "CODEX_SHELL")
 PROJECTIONS = ("lead.launch", "lead.state", "lead.stamp", "session.json", "lead.external.json", "lead-limit",
-               "lead-limit.told", "claude-clear-pending")
+               "lead-limit.told", "claude-clear-pending", "claude-clear-pending.generation")
 KEEP_DIRS = 4                      # per-generation support folders kept besides the current one
 BOUND = ".bound"                   # in a support folder: bind ran for that generation
 _BOOT = re.compile(r"[0-9a-f]{32}")
@@ -262,6 +262,31 @@ def source_idle(ctx, doc):
     return bool(gen and gen.group(1) == str(doc["active"]["generation"]) and stamp.split()[1:2] == ["stop"])
 
 
+def open_request(ctx, doc, target, reason, emergency, settings, now, source_obs=None, target_obs=None, write=None):
+    """Persist one handover request, jarvis handover's or the watcher's automatic one: opened
+    on doc's revision while doc is active, its attempt consumed in that same write
+    (lead_state.open_request). write(change, **checks) saves it: the command line's update
+    (a busy lock retried, a lost race a Die), else lead_state.update, whose Conflict or Busy
+    reach the caller with nothing opened. Returns the saved doc."""
+    rid = lead_state.new_id()
+    saved = settings.as_dict() if not settings.error else lead_quota.Settings().as_dict()
+    write = write or (lambda change, **checks: update(ctx, change, **checks))
+    return write(lambda d: lead_state.open_request(d, target, reason, emergency, saved, now, settings.grace_sec,
+                                                   source_observation=source_obs, target_observation=target_obs, rid=rid),
+                 revision=doc["revision"], phase="active")
+
+
+def start_request(ctx, info, doc):
+    """Start doc's request through the supervisor, never as an ordinary send: its preparation,
+    typed now when the source is idle (lead.stamp) and else queued for its next stop (the
+    watcher types it then), or an emergency's handover (no preparation turn). The reply."""
+    req = doc["request"]
+    if req["emergency"]:
+        return rpc(ctx, info, "handover", request_id=req["id"])
+    return rpc(ctx, info, "prepare", request_id=req["id"], text=prepare_text(req["id"], req["target"], req["deadline_at"]),
+               idle=source_idle(ctx, doc))
+
+
 def request(ctx, c, target, reason):
     scope = lead_state.supported_scope(ctx)
     if scope:
@@ -287,20 +312,16 @@ def request(ctx, c, target, reason):
     if held:
         raise Die("handover to %s/%s held: %s" % (target["agent"], target["model"], held), BUSY)
     now = time.time()
-    rid = lead_state.new_id()
-    saved = settings.as_dict() if not settings.error else lead_quota.Settings().as_dict()
-    doc = update(ctx, lambda d: lead_state.open_request(d, target, reason, False, saved, now, settings.grace_sec,
-                                                        target_observation=obs, rid=rid),
-                 revision=doc["revision"], phase="active")
-    text = prepare_text(rid, target, now + settings.grace_sec)
+    doc = open_request(ctx, doc, target, reason, False, settings, now, target_obs=obs)
+    rid = doc["request"]["id"]
     print("handover %s requested: %s/%s generation %d -> %s/%s (%s); it prepares until %s"
           % (rid, act["agent"], act["model"], act["generation"], target["agent"], target["model"], reason,
              time.strftime("%H:%M", time.localtime(now + settings.grace_sec))))
     if c.lead:  # the source asked itself: its instructions are this output, not a typed turn
         update(ctx, lambda d: lead_state.mark_prepare_sent(d, rid), phase="preparing", request_id=rid)
-        print(text)
+        print(prepare_text(rid, target, doc["request"]["deadline_at"]))
         return OK
-    rep = rpc(ctx, info, "prepare", request_id=rid, text=text, idle=source_idle(ctx, doc))
+    rep = start_request(ctx, info, doc)
     if rep.get("ok"):
         print("preparation %s" % ("typed into the lead" if rep.get("sent") else "queued for the lead's next stop"))
     else:
@@ -784,7 +805,8 @@ def project(ctx, d, gen, agent, terminal):
     lead_state.write_atomic(os.path.join(ctx.state, "lead.launch"),
                             ("agent: %s\nterminal: %s\ngeneration: %d\n" % (agent, terminal, gen)).encode(), 0o644)
     lead_state.write_atomic(os.path.join(ctx.state, "lead.stamp"), ("%d unknown\n" % int(time.time())).encode(), 0o644)
-    for name in ("lead.state", "session.json", "lead.external.json", "lead-limit", "lead-limit.told", "claude-clear-pending"):
+    for name in ("lead.state", "session.json", "lead.external.json", "lead-limit", "lead-limit.told", "claude-clear-pending",
+                 "claude-clear-pending.generation"):
         with contextlib.suppress(FileNotFoundError):
             os.unlink(os.path.join(ctx.state, name))
     for name in os.listdir(ctx.state):

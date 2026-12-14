@@ -1055,6 +1055,8 @@ while True:  # a hung-up terminal (its supervisor gone) leaves it running: only 
             tty_ok = False
             continue
         w("in", line.decode())
+        for said in line.decode().split("SAY ")[1:]:  # a line the test has it show on its screen
+            os.write(1, ("\r\n" + said.split("\r")[0].split("\n")[0] + "\r\n").encode())
 '''
 
 PREP = r'''
@@ -1072,6 +1074,12 @@ if args[0] == "check":
     sys.exit(0)
 gen = args[args.index("--generation") + 1]
 mode = b.get("gen" + gen, "idle")
+if b.get("bind"):  # the real launch projections and handover file (lead_cli.bind), then the fake CLI
+    import subprocess
+    p = subprocess.run([sys.executable, "-I", "-B", b["bind"], "lead-prepare", "bind"] + args[1:],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(os.environ, **b.get("bind_env", {})))
+    with open(os.path.join(d, "bind-%s" % gen), "wb") as f:
+        f.write(b"%d\n" % p.returncode + p.stdout)
 if mode == "slowprep":
     with open(os.path.join(d, "prep-pid"), "w") as f:
         f.write(str(os.getpid()))
@@ -2354,7 +2362,8 @@ class BindTest(CliTemp):
         lead_state.create(self.state, owner("agy", 1))
         old = {"lead.launch": "agent: agy\nterminal: jt-1\ngeneration: 7\n", "session.json": '{"session_id": "old-sid"}',
                "lead.external.json": '{"session_id": "old-sid"}', "lead-limit": "t: 1\nsource: screen\n",
-               "lead.state": "root: old-root\n", "claude-clear-pending": "70", "guard-old-sid": ""}
+               "lead.state": "root: old-root\n", "claude-clear-pending": "70", "claude-clear-pending.generation": "6\n",
+               "guard-old-sid": ""}
         for name, text in old.items():
             self.write(os.path.join(self.state, name), text)
         olddir = os.path.join(self.state, "launch/lead/m-7-cccccccc")
@@ -2366,9 +2375,10 @@ class BindTest(CliTemp):
         self.assertEqual(code, 0, out)
         d = out.split("\n")[0]
         self.assertEqual(d, "handoffs/.jarvis/launch/lead/m-1-bbbbbbbb")
-        for name in ("session.json", "lead.external.json", "lead-limit", "lead.state", "claude-clear-pending", "guard-old-sid"):
+        for name in ("session.json", "lead.external.json", "lead-limit", "lead.state", "claude-clear-pending",
+                     "claude-clear-pending.generation", "guard-old-sid"):
             self.assertFalse(os.path.exists(os.path.join(self.state, name)), name)
-        for name in ("session.json", "lead-limit", "lead.launch"):
+        for name in ("session.json", "lead-limit", "lead.launch", "claude-clear-pending.generation"):
             with open(os.path.join(self.root, d, "previous", name)) as f:
                 self.assertEqual(f.read(), old[name], "archived, not lost")
         with open(os.path.join(self.state, "lead.launch")) as f:
@@ -2601,6 +2611,10 @@ class HookFenceTest(Temp):
         self.payload = {"error": "RESOURCE_EXHAUSTED (429)", "modelName": "gemini-4-neon-high"}
         self.hook("lead", "stop", "agy", "1")
         self.assertIn("generation: 1", Path(self.state, "lead-limit").read_text())
+        rec = lead_quota.read_limit(self.state)
+        self.assertEqual((rec["source"], rec["agent"], rec["generation"], rec["terminal"]), ("hook", "agy", 1, "%1"))
+        self.assertTrue(lead_quota.bound_limit(rec, self.doc["active"], self.doc["terminal"]),
+                        "a managed hook's limit binds to its own generation")
         before = self.protected()
         self.hook("lead", "stop", "agy", "1")
         self.assertEqual(self.protected(), before)
@@ -3089,13 +3103,13 @@ class WatchTemp(SupTemp):
                                        "JARVIS_HOME": self.sjhome, "FAKE_HOST_LOG": self.hlog, "TMUX": "/nonexistent/tmux,1,0",
                                        "TMUX_PANE": self.LEAD, "JARVIS_CORE_ENVKEYS": "JARVIS_HOME"})
 
-    def tick(self, br=None, pr=None):
+    def tick(self, br=None, pr=None, ho=None):
         ctx = self.wctx()
         br = br or self.real_bridge(ctx)
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
                 unittest.mock.patch.object(watch.machine, "watch_events", lambda *a, **k: []):
-            self.assertEqual(watch.watch_tick(ctx, br, watch.Patterns.load(br), pr=pr), 0)
+            self.assertEqual(watch.watch_tick(ctx, br, watch.Patterns.load(br), pr=pr, ho=ho), 0)
         return out.getvalue()
 
     def handoff(self, name=None):
@@ -3526,6 +3540,544 @@ class WatchHoldTest(WatchTemp):
                          "a stale owner: jarvis.conf's agy, legacy wake, no pin")
         self.assertIn(b, br.typed()[0][1])
         self.assertNotIn("lead-hold", self.log())
+
+
+class AutoTemp(WatchTemp, CliTemp):
+    """The automatic handover (2C-2a) end to end: an agy lead (generation 1) under a real
+    supervisor in the WatchTemp checkout, Claude its configured fallback. Quota files
+    (JARVIS_HOME's agy-quota.json and usage.json) and an intact, empty provider ledger are
+    written here; the target's CLI is a fake that records it ran (the preflight only looks
+    for it); the snapshot job is the real one. Ticks run in-process over the real bridge."""
+
+    def setUp(self):
+        super().setUp()
+        self.ran = os.path.join(self.tmp, "agent-ran")
+        claude = os.path.join(self.tmp, "agentbin", "claude")
+        self.write(claude, "#!/bin/sh\necho claude >> %s\nexit 1\n" % self.ran, 0o755)
+        self.cfg.update(JARVIS_AGENT_claude=claude + " --dangerously-skip-permissions", JARVIS_AGENT_agy="/nonexistent/agy",
+                        JARVIS_STALE_MIN="30")
+        tel = os.path.join(self.sjhome, "telemetry")
+        os.makedirs(tel, mode=0o700)
+        for name in ("events.jsonl", "write.lock"):
+            self.write(os.path.join(tel, name), "", 0o600)
+        self.quota()
+
+    def quota(self, agy=(80, 80), claude=(10, 10), agy_age=30):
+        """Fresh readings: agy's remaining percent (5h, 7d) agy_age seconds old, Claude's used percent."""
+        now = time.time()
+        self.write(os.path.join(self.sjhome, "agy-quota.json"), json.dumps(
+            {"schema": 1, "ts": int(now - agy_age), "gemini": {"five_hour": {"remaining_pct": agy[0], "resets": None},
+                                                                "weekly": {"remaining_pct": agy[1], "resets": None}}}))
+        self.write(os.path.join(self.sjhome, "usage.json"), json.dumps(
+            {"ts": int(now - 30), "five_hour": {"used_percentage": claude[0], "resets_at": int(now + 3600)},
+             "seven_day": {"used_percentage": claude[1], "resets_at": int(now + 86400)}}))
+
+    def stamp(self, kind, gen=1, agent="agy"):
+        """The lead's hooks: lead.launch for gen, lead.stamp kind (stop: idle, working: busy)."""
+        self.write(os.path.join(self.state, "lead.launch"), "agent: %s\nterminal: %s\ngeneration: %d\n" % (agent, self.LEAD, gen))
+        self.write(os.path.join(self.state, "lead.stamp"), "%d %s\n" % (int(time.time()), kind))
+
+    def limit(self, gen=1, agent="agy", scoped=True):
+        """lead-limit as lead_limit_set writes it from a managed lead's hook (scoped) or a legacy one."""
+        text = "t: %d\nsource: hook\ntext: RESOURCE_EXHAUSTED (code 429)\n" % int(time.time())
+        if scoped:
+            text += "agent: %s\ngeneration: %d\nterminal: %s\n" % (agent, gen, self.LEAD)
+        self.write(os.path.join(self.state, "lead-limit"), text)
+
+    def doc(self):
+        return lead_state.load(self.state)
+
+    def rid(self):
+        return self.doc()["request"]["id"]
+
+    def requests(self):
+        """Every request ever opened: the current one and the archived ones."""
+        d = lead_state.archive_dir(self.state)
+        done = sorted(n for n in os.listdir(d) if os.path.isfile(os.path.join(d, n, "request.json"))) if os.path.isdir(d) else []
+        cur = self.doc()["request"]
+        return done + ([cur["id"]] if cur and cur["id"] not in done else [])
+
+    def preps(self, gen=1):
+        return self.typed_into(gen).count("[jarvis handover] Request")
+
+    def exec_(self, rid, gen=1):
+        return self.handover(self.as_lead(gen), "--exec", rid, "--body", self.body())
+
+
+class AutoHandoverTest(AutoTemp):
+    """The watcher opens a quota handover on its own, once, and starts its preparation through
+    the supervisor (never through deliver); the 2C-1 hold fences delivery from then on."""
+
+    def test_low_quota_with_no_events_one_request_one_preparation(self):
+        self.behave(gen2="accept")
+        self.run_sup()
+        self.stamp("stop")
+        out = self.tick()
+        self.assertIsNone(self.doc()["request"], "a healthy source: nothing")
+        self.assertFalse(os.path.exists(os.path.join(self.state, watch.HOLD)))
+        self.quota(agy=(3, 80))
+        out = self.tick()
+        doc = self.doc()
+        req = doc["request"]
+        self.assertIsNotNone(req, out)
+        self.assertEqual((doc["phase"], req["reason"], req["emergency"], req["target"]["agent"], req["target"]["model"]),
+                         ("preparing", "low-5h", False, "claude", "claude-opus-5-5"))
+        self.assertTrue(doc["episodes"]["agy"]["attempted"], "the attempt is consumed with the request")
+        self.assertEqual(doc["last_attempt_at"], req["created_at"])
+        self.assertEqual(req["source_observation"]["five_hour_remaining"], 3)
+        self.assertIsNone(self.pending_bytes(), "no events were pending, and none were made up")
+        until(lambda: self.preps() == 1, what="the preparation typed into generation 1")
+        self.assertIn(req["id"], self.typed_into(1))
+        self.assertTrue(self.doc()["request"]["prepare_sent"])
+        self.assertIn("automatic handover %s" % req["id"], out)
+        for _ in range(2):
+            self.tick()
+        time.sleep(0.5)
+        self.assertEqual(self.preps(), 1, "one preparation wake")
+        self.assertEqual(self.log().count("\thandover-request\t"), 1)
+        self.assertEqual(self.requests(), [req["id"]])
+        a = self.handoff()
+        self.tick()
+        self.assertIn(a, self.pend(), "the 2C-1 hold fences ordinary delivery")
+        self.assertNotIn(a, self.typed_into(1))
+        code, out = self.exec_(req["id"])
+        self.assertEqual(code, 0, out)
+        code, again = self.exec_(req["id"])
+        self.assertEqual((code, "already ready" in again), (0, True), "--exec is idempotent after an automatic request")
+        self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2 accepted")
+        self.tick()
+        until(lambda: a in self.typed_into(2), what="the held batch at the new lead")
+        self.tick()
+        self.assertEqual(self.requests(), [req["id"]], "Claude, healthy, leads: no second request")
+        self.assertFalse(os.path.exists(self.ran), "no agent CLI ran outside the supervisor")
+
+    def test_a_busy_source_gets_its_preparation_at_its_next_stop(self):
+        self.run_sup()
+        self.stamp("working")
+        self.quota(agy=(80, 4))
+        self.tick()
+        req = self.doc()["request"]
+        self.assertEqual((req["reason"], req["prepare_sent"]), ("low-7d", False))
+        self.assertTrue(self.rpc("status")["pending_prepare"], "queued at the supervisor")
+        self.tick()
+        time.sleep(0.5)
+        self.assertEqual(self.preps(), 0, "never typed into a running turn")
+        self.stamp("stop")
+        self.tick()
+        until(lambda: self.preps() == 1, what="the preparation at the source's next stop")
+        self.assertTrue(self.doc()["request"]["prepare_sent"])
+        self.stamp("stop")
+        self.tick()
+        self.tick()
+        time.sleep(0.5)
+        self.assertEqual(self.preps(), 1, "at most one preparation wake")
+        self.assertEqual(self.log().count("\thandover-prepare\t"), 1)
+        self.assertEqual(len(self.requests()), 1)
+
+    def test_grace_timeout_is_an_emergency_with_the_partial_draft(self):
+        self.cfg["JARVIS_LEAD_HANDOVER_GRACE_SEC"] = "10"
+        self.behave(gen2="accept", bind=str(MAIN), bind_env=self.env("tmux"))
+        self.run_sup()
+        self.stamp("working")
+        self.quota(agy=(2, 80))
+        self.tick()
+        rid = self.rid()
+        self.write(os.path.join(self.state, lead_cli.BODY), "## Current objective\nhalf written before the deadline\n")
+        self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2 after the deadline",
+                        timeout=60)
+        self.assertEqual((self.fake("bind", 2) or "").split("\n")[0], "0", self.fake("bind", 2))
+        ho = self.text(os.path.join(lead_state.archive_dir(self.state), rid, lead_cli.HANDOVER))
+        self.assertIn("mode: emergency", ho)
+        self.assertIn("no handover published by the deadline", ho)
+        self.assertIn("half written", self.text(os.path.join(lead_state.archive_dir(self.state), rid, "draft.md")))
+        self.assertEqual(self.preps(), 0, "the busy source was never typed into")
+
+    def test_a_limit_before_preparation_is_an_emergency_with_no_prepare_turn(self):
+        self.behave(gen2="accept")
+        self.run_sup()
+        self.stamp("stop")
+        self.quota(agy=(95, 95), agy_age=3 * 3600)  # high, but stale: unknown
+        self.tick()
+        self.assertIsNone(self.doc()["request"], "a stale reading asks for nothing")
+        self.limit(scoped=False)
+        self.tick()
+        self.assertIsNone(self.doc()["request"], "a legacy, unscoped limit never authorizes a managed emergency")
+        self.limit(gen=2)
+        self.tick()
+        self.assertIsNone(self.doc()["request"], "nor another generation's")
+        self.limit(gen=1)
+        self.tick()
+        rid = self.rid() if self.doc()["request"] else self.requests()[0]
+        req = self.jload(os.path.join(lead_state.archive_dir(self.state), rid, "request.json")) if not self.doc()["request"] \
+            else self.doc()["request"]
+        self.assertEqual((req["reason"], req["emergency"]), ("limit", True), "the bound limit beats the stale high quota")
+        self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2")
+        self.assertEqual(self.preps(), 0, "an emergency has no preparation turn")
+        self.assertEqual(self.requests(), [rid])
+
+    def test_the_same_limit_after_preparation_moves_on_without_a_second_request(self):
+        self.behave(gen2="accept")
+        self.run_sup()
+        self.stamp("stop")
+        self.quota(agy=(3, 80))
+        self.tick()
+        rid = self.rid()
+        until(lambda: self.preps() == 1, what="the preparation")
+        self.limit(gen=1)
+        out = self.tick()
+        self.assertIn("hit its limit while preparing", out)
+        self.assertIn("\thandover-emergency\tlimit", self.log())
+        self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2")
+        self.tick()
+        self.assertEqual(self.requests(), [rid], "no second request")
+        self.assertEqual(self.jload(os.path.join(lead_state.archive_dir(self.state), rid, "request.json"))["reason"], "low-5h")
+
+    def test_target_no_longer_eligible_before_the_stop_keeps_the_source(self):
+        self.behave(eligible=False, reason="target-red")
+        self.run_sup()
+        self.stamp("stop")
+        self.quota(agy=(3, 80))
+        self.tick()
+        rid = self.rid()
+        until(lambda: self.preps() == 1, what="the preparation")
+        a = self.handoff()
+        self.tick()
+        self.assertNotIn(a, self.typed_into(1))
+        self.assertEqual(self.exec_(rid)[0], 0)
+        doc = self.wait_state(lambda d: d["request"] is None, "the request called off")
+        self.assertEqual((doc["phase"], doc["active"]["generation"]), ("active", 1), "the source keeps the lead")
+        closed = self.jload(os.path.join(lead_state.archive_dir(self.state), rid, "request.json"))
+        self.assertIn("target-red", closed["error"])
+        self.tick()
+        until(lambda: a in self.typed_into(1), what="delivery resumed to the source")
+        self.tick()
+        self.assertTrue(self.doc()["episodes"]["agy"]["attempted"], "the attempt stays consumed")
+        self.assertEqual(self.requests(), [rid], "no new request for the same episode")
+        self.assertIn("episode-attempted", self.text(os.path.join(self.state, watch.HOLD)))
+        self.assertEqual(self.log().count("\thandover-hold\tepisode-attempted"), 1, "a hold reason logged once")
+        self.assertEqual(self.live_clis(), [1])
+
+    def test_no_supervisor_no_request(self):
+        self.quota(agy=(3, 80))
+        self.stamp("stop")
+        dead = {"pid": 4242, "start": "Thu_Jan_15_08:00:00_2027", "boot_id": "d" * 32}
+        for sup in (dead, None):  # a dead one, then this test's own PID with no supervisor.json
+            with self.subTest(sup=bool(sup)):
+                shutil.rmtree(self.state, ignore_errors=True)
+                os.makedirs(self.state)
+                self.owner(sup=sup)
+                rev = self.doc()["revision"]
+                self.tick(RecBridge())
+                doc = self.doc()
+                self.assertEqual((doc["revision"], doc["request"]), (rev, None))
+                self.assertNotIn("handover-", self.log())
+
+    def test_disabled_after_a_request_finishes_it_and_opens_no_other(self):
+        self.behave(gen2="accept")
+        self.run_sup()
+        self.stamp("working")
+        self.quota(agy=(3, 80))
+        self.tick()
+        rid = self.rid()
+        self.cfg["JARVIS_LEAD_HANDOVER_PCT"] = "0"
+        self.stamp("stop")
+        self.tick()
+        until(lambda: self.preps() == 1, what="the open request's preparation, settings off or not")
+        self.assertEqual(self.exec_(rid)[0], 0)
+        self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2")
+        self.quota(agy=(80, 80), claude=(98, 10))  # the new lead low too: automatic requests are off
+        self.stamp("stop", gen=2, agent="claude")
+        self.tick()
+        self.assertEqual(self.requests(), [rid])
+        self.assertFalse(os.path.exists(os.path.join(self.state, watch.HOLD)))
+
+    def test_two_watchers_open_one_request(self):
+        self.run_sup()
+        self.stamp("stop")
+        self.quota(agy=(3, 80))
+        ctx = self.wctx()
+        br = self.real_bridge(ctx)
+        ep = lead_state.new_episode(time.time() - 60)  # open already: both decide on the same state
+        stale = lead_state.update(self.state, lambda d: lead_state.validate(dict(d, episodes=dict(d["episodes"], agy=ep))))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            first = watch.Handover(ctx, sync=True)
+            first.tick(watch.Tick(ctx, br, watch.Patterns.load(br), watch.Settings(ctx)))
+            rid = self.rid()
+            late = watch.Handover(ctx, sync=True)  # decided on the state before the first one wrote
+            t = watch.Tick(ctx, br, watch.Patterns.load(br), watch.Settings(ctx))
+            late._decide(t, stale, lead_cli.live_info(ctx, stale), Settings.from_ctx(ctx), None, late._snapshot(stale))
+            first.shutdown()
+            late.shutdown()
+        self.assertEqual(self.requests(), [rid], "the revision check decided: one request")
+        self.assertIn("\thandover-race\t", self.log())
+        self.assertIn("not opened here", out.getvalue())
+        until(lambda: self.preps() == 1, what="the winner's preparation")
+        time.sleep(0.5)
+        self.assertEqual(self.preps(), 1)
+
+    def test_watch_once_racing_the_loop_opens_one_request(self):
+        self.run_sup()
+        self.stamp("stop")
+        self.quota(agy=(3, 80))
+        ctx = self.wctx()
+        go = threading.Barrier(2)
+        errs = []
+
+        def run():
+            try:
+                br = self.real_bridge(ctx)
+                t = watch.Tick(ctx, br, watch.Patterns.load(br), watch.Settings(ctx))
+                ho = watch.Handover(ctx, sync=True)
+                go.wait(10)
+                try:
+                    ho.tick(t)
+                finally:
+                    ho.shutdown()
+            except Exception as e:  # noqa: BLE001
+                errs.append(e)
+        with contextlib.redirect_stdout(io.StringIO()):
+            ths = [threading.Thread(target=run) for _ in range(2)]
+            for th in ths:
+                th.start()
+            for th in ths:
+                th.join(60)
+        self.assertEqual(errs, [])
+        self.assertEqual(len(self.requests()), 1)
+        self.assertEqual(self.log().count("\thandover-request\t"), 1)
+        until(lambda: self.preps() == 1, what="one preparation")
+        time.sleep(0.5)
+        self.assertEqual(self.preps(), 1)
+
+    def test_a_slow_snapshot_job_never_holds_up_worker_events(self):
+        self.run_sup()
+        self.stamp("stop")
+        self.quota(agy=(3, 80))
+        ctx = self.wctx()
+        ho = watch.Handover(ctx, argv=[PY, "-I", "-B", "-c", "import time; time.sleep(120)"])
+        self.addCleanup(ho.shutdown)
+        a = self.handoff()
+        t0 = time.monotonic()
+        self.tick(ho=ho)
+        self.assertLess(time.monotonic() - t0, lead_quota.JOB_SEC, "the tick never waits on the job")
+        until(lambda: a in self.typed_into(1), what="the worker event delivered meanwhile")
+        pid = ho.job.proc.pid
+        self.assertTrue(alive(pid))
+        time.sleep(lead_quota.JOB_SEC + 0.2)
+        b = self.handoff()
+        self.tick(ho=ho)
+        self.assertIsNone(ho.job, "timed out: killed and reaped")
+        self.assertFalse(alive(pid))
+        until(lambda: b in self.typed_into(1), what="the next event")
+        self.assertEqual(self.requests(), [], "a timeout is unknown: no request")
+        ho2 = watch.Handover(ctx, argv=[PY, "-I", "-B", "-c", "import time; time.sleep(120)"])
+        self.tick(ho=ho2)
+        pid = ho2.job.proc.pid
+        ho2.shutdown()
+        self.assertFalse(alive(pid), "shutdown reaps a running job")
+
+    def test_a_restart_in_any_phase_resumes_without_repeating(self):
+        self.run_sup()
+        self.stamp("stop")
+        self.quota(agy=(3, 80))
+        ep = dict(lead_state.new_episode(time.time() - 600), attempted=True)
+        lead_state.update(self.state, lambda d: lead_state.validate(dict(d, episodes=dict(d["episodes"], agy=ep))))
+        self.tick()
+        doc = self.doc()
+        self.assertIsNone(doc["request"], "active with an attempted episode: held")
+        self.assertEqual(doc["episodes"]["agy"]["episode_id"], ep["episode_id"])
+        self.assertTrue(doc["episodes"]["agy"]["attempted"], "a restart never resets the attempt")
+        self.assertIn("episode-attempted", self.text(os.path.join(self.state, watch.HOLD)))
+        lead_state.update(self.state, lambda d: lead_state.validate(dict(d, episodes=dict(d["episodes"], agy=None),
+                                                                        last_attempt_at=time.time() - 60)))
+        self.tick()
+        self.assertIsNone(self.doc()["request"], "the checkout-wide cooldown holds too")
+        self.assertIn("cooldown", self.text(os.path.join(self.state, watch.HOLD)))
+        self.assertEqual(self.log().count("\thandover-hold\t"), 2, "one line per change of reason")
+        # preparing, its preparation sent: never a second one
+        lead_state.update(self.state, lambda d: lead_state.validate(dict(d, last_attempt_at=None)))
+        self.tick()
+        until(lambda: self.preps() == 1, what="a preparation")
+        self.tick()
+        time.sleep(0.5)
+        self.assertEqual(self.preps(), 1)
+        self.assertTrue(self.rpc("cancel", request_id=self.rid())["ok"])
+        self._stop_all()
+        # quiescing, starting and failed (no live supervisor): nothing written, nothing started
+        for phase in ("quiescing", "starting", "failed"):
+            with self.subTest(phase=phase):
+                shutil.rmtree(self.state, ignore_errors=True)
+                os.makedirs(self.state)
+                WatchHoldTest.phase(self, phase)
+                before = self.text(self.owner_file())
+                self.tick(RecBridge())
+                self.assertEqual(self.text(self.owner_file()), before)
+
+
+class AutoScreenTest(AutoTemp):
+    """A managed agy lead's screen limit: read pinned to its generation and recorded with it
+    (lead.sh's lead_limit_set); a line quoting the error in backticks is no limit."""
+
+    def say(self, text):
+        self.assertTrue(self.rpc("send", text="SAY " + text, enter=True)["ok"])
+        until(lambda: text in self.rpc("read")["text"], what="the line on the screen")
+
+    def test_a_quoted_limit_never_triggers_a_real_one_does(self):
+        self.behave(gen2="accept")
+        self.run_sup()
+        self.stamp("stop")
+        self.say("agy prints `RESOURCE_EXHAUSTED (code 429)` when it is out")
+        self.tick()
+        self.assertFalse(os.path.exists(os.path.join(self.state, "lead-limit")), "a quoted line is no limit")
+        self.assertIsNone(self.doc()["request"])
+        self.say("RESOURCE_EXHAUSTED (code 429)")
+        self.tick()
+        rec = lead_quota.read_limit(self.state)
+        self.assertEqual((rec["source"], rec["agent"], rec["generation"], rec["terminal"]), ("screen", "agy", 1, self.LEAD))
+        req = self.doc()["request"] or self.jload(os.path.join(lead_state.archive_dir(self.state), self.requests()[0], "request.json"))
+        self.assertEqual((req["reason"], req["emergency"]), ("limit", True))
+        self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2")
+        self.assertEqual(self.preps(), 0)
+
+
+class RcBridge(RecBridge):
+    """RecBridge whose next sends (lead-wake, host send or clear) exit with rcs, in order, and
+    whose host read is screen (None: RecBridge's empty answer)."""
+
+    def __init__(self, rcs=(), screen=None, **kw):
+        super().__init__(**kw)
+        self.rcs, self.screen = list(rcs), screen
+
+    def run(self, op, *args, timeout=None):
+        if op == "lead-wake" and self.rcs:
+            self._log(op, *args)
+            return self.rcs.pop(0), "", ""
+        return super().run(op, *args, timeout=timeout)
+
+    def host(self, op, *args, timeout=None):
+        if op in ("send", "clear") and self.rcs:
+            self._log("host", op, *args)
+            return self.rcs.pop(0), "", ""
+        if op == "read" and self.screen is not None:
+            self._log("host", op, *args)
+            return 0, self.screen, ""
+        return super().host(op, *args, timeout=timeout)
+
+
+class WatchFollowUpTest(WatchTemp):
+    """The 2C-1 review's follow-ups: unknown outcomes, deliver's own hold check, private
+    archive folders, refused PR deliveries and Claude clears, the pin on every Claude send."""
+
+    PR, outbox, pr, phase = WatchHoldTest.PR, WatchHoldTest.outbox, WatchHoldTest.pr, WatchHoldTest.phase
+
+    def claude(self, idle_h=0):
+        self.cfg["JARVIS_LEAD_AGENT"] = "claude"
+        self.owner("claude")
+        tp = os.path.join(self.root, "t.jsonl")
+        self.write(tp, "{}\n")
+        os.utime(tp, (time.time() - idle_h * 3600,) * 2)
+        self.write(os.path.join(self.state, "session.json"), json.dumps({"transcript_path": tp}))
+
+    def quick_tick(self, br, pr=None):
+        with unittest.mock.patch.object(watch.time, "sleep", lambda s: None):
+            return self.tick(br, pr)
+
+    def test_an_unverified_managed_send_is_unknown(self):
+        self.cfg["JARVIS_WAKE_VERIFY_SEC"] = "1"
+        self.claude()
+        a = self.handoff()
+        out = self.quick_tick(RcBridge(screen="Jarvis\n> \n"))
+        self.assertIn("whether the wake arrived is unknown", out)
+        self.assertIn(a, self.pend(), "the batch stays")
+        sent = self.jload(os.path.join(self.state, "lead-run", watch.SEND))
+        self.assertEqual((sent["generation"], sent["outcome"]), (1, "unknown"), "recorded as unknown, not as a plain failure")
+        br = RecBridge()
+        self.cfg["JARVIS_WAKE_VERIFY_SEC"] = "0"
+        self.quick_tick(br)
+        self.assertIn("may already have arrived", br.typed()[0][1], "the next delivery says it may repeat")
+        shutil.rmtree(self.state)
+        os.makedirs(self.state)
+        self.cfg["JARVIS_WAKE_VERIFY_SEC"] = "1"
+        self.handoff()
+        out = self.quick_tick(RcBridge(screen="Jarvis\n> \n"))
+        self.assertIn("the wake didn't arrive", out, "a legacy lead: a plain failure, as before")
+        self.assertFalse(os.path.exists(os.path.join(self.state, "lead-run", watch.SEND)))
+
+    def test_deliver_refuses_while_held(self):
+        self.phase("preparing")
+        ctx = self.wctx()
+        br = RecBridge()
+        t = watch.Tick(ctx, br, watch.Patterns.load(br), watch.Settings(ctx))
+        self.assertIsNotNone(t.lead.hold)
+        self.assertFalse(watch.deliver(t, self.LEAD, " handoff x;", " handoff"))
+        self.assertEqual(br.typed(), [])
+
+    def test_archive_folders_are_private_and_never_symlinks(self):
+        rid = "e" * 32
+        path = os.path.join(lead_state.archive_dir(self.state), rid, watch.SEND)
+        watch._write_json(path, {"a": 1}, self.state)
+        for d in (lead_state.archive_dir(self.state), os.path.dirname(path)):
+            self.assertEqual(stat.S_IMODE(os.stat(d).st_mode), 0o700, d)
+        shutil.rmtree(lead_state.archive_dir(self.state))
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(elsewhere)
+        os.symlink(elsewhere, lead_state.archive_dir(self.state))
+        watch._write_json(path, {"a": 1}, self.state)
+        self.assertEqual(os.listdir(elsewhere), [], "nothing written through a symlinked handovers/")
+        self.assertFalse(watch._private(os.path.join(self.tmp, "outside"), self.state), "only inside the state folder")
+
+    def test_a_refused_pr_delivery_leaves_pr_meta_and_the_outbox_unchanged(self):
+        self.cfg.update(self.PR)
+        self.claude()  # an agy lead with no quota reading would hold PR alerts as amber
+        self.outbox(1)
+        self.tick(RcBridge([75]), self.pr())
+        for rc in (75, 76, 69):
+            with self.subTest(rc=rc):
+                before, box = self.pending_bytes(), pr_watch.load_state(self.state)["outbox"]
+                self.assertIn(b"pr_meta: ", before)
+                br = RcBridge([rc])
+                self.tick(br, self.pr())
+                self.assertEqual(len(br.typed()), 1, "the delivery was tried")
+                self.assertEqual(self.pending_bytes(), before, "watch.pending, its PR meta included, exactly as it was")
+                self.assertEqual(pr_watch.load_state(self.state)["outbox"], box, "the outbox unchanged")
+        br = RecBridge()
+        self.tick(br, self.pr())
+        self.assertIn("PR github.com/o/r#1 opened", br.typed()[0][1])
+        self.assertEqual(br.typed()[0][2], "1")
+
+    def test_an_unknown_claude_clear_or_prompt_keeps_the_marker_and_the_batch(self):
+        self.claude(idle_h=3)
+        marker = os.path.join(self.state, "claude-clear-pending")
+        a = self.handoff()
+        br = RcBridge([watch.HOST_UNKNOWN])
+        self.quick_tick(br)
+        self.assertEqual([(op, text, pin) for op, text, pin in br.typed()], [("send", "/clear", "1")])
+        self.assertIn(a, self.pend(), "the batch kept")
+        self.assertFalse(os.path.exists(marker), "a /clear of unknown outcome marks nothing: the next may clear again")
+        br = RcBridge([0, watch.HOST_UNKNOWN])
+        self.quick_tick(br)
+        self.assertEqual([(op, pin) for op, _, pin in br.typed()], [("send", "1"), ("send", "1")])
+        self.assertIn("Fresh session", br.typed()[1][1])
+        self.assertTrue(os.path.exists(marker), "the clear went: its marker stays for the owed prompt")
+        self.assertEqual(self.text(marker + ".generation").strip(), "1")
+        self.assertIn(a, self.pend(), "the batch kept")
+        br = RecBridge()
+        self.quick_tick(br)
+        typed = br.typed()
+        self.assertEqual(len(typed), 1, "only the owed prompt, never a second /clear")
+        self.assertIn("Fresh session", typed[0][1])
+        self.assertIn(a, typed[0][1])
+        self.assertEqual(typed[0][2], "1", "a replayed same-generation marker is pinned")
+        self.assertFalse(os.path.exists(marker))
+        self.assertIsNone(self.pending_bytes())
+
+    def test_a_plain_claude_send_is_pinned(self):
+        self.claude()
+        a = self.handoff()
+        br = RecBridge()
+        self.tick(br)
+        self.assertEqual([(op, pin) for op, _, pin in br.typed()], [("send", "1")])
+        self.assertIn(a, br.typed()[0][1])
 
 
 class SectionsTest(unittest.TestCase):

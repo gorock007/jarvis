@@ -160,6 +160,29 @@ check "agy idle clear: /clear went in, the fresh prompt dropped → batch and le
 [ ! -f "$st/watch.pending" ] && [ -z "$(lst prompt)" ] && [ "$(sent 'text /clear')" = 0 ] && [ "$(sent 'Fresh session')" = 1 ] && [ "$(nlog woke)" = 3 ]
 check "…the next tick sends only the fresh prompt, never a second /clear" $?
 
+# a managed lead's wake is pinned to a generation (JARVIS_LEAD_EXPECT_GENERATION): one its
+# supervisor took but whose screen never changed is unknown (74), never "not sent" (1)
+reset_screen; FAKE_SEND_DROP=1 handoffs/bin/jarvis _bridge lead-wake "" " handoff handoffs/p1.md;" " handoff" >/dev/null 2>&1; rc=$?
+reset_screen; FAKE_SEND_DROP=1 JARVIS_LEAD_EXPECT_GENERATION=4 handoffs/bin/jarvis _bridge lead-wake "" " handoff handoffs/p2.md;" " handoff" >/dev/null 2>&1; prc=$?
+[ "$rc" = 1 ] && [ "$prc" = 74 ]; check "a silent drop: 1 for a plain lead, 74 (unknown) for a pinned one (got $rc, $prc)" $?
+
+# its screen's quota error: recorded with the agent, generation and terminal it was read at,
+# only then can it make a handover an emergency; a line quoting it in backticks is no error
+rm -f "$st/lead-limit" "$st/lead-limit.told"
+# shellcheck disable=SC2016 # the backticks are the screen's own text
+printf 'agy prints `RESOURCE_EXHAUSTED (code 429)` when out\n> \n' > "$SF"
+JARVIS_LEAD_EXPECT_GENERATION=3 handoffs/bin/jarvis _bridge lead-watch jarvis-t >/dev/null 2>&1
+[ ! -f "$st/lead-limit" ]; check "a quoted quota error on the screen is no limit" $?
+printf 'RESOURCE_EXHAUSTED (code 429)\n> \n' > "$SF"
+JARVIS_LEAD_EXPECT_GENERATION=3 handoffs/bin/jarvis _bridge lead-watch jarvis-t >/dev/null 2>&1
+lim() { awk -v k="$1" 'index($0, k ": ") == 1 {print substr($0, length(k) + 3); exit}' "$st/lead-limit" 2>/dev/null; }
+[ "$(lim source)" = screen ] && [ "$(lim agent)" = agy ] && [ "$(lim generation)" = 3 ] && [ "$(lim terminal)" = jarvis-t ]
+check "a pinned read's limit names agy, generation 3 and its terminal" $?
+rm -f "$st/lead-limit" "$st/lead-limit.told"
+handoffs/bin/jarvis _bridge lead-watch jarvis-t >/dev/null 2>&1
+[ "$(lim source)" = screen ] && ! grep -q '^generation: ' "$st/lead-limit"; check "an unpinned (legacy) one names none, as before" $?
+rm -f "$st/lead-limit" "$st/lead-limit.told"
+
 echo; [ "$fails" = 0 ] && echo "waketest: all passed" || { echo "waketest: $fails failed"; exit 1; }
 exit # inside the group: bash never reads past it
 }

@@ -4289,6 +4289,18 @@ class WatchTickTest(TickBase):
         self.assertFalse([n for n in os.listdir(self.state) if n.startswith(".budget-screen.")], "no temp file")
         os.unlink(f)
 
+    def test_no_owner_state_runs_no_handover_job(self):
+        """A legacy lead (no lead-owner.json): the automatic handover reads nothing and starts no
+        quota job; delivery and its log are as they always were."""
+        self.br.screens[self.RUN] = "busy"
+        self.handoff()
+        with unittest.mock.patch.object(watch.lead_quota, "BoundedJob", side_effect=AssertionError("a job ran")), \
+                unittest.mock.patch.object(watch.lead_state, "update", side_effect=AssertionError("the owner state written")):
+            self.tick()
+        self.assertEqual(len(self.br.sends("jt")), 1)
+        self.assertFalse(os.path.exists(os.path.join(self.state, watch.HOLD)))
+        self.assertFalse([line for line in watch_log_lines(self.state) if "\thandover-" in line])
+
     def test_budget_events(self):
         self.br.screens[self.RUN] = "busy"
         self.br.budget[self.RUN] = " worker w1 hit its time budget — asked for a partial handoff;"

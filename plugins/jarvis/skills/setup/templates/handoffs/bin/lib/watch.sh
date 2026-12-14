@@ -37,7 +37,9 @@ jarvis_idle_min() { # minutes since the Jarvis transcript last changed; empty if
 # then changed within JARVIS_WAKE_VERIFY_SEC (an agent that took the text redraws). A screen
 # that can't be read (or a headless run) has only the send's status; 0 disables the check.
 # Not delivered: 1, logged once as wake-failed, and never typed again in this call; the
-# send's own exit code in JARVIS_SEND_RC (a managed lead's overlay: 69, 74, 75 or 76).
+# send's own exit code in JARVIS_SEND_RC (a managed lead's overlay: 69, 74, 75 or 76). A
+# managed lead's (pinned) send that went through but whose screen didn't change is 74:
+# its supervisor took the text, so whether it arrived is unknown, never "not sent".
 send_jarvis() { # $1 = text
   local t before="" after="" n=0 sec=$JARVIS_WAKE_VERIFY_SEC
   t=$(jarvis_terminal)
@@ -53,8 +55,13 @@ send_jarvis() { # $1 = text
     [ -n "$after" ] && [ "$after" != "$before" ] && return 0
     n=$((n + 1))
   done
-  JARVIS_SEND_RC=1
   watch_log wake-failed unchanged
+  if [ -n "${JARVIS_LEAD_EXPECT_GENERATION:-}" ]; then
+    JARVIS_SEND_RC=74
+    echo "$(date +%H:%M) sent to Jarvis ($t), but its screen hasn't changed in ${sec}s: whether the wake arrived is unknown"
+    return 1
+  fi
+  JARVIS_SEND_RC=1
   echo "$(date +%H:%M) sent to Jarvis ($t), but its screen hasn't changed in ${sec}s: the wake didn't arrive"
   return 1
 }
@@ -65,9 +72,11 @@ send_jarvis() { # $1 = text
 # says so loudly here, and in watch.log, once an hour. A screen-raised limit lifts when a
 # read of the screen comes back without it (an empty or failed read proves nothing); a
 # hook-raised one when its hooks report a clean turn. After a lift, the same error again
-# is a new limit, and rings again.
+# is a new limit, and rings again. A managed lead's screen is read pinned to the generation
+# the watcher read (JARVIS_LEAD_EXPECT_GENERATION: a read of another is refused), so the
+# limit it records names that agent, generation and terminal (lead_quota.bound_limit).
 watch_lead() { # $1 = Jarvis's terminal
-  local scr line t esc read_rc=0
+  local scr line t esc read_rc=0 gen=${JARVIS_LEAD_EXPECT_GENERATION:-}
   esc=$(printf '\033')
   scr=$(host read "$1" "$WATCH_READ_LINES" 2>/dev/null) || read_rc=$?
   scr=$(printf '%s\n' "$scr" | sed -e "s#$esc\\[[0-9;?]*[ -/]*[@-~]##g" -e 's/[[:space:]]*$//')
@@ -78,7 +87,7 @@ watch_lead() { # $1 = Jarvis's terminal
   fi
   line=$(printf '%s\n' "$scr" | grep -Ei "$(lead_attr SCREEN_RE)" | grep -v '`' | tail -n 1)
   if [ -n "$line" ]; then
-    lead_limit_set screen "$line"
+    lead_limit_set screen "$line" "$gen" "$(lead_agent)" "$1"
   elif [ -n "$scr" ] && [ "$(rec_get "$STATE/lead-limit" source)" = screen ]; then
     lead_limit_clear
     echo "$(date +%H:%M) Jarvis's screen no longer shows the quota error"

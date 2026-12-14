@@ -11,6 +11,8 @@ ledger, never runs agy or Claude, never refreshes a reading, and launches nothin
                   decide none / hold / request
   BoundedJob      the one way to run the reader off the watcher's tick: a child in its own
                   session, a deadline on an injected clock, output capped, reaped on stop
+                  (job_env gives it the watcher's context; valid_snapshot checks its answer)
+  read_limit      lead-limit as a record, for bound_limit
 
 Run as a script (`python3 -I -B lead_quota.py snapshot --now N`) it prints one JSON snapshot
 of both agents' observations and provider health: what a BoundedJob runs."""
@@ -328,6 +330,23 @@ def bound_limit(record, active, terminal):
             and record["generation"] == active["generation"] and record.get("terminal") == terminal)
 
 
+def read_limit(state):
+    """lead-limit as a record (lead.sh's lead_limit_set: t, source, text, and for a managed
+    lead agent, generation and terminal), for bound_limit; None when there is none or it
+    can't be read. generation is an int only when it is one."""
+    data, err = read_capped(os.path.join(state, "lead-limit"), 4096)
+    if err:
+        return None
+    rec = {}
+    for line in data.decode("utf-8", "replace").split("\n"):
+        k, sep, v = line.partition(": ")
+        if sep and k not in rec:
+            rec[k] = v
+    g = rec.get("generation", "")
+    rec["generation"] = int(g) if re.fullmatch(r"[1-9][0-9]{0,8}", g) else None
+    return rec
+
+
 def classify_source(obs, settings, limit=False):
     """(kind, reason): ("emergency", "limit" | "zero"), ("low", "low-5h" | "low-7d" |
     "low-both") or (None, why not). Only fresh percentages count; a red band alone doesn't."""
@@ -619,6 +638,38 @@ def snapshot(ctx, now, settings=None, mod=None):
         model, _ = check_target(agent, settings.model if explicit else "", settings.effort if explicit else "")
         health[agent] = provider_health(report, agent, model, now)
     return {"schema": 1, "now": now, "observations": obs, "health": health}
+
+
+def job_env(ctx, base=None):
+    """The snapshot job's environment: base's (the process environment) less every JARVIS_*,
+    plus ctx as core_env would give it (JARVIS_CORE_* and the JARVIS_* settings bash resolved),
+    so the child's Context.from_env is ctx."""
+    env = {k: v for k, v in (os.environ if base is None else base).items() if not k.startswith("JARVIS_")}
+    for k, attr in (("ROOT", "root"), ("ROOTP", "rootp"), ("OPEN", "open"), ("HOST", "host"), ("TEAM_ROLE", "team_role"),
+                    ("TEAM_CONF", "team_conf"), ("JHOME", "jhome"), ("CLAUDE_DIR", "claude_dir"), ("BASH", "bash"),
+                    ("RUNNER", "runner"), ("CALLER_PWD", "caller_pwd"), ("LIB", "lib")):
+        env["JARVIS_CORE_" + k] = str(getattr(ctx, attr) or "")
+    env["JARVIS_CORE_ENVKEYS"] = " ".join(ctx.envkeys or ())
+    env.update(ctx.config.values)
+    return env
+
+
+def valid_snapshot(v):
+    """A job's output the policy can use: both agents' observations and health, of the right types."""
+    if not isinstance(v, dict) or not isinstance(v.get("observations"), dict) or not isinstance(v.get("health"), dict):
+        return False
+    for agent in PROVIDERS:
+        o, h = v["observations"].get(agent), v["health"].get(agent)
+        if not isinstance(o, dict) or not isinstance(h, dict):
+            return False
+        for flag, k in (("valid_5h", "five_hour_remaining"), ("valid_7d", "seven_day_remaining")):
+            if type(o.get(flag)) is not bool or (o[flag] and not (_num(o.get(k)) and 0 <= o[k] <= 100)):
+                return False
+        if not (_num(o.get("observed_at")) or o.get("observed_at") is None) or type(o.get("limited")) is not bool:
+            return False
+        if type(h.get("limited")) is not bool or type(h.get("damaged")) is not bool:
+            return False
+    return True
 
 
 def snapshot_argv(now, python=None):

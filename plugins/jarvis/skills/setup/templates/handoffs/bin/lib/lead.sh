@@ -218,11 +218,15 @@ lead_lock() {
 }
 lead_unlock() { rmdir "$STATE/lead.lock" 2>/dev/null; return 0; }
 
-lead_limit_set() { # $1 = screen | hook, $2 = what showed it; kept until it clears, the first one wins
-  local tmp
+# A managed lead's limit names its agent, generation and terminal ($3-$5, else a hook's own
+# JARVIS_LEAD_GENERATION, JARVIS_LEAD_LAUNCHED_AGENT and JARVIS_LEAD_TERMINAL): only such a
+# record can make a handover an emergency. A legacy lead's has none of them, as before.
+lead_limit_set() { # $1 = screen | hook, $2 = what showed it, [$3 generation, $4 agent, $5 terminal]; kept until it clears, the first one wins
+  local tmp gen=${3:-${JARVIS_LEAD_GENERATION:-}} a=${4:-${JARVIS_LEAD_LAUNCHED_AGENT:-}} term=${5:-${JARVIS_LEAD_TERMINAL:-}}
   [ -f "$STATE/lead-limit" ] && return 0
   mkdir -p "$STATE" && tmp=$(mktemp "$STATE/.lead-limit.XXXXXX") || return 0
   printf 't: %s\nsource: %s\ntext: %s\n' "$(now)" "$1" "$(printf '%s' "$2" | tr -d '\000-\037' | sed 's/^[[:space:]]*//' | cut -c1-200)" > "$tmp" \
+    && { case "$gen" in ""|*[!0-9]*) ;; *) printf 'agent: %s\ngeneration: %s\nterminal: %s\n' "$a" "$gen" "$term" | tr -d '\000-\011\013-\037' >> "$tmp" ;; esac; } \
     && mv "$tmp" "$STATE/lead-limit"
 }
 lead_limit_clear() { rm -f "$STATE/lead-limit" "$STATE/lead-limit.told"; }

@@ -9,6 +9,7 @@ loop built on them.
   watch_tick                               one pass: handoffs, workers' screens and events, the batch
   deliver / send_jarvis                    the batch typed into Jarvis, counted only once it arrived
   Lead                                     a managed lead as one tick sees it: the hold and the generation pin
+  Handover                                 the automatic quota handover: snapshot job, decision, one request
   cmd_watch                                jarvis watch: the loop, --once, --start, --stop, --ack, --pr-status
   PrLoop / _pr_*                           opt-in PR polling (pr_watch.py) and PR alerts' wake rules (watch_pending.py)
 
@@ -28,7 +29,7 @@ import sys
 import time
 import traceback
 
-from jarvis_core import Die, bridge, budget, caps, cksum, context, fsutil, handoff, lead_state, logs, machine, openmd, procs, pr_watch, prompt_guard, records, runs, textio, watch_pending
+from jarvis_core import Die, bridge, budget, caps, cksum, context, fsutil, handoff, lead_cli, lead_quota, lead_state, logs, machine, openmd, procs, pr_watch, prompt_guard, records, runs, textio, watch_pending
 from jarvis_core.locks import MkdirLock
 
 NON_HANDOFFS = ("OPEN.md", "OPEN.*.md", "OPEN-*.md", "TEMPLATE.md", "JARVIS.md", "LESSONS.md", "NOTES.md")
@@ -996,7 +997,9 @@ def send_jarvis(ctx, br, term, text):
 
 def _send(ctx, br, term, text):
     """send_jarvis's answer as an exit code: 0 delivered, else the send's own (a managed lead's
-    overlay says 69, 74, 75 or 76: lead_cli's HOST_*), or 1 for a screen that didn't change."""
+    overlay says 69, 74, 75 or 76: lead_cli's HOST_*), or 1 for a screen that didn't change.
+    A managed lead's (pinned) send that went through but whose screen didn't change is 74:
+    the supervisor took the text, so whether it arrived is unknown, never "not sent"."""
     sec = ctx.config.raw("JARVIS_WAKE_VERIFY_SEC", "") or ""
     if not _DIGITS.fullmatch(sec) or runs.hl_is(ctx, term):
         sec = "0"
@@ -1015,6 +1018,9 @@ def _send(ctx, br, term, text):
         if after and after != before:
             return 0
     logs.watch_log(ctx.state, "wake-failed", "unchanged")
+    if (getattr(br, "env", None) or {}).get(EXPECT):
+        _say("%s sent to Jarvis (%s), but its screen hasn't changed in %ss: whether the wake arrived is unknown" % (_hm(), term, sec))
+        return HOST_UNKNOWN
     _say("%s sent to Jarvis (%s), but its screen hasn't changed in %ss: the wake didn't arrive" % (_hm(), term, sec))
     return 1
 
@@ -1023,8 +1029,11 @@ def deliver(t, term, events, kinds):
     """The due batch to Jarvis: True once delivered (the caller drops watch.pending), False
     when it stays for a later tick. A managed lead's sends and its /clear are pinned to the
     generation this tick read (Lead), so none crosses into a new one; what the lead should
-    know about an earlier wake rides along as a note (the batch itself is unchanged)."""
+    know about an earlier wake rides along as a note (the batch itself is unchanged). Nothing
+    goes while the lead is held (lead_held), whoever calls."""
     lead = t.lead
+    if lead.hold is not None:
+        return False
     text = events + lead.notes()
     with _pinned(t.br, lead.generation):
         rc = _deliver(t, term, text, kinds)
@@ -1132,17 +1141,29 @@ def _read_json(path):
     return v if isinstance(v, dict) else None
 
 
-def _private(path):
-    """path as a 0700 directory that is no symlink; False when it can't be."""
-    try:
-        os.makedirs(path, mode=0o700, exist_ok=True)
-        return not os.path.islink(path) and os.path.isdir(path)
-    except OSError:
+def _private(path, base):
+    """path, inside base (the state folder), as 0700 directories: each one under base made here
+    0700 (handovers/ and handovers/<id>/ as lead_state.archive makes them), none a symlink;
+    False when it can't be."""
+    rel = os.path.relpath(path, base)
+    if rel == os.curdir or rel.split(os.sep)[0] == os.pardir:
         return False
+    p = base
+    for part in rel.split(os.sep):
+        p = os.path.join(p, part)
+        try:
+            os.mkdir(p, 0o700)
+        except FileExistsError:
+            pass
+        except OSError:
+            return False
+        if os.path.islink(p) or not os.path.isdir(p):
+            return False
+    return True
 
 
-def _write_json(path, doc):
-    if _private(os.path.dirname(path)):
+def _write_json(path, doc, base):
+    if _private(os.path.dirname(path), base):
         with contextlib.suppress(OSError, lead_state.StateError):
             lead_state.write_atomic(path, json.dumps(doc, sort_keys=True).encode("utf-8") + b"\n")
 
@@ -1200,8 +1221,8 @@ class Lead:
                     or _at(rec) >= created - JUST_BEFORE_SEC):
             path = os.path.join(lead_state.archive_dir(self.ctx.state), rid, SEND)
             if not os.path.lexists(path):
-                _write_json(path, dict(rec, request_id=rid))
-        _write_json(os.path.join(self.run, SEND), dict(rec, archived=rid or "-"))
+                _write_json(path, dict(rec, request_id=rid), self.ctx.state)
+        _write_json(os.path.join(self.run, SEND), dict(rec, archived=rid or "-"), self.ctx.state)
 
     def notes(self):
         """What the lead should know about earlier wakes, as event lines: the last one to this
@@ -1237,13 +1258,13 @@ class Lead:
         if rc in (0, HOST_UNKNOWN):
             _write_json(os.path.join(self.run, SEND), {"generation": self.generation, "at": _now(),
                                                        "sha256": hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest(),
-                                                       "outcome": "sent" if rc == 0 else "unknown"})
+                                                       "outcome": "sent" if rc == 0 else "unknown"}, self.ctx.state)
         if rc == 0:
             old = self._handed()
             if old:
                 rid = old.get("request_id")
                 _write_json(os.path.join(lead_state.archive_dir(self.ctx.state), rid, SEND),
-                            dict(old, told_generation=self.generation, told_at=_now()))
+                            dict(old, told_generation=self.generation, told_at=_now()), self.ctx.state)
         elif rc in _RC_SAY:
             if rc == HOST_UNKNOWN:
                 t.log("wake-unknown", str(self.generation))
@@ -1290,7 +1311,7 @@ class Lead:
         rid = act.get("request_id") or req.get("id")
         d = os.path.join(lead_state.archive_dir(self.ctx.state), rid) if rid else self.run
         _write_json(os.path.join(d, "stale-clear.%d.json" % int(time.time() * 1000)),
-                    dict(what, current_generation=self.generation, archived_at=_now()))
+                    dict(what, current_generation=self.generation, archived_at=_now()), self.ctx.state)
         t.log("clear-archived", what["generation"] or "-")
         _say("%s an earlier clear of Jarvis (generation %s) was for another lead: archived, its prompt not sent to this one"
              % (_hm(), what["generation"] or "unknown"))
@@ -1314,6 +1335,197 @@ def lead_held(t, new):
     return True
 
 
+# ---------------------------------------------------------------- the automatic handover (2C-2a)
+
+HOLD = "handover.hold"  # why the last automatic handover was held, "<epoch> <reason>": said and logged when it changes
+
+
+class Handover:
+    """The watcher's automatic quota handover, run each tick after local collection and before
+    the lead is read for delivery, with or without pending events. Read-only until a request
+    is due: the quota snapshot runs as lead_quota's BoundedJob, polled across ticks (watch
+    --once alone waits for its one bounded job), cached CACHE_SEC per generation and quota
+    files; a timeout or a damaged result is unknown and asks for nothing. Each agent's
+    depletion episode is kept current (written only when it changed, revision-checked), then
+    decide. A request is persisted once (lead_cli.open_request on the revision decided on:
+    of two watchers, or watch --once racing the loop, one wins and the other logs it) with
+    its attempt consumed, then started through the supervisor: the preparation, or an
+    emergency's handover. Never through deliver: the 2C-1 hold fences ordinary delivery from
+    then on. While preparing, a preparation still queued is typed at the source's next stop
+    (one wake: the supervisor marks it sent), and a limit bound to the source's generation
+    moves the request on to quiescing (an emergency: no wait for --exec). A transition in any
+    other phase is the supervisor's: nothing here resumes, resets or relaunches it."""
+
+    def __init__(self, ctx, sync=False, argv=None, clock=time.monotonic):
+        self.ctx, self.sync, self.argv = ctx, sync, argv
+        self.cache = lead_quota.Cache(clock=clock)
+        self.job = self.job_key = None
+
+    def shutdown(self):
+        """A snapshot job still running is killed (its own session) and reaped."""
+        if self.job is not None:
+            self.job.stop()
+            self.job = None
+
+    def _write(self, change, **checks):
+        return lead_state.update(self.ctx.state, change, **checks)
+
+    def tick(self, t):
+        ctx = self.ctx
+        try:
+            doc = lead_state.load(ctx.state)
+        except lead_state.StateError:
+            return  # untrusted: the 2C-1 hold has it, and nothing automatic runs
+        if doc is None:
+            return
+        try:
+            info = lead_cli.live_info(ctx, doc)
+        except Die:
+            info = None  # ps can't tell: no automatic move
+        if doc["phase"] == "preparing":
+            return self._preparing(t, doc, info)
+        settings = lead_quota.Settings.from_ctx(ctx)
+        scope = lead_state.supported_scope(ctx)
+        blank = lead_quota.observation("-")
+        pre = lead_quota.decide(doc, settings, blank, blank, {}, time.time(), scope_error=scope, supervisor_ok=info is not None)
+        if not pre.reason.startswith("source-unknown"):  # off, not ours, or in flight: no reading needed
+            return self._held(t, None)
+        snap = self._snapshot(doc)
+        if snap is None or "error" in snap:
+            return
+        self._decide(t, doc, info, settings, scope, snap)
+
+    def _snapshot(self, doc):
+        """The cached snapshot, or the job's result once it has one ({"error": why} when it
+        failed); None while it runs."""
+        ctx = self.ctx
+        key = (doc["active"]["generation"], lead_quota.quota_stamps(ctx.jhome, ctx.state))
+        snap = self.cache.get(key)
+        if snap is not None:
+            return snap
+        if self.job is None:
+            argv = self.argv or lead_quota.snapshot_argv(time.time())
+            self.job = lead_quota.BoundedJob(argv, env=lead_quota.job_env(ctx), cwd=ctx.root).start()
+            self.job_key = key
+        res = self.job.wait() if self.sync else self.job.poll()
+        if res is None:
+            return None
+        self.job, (status, val) = None, res
+        if status != "ok" or not lead_quota.valid_snapshot(val):
+            val = {"error": "%s: %s" % (status, val if status != "ok" else "a damaged snapshot")}
+        self.cache.put(self.job_key, val)
+        return val if self.job_key == key else None  # a quota file changed meanwhile: read again
+
+    def _decide(self, t, doc, info, settings, scope, snap):
+        ctx = self.ctx
+        now = time.time()
+        act = doc["active"]
+        src = act["agent"]
+        obs, health = snap["observations"], snap["health"]
+        limit = lead_quota.bound_limit(lead_quota.read_limit(ctx.state), act, doc["terminal"])
+        band = {}
+
+        def claude_band():
+            if "claude" not in band:
+                band["claude"] = caps.band(t.br, timeout=2)
+            return band["claude"]
+        eps = {}
+        for agent in lead_state.AGENTS:
+            ep = doc["episodes"].get(agent)
+            b = claude_band() if agent == "claude" and ep and lead_quota.healthy(obs[agent], settings) else None
+            eps[agent] = lead_quota.observe_episode(ep, obs[agent], settings, now, limit and agent == src, b)
+        if eps != doc["episodes"]:
+            try:
+                doc = self._write(lambda d: lead_state.validate(dict(d, episodes=eps)), revision=doc["revision"], phase="active")
+            except (lead_state.Conflict, lead_state.Busy, lead_state.StateError):
+                return  # another writer moved it: decide again next tick, on what it wrote
+        target, _ = settings.target_for(src)
+        tgt = target["agent"] if target else lead_cli.other(src)
+        pre = lead_cli.preflight(ctx, target) if target else None
+        d = lead_quota.decide(doc, settings, obs[src], obs[tgt], health[tgt], now, limit, None, scope, info is not None, pre)
+        if d.action == "request" and tgt == "claude":
+            d = lead_quota.decide(doc, settings, obs[src], obs[tgt], health[tgt], now, limit, claude_band(), scope, True, pre)
+        if d.action == "hold":
+            return self._held(t, d.reason)
+        self._held(t, None)
+        if d.action == "request":
+            self._open(t, doc, info, settings, d, obs[src], obs[tgt], now)
+
+    def _open(self, t, doc, info, settings, d, src_obs, tgt_obs, now):
+        act = doc["active"]
+        try:
+            doc = lead_cli.open_request(self.ctx, doc, d.target, d.request_reason, d.emergency, settings, now,
+                                        source_obs=src_obs, target_obs=tgt_obs, write=self._write)
+        except (lead_state.Conflict, lead_state.Busy, lead_state.StateError) as e:
+            t.log("handover-race", d.request_reason)
+            _say("%s automatic handover not opened here: %s (another watcher's, or the lead's own, came first)" % (_hm(), e))
+            return
+        req = doc["request"]
+        t._lead = None  # this tick's deliveries see the new phase, and hold
+        t.log("handover-request", d.request_reason)
+        _say("%s automatic handover %s: %s/%s generation %d is %s; %s/%s takes over%s"
+             % (_hm(), req["id"], act["agent"], act["model"], act["generation"], d.request_reason, req["target"]["agent"],
+                req["target"]["model"], " now (an emergency: no preparation turn)" if d.emergency
+                else " once it has prepared (until %s)" % time.strftime("%H:%M", time.localtime(req["deadline_at"]))))
+        self._start(t, doc, info)
+
+    def _start(self, t, doc, info):
+        try:
+            rep = lead_cli.start_request(self.ctx, info, doc)
+        except Die as e:
+            rep = {"ok": False, "error": e.msg}
+        req = doc["request"]
+        if req["emergency"]:
+            if not rep.get("ok"):
+                _say("%s the supervisor didn't answer (%s): it stops the source on its own next tick" % (_hm(), rep.get("error")))
+        elif rep.get("ok") and rep.get("sent") and not rep.get("already"):
+            t.log("handover-prepare", req["id"][:8])
+            _say("%s handover %s: preparation typed into the lead" % (_hm(), req["id"]))
+        elif rep.get("ok") and rep.get("queued"):
+            _say("%s handover %s: the lead is busy, its preparation goes at its next stop" % (_hm(), req["id"]))
+        elif not rep.get("ok"):
+            _say("%s handover %s: preparation not delivered (%s); the watcher tries at the lead's next stop, and at the "
+                 "deadline the handover is written from %s" % (_hm(), req["id"], rep.get("error"), _open_name(self.ctx)))
+
+    def _preparing(self, t, doc, info):
+        """A request preparing: a limit bound to the source's generation sends it on to quiescing
+        now; else a preparation not yet sent goes once the source has stopped."""
+        if info is None:
+            return  # its supervisor is gone: jarvis handover --status, never this watcher
+        req = doc["request"]
+        if lead_quota.bound_limit(lead_quota.read_limit(self.ctx.state), doc["active"], doc["terminal"]):
+            try:
+                self._write(lambda d: lead_state.begin_quiesce(d, req["id"]), revision=doc["revision"], phase="preparing",
+                            request_id=req["id"])
+            except (lead_state.Conflict, lead_state.Busy, lead_state.StateError):
+                return
+            t._lead = None
+            t.log("handover-emergency", "limit")
+            _say("%s handover %s: the lead hit its limit while preparing: it is stopped now, the handover written from %s"
+                 % (_hm(), req["id"], _open_name(self.ctx)))
+            with contextlib.suppress(Die):
+                lead_cli.rpc(self.ctx, info, "handover", request_id=req["id"])
+            return
+        if req["prepare_sent"] or req["emergency"] or not lead_cli.source_idle(self.ctx, doc):
+            return
+        self._start(t, doc, info)
+
+    def _held(self, t, reason):
+        """The hold reason, said and logged (handover-hold) only when its kind changes; None clears it."""
+        path = os.path.join(self.ctx.state, HOLD)
+        if reason is None:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+            return
+        kind = reason.split(":", 1)[0]
+        old = _scr_get(path).split(" ", 1)[1:]
+        if old and old[0].split(":", 1)[0] == kind:
+            return
+        _scr_put(path, "%d %s" % (_now(), _CTRL.sub(" ", reason)[:300]))
+        t.log("handover-hold", kind)
+        _say("%s automatic handover held: %s" % (_hm(), reason))
+
+
 def _drop_pending(state):
     with contextlib.suppress(OSError):
         os.unlink(pending_path(state))
@@ -1327,11 +1539,13 @@ def _lock(state):
         return None
 
 
-def watch_tick(ctx, br=None, pat=None, settings=None, pr=None):
+def watch_tick(ctx, br=None, pat=None, settings=None, pr=None, ho=None):
     """One pass: new handoffs, each running worker, then the batch (held JARVIS_BATCH_SEC from
     its first event so a burst costs Jarvis one turn, kept for an external Jarvis until acked).
     pr (a PrLoop, PR polling on): a finished slice joins first, a due one is started last; with
-    pr.sync (watch --once) that slice runs here, and its alerts may go if nothing went yet."""
+    pr.sync (watch --once) that slice runs here, and its alerts may go if nothing went yet.
+    ho (Handover): the automatic handover, before the batch; none given, a synchronous one
+    for this tick alone."""
     br = br or bridge.Bridge(ctx)
     pat = pat or Patterns.load(br)
     t = Tick(ctx, br, pat, settings or Settings(ctx))
@@ -1364,9 +1578,21 @@ def watch_tick(ctx, br=None, pat=None, settings=None, pr=None):
     if not caps.lead_is_claude(ctx):
         term = openmd.jarvis_terminal(ctx.open)
         if term:
-            _relay(*br.run("lead-watch", term)[1:])
+            # a managed lead's screen is read pinned to its generation: a limit it shows is that generation's
+            eff = context.effective_lead(ctx)
+            with _pinned(br, eff["generation"] if eff["source"] == "runtime" else None):
+                _relay(*br.run("lead-watch", term)[1:])
+    # the automatic handover decides on what was collected, and may open a request: before the
+    # lead is read, so this tick's deliveries see its phase and hold
+    own = ho is None
+    ho = ho or Handover(ctx, sync=True)
+    try:
+        ho.tick(t)
+    finally:
+        if own:
+            ho.shutdown()
     # the lead as this tick sees it, read once here: a transition holds every delivery below and
-    # every send is pinned to its generation. 2C-2's handover decision goes here.
+    # every send is pinned to its generation
     t.read_lead()
     tried = _settle(t, t.events, t.kinds, pr)
     if pr is not None:
@@ -1965,9 +2191,11 @@ def cmd_watch(ctx, args, br=None, sleep=time.sleep, ticks=None, pr=None):
     if arg == "--once":
         settings = Settings(ctx)
         loop = _pr_loop(ctx, settings, sync=True, pr=pr)
+        ho = Handover(ctx, sync=True)
         try:
-            return watch_tick(ctx, br, settings=settings, pr=loop)
+            return watch_tick(ctx, br, settings=settings, pr=loop, ho=ho)
         finally:
+            ho.shutdown()
             if loop is not None:
                 loop.shutdown()
     if arg == "--start":
@@ -2005,17 +2233,19 @@ def cmd_watch(ctx, args, br=None, sleep=time.sleep, ticks=None, pr=None):
     sys.stdout.flush()
     stamps = pkg_stamps()
     n = 0
+    ho = Handover(ctx)
     try:
         while ticks is None or n < ticks:
             n += 1
             sleep(sec)
             if pkg_stamps() != stamps and settled_stamps(pkg_stamps()) is not None:
                 _say("%s jarvis watch: the core's files changed (an upgrade): restarting the watcher on them" % _hm())
+                ho.shutdown()
                 if loop is not None:
                     loop.shutdown()
                 reexec(ctx)
             try:
-                watch_tick(ctx, br, pat, settings, *((loop,) if loop is not None else ()))
+                watch_tick(ctx, br, pat, settings, loop, ho)
             except Die as e:
                 _say("jarvis: %s" % e.msg, err=True)
             except Exception as e:  # noqa: BLE001 — one bad tick must not end the watcher
@@ -2023,6 +2253,7 @@ def cmd_watch(ctx, args, br=None, sleep=time.sleep, ticks=None, pr=None):
                 msg = ("%s: %s" % (type(e).__name__, e)).splitlines()[0] if str(e) else type(e).__name__
                 _say("jarvis: internal error in a watch tick: %s (details: %s); the watcher goes on" % (msg, where), err=True)
     finally:
+        ho.shutdown()
         if loop is not None:
             loop.shutdown()
     return 0

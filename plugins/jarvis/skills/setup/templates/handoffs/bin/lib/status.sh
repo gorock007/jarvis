@@ -277,6 +277,12 @@ lead_status() {
   jarvis_external && echo "jarvis: external (headless host): no automatic wake, clear or reset; the watcher's alerts wait here until jarvis watch --ack"
   ! jl_id "$(jarvis_terminal)" || echo "jarvis: a managed lead with no terminal ($(jarvis_terminal)): jarvis read, jarvis send and the watcher reach it through its supervisor"
   { [ -e "$STATE/lead-owner.json" ] || [ -L "$STATE/lead-owner.json" ]; } && core_py lead-handover --status --line 2>/dev/null
+  # why the watcher's automatic handover waits (watch.py's Handover: handover.hold, "<epoch> <reason>")
+  if [ -s "$STATE/handover.hold" ] && [ -e "$STATE/lead-owner.json" ]; then
+    t=$(head -n 1 "$STATE/handover.hold" | cut -d' ' -f1 | tr -cd 0-9)
+    printf 'jarvis: automatic handover held since %s: %s\n' "$(date -r "${t:-0}" +%H:%M 2>/dev/null || date -d "@${t:-0}" +%H:%M 2>/dev/null)" \
+      "$(head -n 1 "$STATE/handover.hold" | cut -d' ' -f2- | tr -d '\000-\037')"
+  fi
   case "${JARVIS_LEAD_AGENT:-claude}" in
     claude|agy|codex|opencode) ;;
     *) echo "JARVIS_LEAD_AGENT=$JARVIS_LEAD_AGENT is not claude, agy, codex or opencode: Jarvis is treated as Claude, and jarvis lead won't start it"; return 0 ;;
