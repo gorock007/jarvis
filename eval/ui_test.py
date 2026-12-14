@@ -1227,6 +1227,117 @@ class TestJarvisUICliAndLead(unittest.TestCase):
                 decoy.terminate()
                 decoy.wait(timeout=5)
 
+    def test_jarvis_ui_start_detaches_session_and_survives_parent_pg_signals(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo, env, _, _ = self._make_repo(td)
+            wrapper_code = (
+                "import signal, subprocess, sys, time\n"
+                "def on_hup(_sig, _frame):\n"
+                "    print('GOT_SIGHUP', flush=True)\n"
+                "signal.signal(signal.SIGHUP, on_hup)\n"
+                "res = subprocess.run(\n"
+                "    sys.argv[1:],\n"
+                "    stdin=subprocess.DEVNULL,\n"
+                "    capture_output=True,\n"
+                "    text=True,\n"
+                "    timeout=20,\n"
+                ")\n"
+                "if res.returncode != 0:\n"
+                "    sys.stderr.write(res.stderr)\n"
+                "    sys.exit(res.returncode)\n"
+                "print('STARTED', flush=True)\n"
+                "while True:\n"
+                "    time.sleep(0.5)\n"
+            )
+            wrapper = None
+            try:
+                wrapper = subprocess.Popen(
+                    [
+                        sys.executable, "-I", "-B", "-c", wrapper_code,
+                        BASH, str(repo / "handoffs/bin/jarvis"), "ui", "--start", "--no-open",
+                    ],
+                    cwd=str(repo),
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    start_new_session=True,
+                )
+                ready = wrapper.stdout.readline().strip()
+                if ready != "STARTED":
+                    err_out = wrapper.stderr.read() if wrapper.stderr else ""
+                    self.fail(
+                        f"wrapper did not report STARTED (got {ready!r}, rc={wrapper.poll()}, stderr={err_out!r})"
+                    )
+
+                wrapper_pgid = os.getpgid(wrapper.pid)
+                wrapper_sid = os.getsid(wrapper.pid)
+                self.assertEqual(wrapper_pgid, wrapper.pid)
+                self.assertEqual(wrapper_sid, wrapper.pid)
+
+                pid_file = repo / "handoffs/.jarvis/ui.pid"
+                url_file = repo / "handoffs/.jarvis/ui.url"
+                self.assertTrue(pid_file.is_file())
+                self.assertTrue(url_file.is_file())
+                ui_pid = int(pid_file.read_text(encoding="utf-8").split()[0])
+                url = url_file.read_text(encoding="utf-8").strip()
+                url_m = re.match(r"^http://127\.0\.0\.1:(\d+)/\?token=([A-Za-z0-9_-]+)$", url)
+                self.assertIsNotNone(url_m, f"unexpected ui.url: {url!r}")
+                port = int(url_m.group(1))
+                token = url_m.group(2)
+
+                # jarvis-ui.py must be its own process-group and session leader, distinct from wrapper and caller
+                self.assertEqual(os.getpgid(ui_pid), ui_pid)
+                self.assertEqual(os.getsid(ui_pid), ui_pid)
+                self.assertNotEqual(os.getpgid(ui_pid), wrapper_pgid)
+                self.assertNotEqual(os.getsid(ui_pid), wrapper_sid)
+                self.assertNotEqual(os.getpgid(ui_pid), os.getpgid(0))
+                self.assertNotEqual(os.getsid(ui_pid), os.getsid(0))
+
+                # Send SIGHUP then SIGTERM to the wrapper's process group and wait for wrapper exit
+                os.killpg(wrapper_pgid, signal.SIGHUP)
+                self.assertEqual(wrapper.stdout.readline().strip(), "GOT_SIGHUP")
+                os.killpg(wrapper_pgid, signal.SIGTERM)
+                rc = wrapper.wait(timeout=5)
+                self.assertEqual(rc, -signal.SIGTERM)
+
+                # Server must remain alive and continue serving /api/state
+                os.kill(ui_pid, 0)
+                st = self._run_jarvis(repo, env, "ui", "--status")
+                self.assertEqual(st.returncode, 0, st.stderr)
+                self.assertEqual(st.stdout.strip(), f"jarvis ui: running (pid {ui_pid}, port {port})")
+
+                conn = HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    conn.request("GET", "/api/state", headers={"X-Jarvis-Token": token})
+                    resp = conn.getresponse()
+                    self.assertEqual(resp.status, 200)
+                    body = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(body["repo"]["name"], "repo")
+                finally:
+                    conn.close()
+
+                # Stop cleanly with jarvis ui --stop
+                stop = self._run_jarvis(repo, env, "ui", "--stop")
+                self.assertEqual(stop.returncode, 0, stop.stderr)
+                self.assertEqual(stop.stdout.strip(), "jarvis ui: stopped")
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(ui_pid, 0)
+            finally:
+                if wrapper is not None:
+                    if wrapper.poll() is None:
+                        try:
+                            os.killpg(wrapper.pid, signal.SIGKILL)
+                        except OSError:
+                            wrapper.kill()
+                        wrapper.wait(timeout=5)
+                    if wrapper.stdout:
+                        wrapper.stdout.close()
+                    if wrapper.stderr:
+                        wrapper.stderr.close()
+                self._force_cleanup_ui(repo, env)
+
 
 if __name__ == "__main__":
     unittest.main()

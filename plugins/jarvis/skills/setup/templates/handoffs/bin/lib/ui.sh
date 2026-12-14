@@ -78,11 +78,37 @@ ui_start_bg() { # $1 = no_open (0 or 1, default 0)
 
   set -- --repo "$ROOT" --jarvis-bin "$ROOT/$BIN/jarvis"
   [ -z "${JARVIS_REX_BIN:-}" ] || set -- "$@" --rex-bin "$JARVIS_REX_BIN"
-  (
-    umask 077
-    exec python3 -I -B "$ROOT/$BIN/jarvis-ui.py" "$@" </dev/null >"$STATE/ui.log" 2>&1
-  ) &
-  pid=$!
+  # Detach into a fresh OS session (setsid, closed FDs, 0600 no-symlink ui.log)
+  # so jarvis-ui.py survives parent exit, SIGHUP, and Ctrl-C.
+  pid=$(python3 -I -B -c '
+import os, subprocess, sys
+log_path = sys.argv[1]
+cmd = [sys.executable, "-I", "-B"] + sys.argv[2:]
+os.umask(0o077)
+flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+fd = os.open(log_path, flags, 0o600)
+try:
+    os.fchmod(fd, 0o600)
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=fd,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        close_fds=True,
+    )
+finally:
+    os.close(fd)
+print(proc.pid)
+' "$STATE/ui.log" "$ROOT/$BIN/jarvis-ui.py" "$@") || {
+    echo "jarvis ui: failed to start (see $STATE/ui.log)" >&2
+    return 1
+  }
+  case "$pid" in
+    ""|*[!0-9]*)
+      echo "jarvis ui: failed to start (see $STATE/ui.log)" >&2
+      return 1 ;;
+  esac
 
   start=$(lstart_of "$pid")
   if [ -z "$start" ]; then
