@@ -1,0 +1,696 @@
+"""Offline unit and HTTP integration tests for handoffs/bin/jarvis-ui.py.
+
+Tests agy and Claude Code JSONL parsing, OPEN.md + handoff + quota parsing,
+transcript auto-discovery, localhost HTTP/SSE server lifecycle, token auth,
+CSRF protection, fake jarvis-bin send invocation, and XSS-safe markdown.
+
+  python3 -I -B eval/ui_test.py -v
+  /usr/bin/python3 -I -B eval/ui_test.py -v
+"""
+from http.client import HTTPConnection
+import importlib.util
+import json
+import os
+from pathlib import Path
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+sys.dont_write_bytecode = True
+
+HERE = Path(__file__).resolve().parent
+SCRIPT = HERE.parent / "plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-ui.py"
+
+
+def _load_ui_module():
+    spec = importlib.util.spec_from_file_location("jarvis_ui", str(SCRIPT))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+UI = _load_ui_module()
+
+
+def _write(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _write_jsonl(path: Path, rows, trailing_raw: str = "") -> Path:
+    lines = [json.dumps(r, ensure_ascii=False) for r in rows]
+    body = "\n".join(lines) + ("\n" if lines else "") + trailing_raw
+    return _write(path, body)
+
+
+class TestAgyParsing(unittest.TestCase):
+    def test_agy_full_turn_watcher_tools_tokens_and_corrupt_tail(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "transcript.jsonl"
+            _write_jsonl(
+                p,
+                [
+                    {
+                        "step_index": 0,
+                        "type": "USER_INPUT",
+                        "created_at": "2026-12-14T03:00:00Z",
+                        "content": "<USER_REQUEST>\nCheck status please\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>",
+                    },
+                    {
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "created_at": "2026-12-14T03:00:01Z",
+                        "model": "gemini-4-neon-high",
+                        "input_tokens": 12000,
+                        "cache_read_tokens": 30000,
+                        "output_tokens": 120,
+                        "tool_calls": [
+                            {"name": "read_file", "args": {"Path": '"/tmp/demo/handoffs/OPEN.md"'}},
+                            {"name": "run_command", "args": {"CommandLine": '"git status"', "toolSummary": '"Git status check"'}},
+                            {"name": "search_web", "args": {"query": "python stdlib http server"}},
+                        ],
+                    },
+                    {
+                        "step_index": 2,
+                        "type": "GENERIC",
+                        "created_at": "2026-12-14T03:00:02Z",
+                        "content": "raw tool output should not become a bubble",
+                    },
+                    {
+                        "step_index": 3,
+                        "type": "SYSTEM_MESSAGE",
+                        "created_at": "2026-12-14T03:00:03Z",
+                        "content": "system note ignored",
+                    },
+                    {
+                        "step_index": 4,
+                        "type": "PLANNER_RESPONSE",
+                        "created_at": "2026-12-14T03:00:04Z",
+                        "model": "gemini-4-neon-high",
+                        "input_tokens": 2000,
+                        "cache_read_tokens": 42000,
+                        "output_tokens": 250,
+                        "content": "All clear — 1 worker running.",
+                    },
+                    {
+                        "step_index": 5,
+                        "type": "USER_INPUT",
+                        "created_at": "2026-12-14T03:05:00Z",
+                        "content": "[jarvis watch] new handoff: handoffs/2026-12-14-1200-demo.md",
+                    },
+                    {
+                        "step_index": 6,
+                        "type": "PLANNER_RESPONSE",
+                        "created_at": "2026-12-14T03:05:05Z",
+                        "model": "gemini-4-neon-high",
+                        "input_tokens": 500,
+                        "cache_read_tokens": 44000,
+                        "output_tokens": 90,
+                        "content": "Reviewing the handoff now.",
+                    },
+                ],
+                trailing_raw='{"step_index":7,"type":"PLANNER_RESPONSE","content":"partial...',
+            )
+            res = UI.parse_agy_transcript(p)
+            self.assertEqual(res["format"], "agy")
+            self.assertFalse(res["working"])
+            self.assertEqual(res["model"], "gemini-4-neon-high")
+            self.assertEqual(res["context_used"], 44500)
+            self.assertEqual(res["context_limit"], 1_000_000)
+
+            msgs = res["messages"]
+            self.assertEqual([m["kind"] for m in msgs], ["user", "assistant", "watcher", "assistant"])
+            self.assertEqual(msgs[0]["text"], "Check status please")
+            self.assertEqual(msgs[1]["text"], "All clear — 1 worker running.")
+            self.assertEqual(len(msgs[1]["tools"]), 3)
+            self.assertEqual(msgs[1]["tools"][0]["summary"], "Read OPEN.md")
+            self.assertEqual(msgs[1]["tools"][1]["summary"], "Git status check")
+            self.assertIn("python stdlib", msgs[1]["tools"][2]["summary"])
+            self.assertEqual(msgs[1]["tools_summary"], "Checked 1 file · Ran 1 command · 1 search")
+            self.assertEqual(msgs[1]["usage"]["context_tokens"], 44000)
+            self.assertEqual(msgs[2]["kind"], "watcher")
+            self.assertTrue(msgs[2]["text"].startswith("[jarvis watch]"))
+
+    def test_agy_working_state_and_message_cap(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "t.jsonl"
+            _write_jsonl(
+                p,
+                [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "One"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "content": "Reply 1"},
+                    {"step_index": 2, "type": "USER_INPUT", "content": "Two"},
+                    {
+                        "step_index": 3,
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [{"name": "edit_file", "args": {"Path": "/repo/app.py"}}],
+                    },
+                ],
+            )
+            res = UI.parse_agy_transcript(p, max_messages=2)
+            self.assertTrue(res["working"])
+            self.assertEqual(len(res["messages"]), 2)
+            self.assertEqual(res["messages"][-1]["text"], "Two")
+            self.assertEqual(res["active_tools_summary"], "Edited 1 file")
+
+
+class TestClaudeParsing(unittest.TestCase):
+    def test_claude_transcript_tools_tool_result_and_usage(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "claude.jsonl"
+            _write_jsonl(
+                p,
+                [
+                    {
+                        "type": "user",
+                        "uuid": "u-1",
+                        "timestamp": "2026-12-14T04:00:00Z",
+                        "message": {"role": "user", "content": "Summarize recent changes"},
+                    },
+                    {
+                        "type": "assistant",
+                        "uuid": "a-1",
+                        "timestamp": "2026-12-14T04:00:02Z",
+                        "message": {
+                            "role": "assistant",
+                            "model": "claude-opus-5-5",
+                            "usage": {
+                                "input_tokens": 1000,
+                                "cache_creation_input_tokens": 4000,
+                                "cache_read_input_tokens": 37000,
+                                "output_tokens": 80,
+                            },
+                            "content": [
+                                {"type": "tool_use", "id": "tu-1", "name": "Read", "input": {"file_path": "/repo/handoffs/OPEN.md"}},
+                                {"type": "tool_use", "id": "tu-2", "name": "Bash", "input": {"command": "git log -n 5", "description": "Check recent commits"}},
+                            ],
+                        },
+                    },
+                    {
+                        "type": "user",
+                        "uuid": "u-tr",
+                        "timestamp": "2026-12-14T04:00:03Z",
+                        "message": {
+                            "role": "user",
+                            "content": [
+                                {"type": "tool_result", "tool_use_id": "tu-1", "content": "OPEN.md contents"},
+                                {"type": "tool_result", "tool_use_id": "tu-2", "content": "commit abc"},
+                            ],
+                        },
+                    },
+                    {
+                        "type": "assistant",
+                        "uuid": "a-2",
+                        "timestamp": "2026-12-14T04:00:05Z",
+                        "message": {
+                            "role": "assistant",
+                            "model": "claude-opus-5-5",
+                            "usage": {
+                                "input_tokens": 1200,
+                                "cache_creation_input_tokens": 800,
+                                "cache_read_input_tokens": 40000,
+                                "output_tokens": 140,
+                            },
+                            "content": [{"type": "text", "text": "Here is the summary."}],
+                        },
+                    },
+                    {
+                        "type": "user",
+                        "uuid": "u-w",
+                        "timestamp": "2026-12-14T04:05:00Z",
+                        "message": {
+                            "role": "user",
+                            "content": [{"type": "text", "text": "[jarvis watch] worker idle 15m"}],
+                        },
+                    },
+                ],
+                trailing_raw='{"type":"assistant","message":{"content":[',
+            )
+            res = UI.parse_claude_transcript(p)
+            self.assertEqual(res["format"], "claude")
+            self.assertTrue(res["working"])  # trailing watcher prompt has no reply yet
+            self.assertEqual(res["context_used"], 42000)
+            self.assertEqual(res["context_limit"], 200_000)
+            msgs = res["messages"]
+            # Pure tool_result user turn must be filtered out
+            self.assertEqual([m["kind"] for m in msgs], ["user", "assistant", "watcher"])
+            self.assertEqual(len(msgs[1]["tools"]), 2)
+            self.assertEqual(msgs[1]["tools"][0]["summary"], "Read OPEN.md")
+            self.assertEqual(msgs[1]["tools"][1]["summary"], "Check recent commits")
+            self.assertEqual(msgs[1]["tools_summary"], "Checked 1 file · Ran 1 command")
+            self.assertEqual(msgs[1]["usage"]["context_tokens"], 42000)
+
+
+class TestOpenMdHandoffsAndDiscovery(unittest.TestCase):
+    def test_open_md_handoffs_and_quota(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "demo-repo"
+            home = Path(td) / "jarvis-home"
+            _write(
+                repo / "handoffs/OPEN.md",
+                """# Open items
+
+Jarvis session: term-abc-123 · agy/gemini-4-neon-high
+Usage band: amber (Claude: 5h 64% used, 14:19)
+
+## Questions for the user
+- 2026-12-14 · ui-proto · Q1 Ship light and dark mode?
+<!-- comment line ignored -->
+
+## Running workers
+- 2026-12-14 14:20 · agy/gemini-4-neon-high · term w-term-1 · handoffs/briefs/2026-12-14-1420-demo.md
+- 2026-12-14 14:10 · claude/claude-sonnet-5-5 medium · term w-term-2 · handoffs/briefs/2026-12-14-1410-fix.md
+
+## Waiting on Jarvis
+- handoff to review: handoffs/2026-12-14-1400-done.md
+""",
+            )
+            _write(repo / "handoffs/JARVIS.md", "# Ignored\n")
+            _write(repo / "handoffs/LESSONS.md", "# Ignored\n")
+            _write(
+                repo / "handoffs/2026-12-14-1400-done.md",
+                """# Demo feature handoff
+status: done
+agent: agy gemini-4-neon-high
+brief: handoffs/briefs/2026-12-14-1300-demo.md
+## What changed
+- Added local HTTP server
+- Added SSE live updates
+- Added dark/light editorial UI
+- Fourth bullet omitted from preview
+""",
+            )
+            now_s = int(time.time())
+            _write(
+                home / "agy-quota.json",
+                json.dumps({
+                    "schema": 1,
+                    "ts": now_s - 120,
+                    "gemini": {
+                        "five_hour": {"remaining_pct": 74, "resets": None},
+                        "weekly": {"remaining_pct": 88, "resets": None},
+                    },
+                }),
+            )
+            _write(
+                home / "usage.json",
+                json.dumps({
+                    "ts": now_s - 60,
+                    "five_hour": {"used_percentage": 35, "resets_at": now_s + 7200},
+                }),
+            )
+
+            open_info = UI.parse_open_md(repo / "handoffs/OPEN.md")
+            self.assertEqual(open_info["terminal"], "term-abc-123")
+            self.assertEqual(open_info["agent"], "agy")
+            self.assertEqual(open_info["model"], "gemini-4-neon-high")
+            self.assertEqual(open_info["usage_band"], "amber")
+            self.assertEqual(len(open_info["questions"]), 1)
+            self.assertEqual(open_info["questions"][0]["slug"], "ui-proto")
+            self.assertEqual(len(open_info["workers"]), 2)
+            self.assertEqual(open_info["workers"][0]["terminal"], "w-term-1")
+            self.assertEqual(open_info["workers"][1]["effort"], "medium")
+            self.assertEqual(len(open_info["waiting"]), 1)
+
+            handoffs = UI.scan_handoffs(repo / "handoffs")
+            self.assertEqual(len(handoffs), 1)
+            self.assertEqual(handoffs[0]["title"], "Demo feature handoff")
+            self.assertEqual(handoffs[0]["status"], "done")
+            self.assertEqual(len(handoffs[0]["what_changed"]), 3)
+
+            quota = UI.read_quota(home, repo / "handoffs/.jarvis", now_s=now_s)
+            self.assertEqual(quota["agy"]["band"], "green")
+            self.assertEqual(quota["agy"]["five_hour"]["remaining_pct"], 74)
+            self.assertEqual(quota["claude"]["five_hour_used_pct"], 35)
+
+            # Corrupt quota files must never crash
+            _write(home / "agy-quota.json", "{corrupt")
+            _write(home / "usage.json", "not json")
+            quota_bad = UI.read_quota(home, repo / "handoffs/.jarvis", now_s=now_s)
+            self.assertIsNone(quota_bad["agy"])
+            self.assertIsNone(quota_bad["claude"])
+
+    def test_transcript_auto_discovery_agy_and_claude(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "alpha-proj"
+            brain = Path(td) / "brain"
+            _write(repo / "handoffs/OPEN.md", "Jarvis session: t1\n")
+            _write(repo / "handoffs/jarvis.conf", "JARVIS_LEAD_AGENT=agy\n")
+
+            lead_t = brain / "00000000-0000-0000-0000-000000000001/.system_generated/logs/transcript.jsonl"
+            worker_t = brain / "00000000-0000-0000-0000-000000000002/.system_generated/logs/transcript_full.jsonl"
+            _write_jsonl(lead_t, [{"step_index": 0, "type": "USER_INPUT", "content": "Review alpha-proj handoffs/OPEN.md"}])
+            # Make worker newer; discovery must still prefer the non-worker lead transcript
+            time.sleep(0.02)
+            _write_jsonl(worker_t, [{"step_index": 0, "type": "USER_INPUT", "content": "You are a Jarvis worker. Read AGENTS.md in alpha-proj."}])
+
+            open_info = UI.parse_open_md(repo / "handoffs/OPEN.md")
+            conf = UI.parse_conf(repo)
+            found, fmt = UI.discover_transcript(repo, None, brain, open_info, conf)
+            self.assertEqual(found, lead_t)
+            self.assertEqual(fmt, "agy")
+
+            # Claude Code discovery via session.json
+            _write(repo / "handoffs/jarvis.conf", "JARVIS_LEAD_AGENT=claude\n")
+            cc_t = Path(td) / "cc-session.jsonl"
+            _write_jsonl(cc_t, [{"type": "user", "message": {"role": "user", "content": "Hi"}}])
+            _write(repo / "handoffs/.jarvis/session.json", json.dumps({"transcript_path": str(cc_t)}))
+            found_cc, fmt_cc = UI.discover_transcript(repo, None, brain, open_info, UI.parse_conf(repo))
+            self.assertEqual(found_cc, cc_t)
+            self.assertEqual(fmt_cc, "claude")
+
+
+class TestHTTPServerAndSecurity(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.root = Path(self.td.name)
+        self.repo = self.root / "demo-repo"
+        self.brain = self.root / "brain"
+        self.home = self.root / "jarvis-home"
+        self.send_log = self.root / "send-argv.json"
+        self.fake_jarvis = self.root / "fake-jarvis"
+        self.transcript = self.root / "live.jsonl"
+
+        _write(
+            self.repo / "handoffs/OPEN.md",
+            "Jarvis session: term-live-42 · agy/gemini-4-neon-high\n\n## Running workers\n",
+        )
+        _write_jsonl(
+            self.transcript,
+            [
+                {"step_index": 0, "type": "USER_INPUT", "created_at": "2026-12-14T05:00:00Z", "content": "Hello"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": "2026-12-14T05:00:01Z", "model": "gemini-4-neon-high", "content": "Hi there!"},
+            ],
+        )
+        # Fake jarvis binary that records exact argv to JSON
+        _write(
+            self.fake_jarvis,
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            f"with open({str(self.send_log)!r}, 'w', encoding='utf-8') as f:\n"
+            "    json.dump(sys.argv, f)\n",
+        )
+        os.chmod(self.fake_jarvis, os.stat(self.fake_jarvis).st_mode | stat.S_IXUSR)
+
+        self.token = "test-secret-token-123456"
+        self.cfg = UI.UIConfig(
+            repo_dir=self.repo,
+            port=0,
+            transcript=self.transcript,
+            agy_brain_dir=self.brain,
+            jarvis_home=self.home,
+            jarvis_bin=self.fake_jarvis,
+            token=self.token,
+        )
+        self.server = UI.create_server(self.cfg, poll_interval=0.1)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        self.thread.start()
+        self.port = self.server.bound_port
+
+    def tearDown(self):
+        self.server.stop()
+        self.thread.join(timeout=3.0)
+        self.assertFalse(self.thread.is_alive(), "server thread did not exit cleanly")
+        self.td.cleanup()
+
+    def _req(self, method: str, path: str, headers=None, body: bytes = b""):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request(method, path, body=body, headers=headers or {})
+            resp = conn.getresponse()
+            data = resp.read()
+            return resp.status, dict(resp.getheaders()), data
+        finally:
+            conn.close()
+
+    def test_auth_cookie_redirect_and_headers(self):
+        # 1. Unauthorized requests get 403
+        st, _, _ = self._req("GET", "/")
+        self.assertEqual(st, 403)
+        st, _, _ = self._req("GET", "/api/state")
+        self.assertEqual(st, 403)
+        st, _, _ = self._req("GET", "/?token=wrong-token")
+        self.assertEqual(st, 403)
+
+        # 2. Valid ?token= redirects 302 to / and sets HttpOnly SameSite=Strict cookie
+        st, hdrs, _ = self._req("GET", f"/?token={self.token}")
+        self.assertEqual(st, 302)
+        self.assertEqual(hdrs.get("Location"), "/")
+        cookie_hdr = hdrs.get("Set-Cookie", "")
+        self.assertIn(f"jarvis_ui_token={self.token}", cookie_hdr)
+        self.assertIn("HttpOnly", cookie_hdr)
+        self.assertIn("SameSite=Strict", cookie_hdr)
+
+        # 3. GET / with cookie returns 200 HTML + strict CSP + nosniff
+        st, hdrs, body = self._req("GET", "/", headers={"Cookie": f"jarvis_ui_token={self.token}"})
+        self.assertEqual(st, 200)
+        self.assertIn("frame-ancestors 'none'", hdrs.get("Content-Security-Policy", ""))
+        self.assertEqual(hdrs.get("X-Content-Type-Options"), "nosniff")
+        self.assertIn(b"Jarvis", body)
+
+        # 4. GET /api/state works with both X-Jarvis-Token and Cookie
+        st, _, data = self._req("GET", "/api/state", headers={"X-Jarvis-Token": self.token})
+        self.assertEqual(st, 200)
+        payload = json.loads(data.decode("utf-8"))
+        for key in ("repo", "lead", "context", "quota", "workers", "questions", "handoffs", "working", "messages", "transcript_source", "updated_at"):
+            self.assertIn(key, payload)
+        self.assertEqual(payload["lead"]["terminal"], "term-live-42")
+        self.assertEqual(len(payload["messages"]), 2)
+
+        st2, _, _ = self._req("GET", "/api/state", headers={"Cookie": f"jarvis_ui_token={self.token}"})
+        self.assertEqual(st2, 200)
+
+    def test_csrf_and_post_send_exact_argv(self):
+        base_hdrs = {
+            "X-Jarvis-Token": self.token,
+            "Content-Type": "application/json",
+        }
+        payload = json.dumps({"text": "Ship it $(echo safe) 'quoted'"}).encode("utf-8")
+
+        # Reject mismatched Origin
+        st, _, _ = self._req(
+            "POST",
+            "/api/send",
+            headers={**base_hdrs, "Origin": "http://evil.example:9999"},
+            body=payload,
+        )
+        self.assertEqual(st, 403)
+
+        # Reject cross-site Sec-Fetch-Site
+        st, _, _ = self._req(
+            "POST",
+            "/api/send",
+            headers={**base_hdrs, "Origin": f"http://127.0.0.1:{self.port}", "Sec-Fetch-Site": "cross-site"},
+            body=payload,
+        )
+        self.assertEqual(st, 403)
+        self.assertFalse(self.send_log.exists())
+
+        # Reject empty or oversized payload
+        st, _, _ = self._req("POST", "/api/send", headers=base_hdrs, body=json.dumps({"text": "   "}).encode())
+        self.assertEqual(st, 400)
+        st, _, _ = self._req("POST", "/api/send", headers=base_hdrs, body=json.dumps({"text": "a" * 16385}).encode())
+        self.assertEqual(st, 400)
+
+        # Valid same-origin POST invokes fake jarvis-bin with exact argv (no shell)
+        st, _, data = self._req(
+            "POST",
+            "/api/send",
+            headers={
+                **base_hdrs,
+                "Origin": f"http://127.0.0.1:{self.port}",
+                "Sec-Fetch-Site": "same-origin",
+            },
+            body=payload,
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(json.loads(data.decode("utf-8"))["ok"])
+        recorded = json.loads(self.send_log.read_text(encoding="utf-8"))
+        self.assertEqual(
+            recorded,
+            [str(self.fake_jarvis.resolve()), "send", "term-live-42", "Ship it $(echo safe) 'quoted'"],
+        )
+
+        # Reject when OPEN.md has no active terminal (external)
+        _write(self.repo / "handoffs/OPEN.md", "Jarvis session: external · agy/gemini-4-neon-high\n")
+        st, _, _ = self._req("POST", "/api/send", headers=base_hdrs, body=payload)
+        self.assertEqual(st, 400)
+
+    def test_sse_delivers_initial_and_live_update_without_blocking(self):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request("GET", "/api/events", headers={"X-Jarvis-Token": self.token})
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            self.assertIn("text/event-stream", resp.getheader("Content-Type", ""))
+
+            # Read initial event
+            ev_name = resp.fp.readline().decode("utf-8").strip()
+            ev_data = resp.fp.readline().decode("utf-8").strip()
+            _ = resp.fp.readline()  # blank separator
+            self.assertEqual(ev_name, "event: state")
+            self.assertTrue(ev_data.startswith("data: "))
+            first = json.loads(ev_data[len("data: "):])
+            self.assertEqual(len(first["messages"]), 2)
+
+            # While SSE is open, /api/state must still respond promptly (ThreadingHTTPServer)
+            st, _, _ = self._req("GET", "/api/state", headers={"X-Jarvis-Token": self.token})
+            self.assertEqual(st, 200)
+
+            # Append a new turn and verify SSE pushes updated state
+            with self.transcript.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"step_index": 2, "type": "USER_INPUT", "content": "Next step"}) + "\n")
+
+            ev2_name = resp.fp.readline().decode("utf-8").strip()
+            ev2_data = resp.fp.readline().decode("utf-8").strip()
+            self.assertEqual(ev2_name, "event: state")
+            second = json.loads(ev2_data[len("data: "):])
+            self.assertEqual(len(second["messages"]), 3)
+            self.assertTrue(second["working"])
+        finally:
+            conn.close()
+
+    def test_sse_thread_exits_cleanly_on_server_stop(self):
+        before = threading.active_count()
+        srv = UI.create_server(self.cfg, poll_interval=0.1)
+        t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        t.start()
+        conn = HTTPConnection("127.0.0.1", srv.bound_port, timeout=5)
+        try:
+            conn.request("GET", "/api/events", headers={"X-Jarvis-Token": self.token})
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            _ = resp.fp.readline()
+            _ = resp.fp.readline()
+            _ = resp.fp.readline()
+            # Stop server while SSE client is still connected
+            srv.stop()
+            t.join(timeout=3.0)
+            self.assertFalse(t.is_alive())
+        finally:
+            conn.close()
+        # Allow handler thread a brief moment to finish unwinding after shutdown_event
+        deadline = time.monotonic() + 2.0
+        while threading.active_count() > before and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertLessEqual(threading.active_count(), before)
+
+
+class TestCLIAndShutdown(unittest.TestCase):
+    def test_open_in_rex_exact_argv_and_missing_warning(self):
+        with tempfile.TemporaryDirectory() as td:
+            bin_dir = Path(td) / "bin"
+            log_path = Path(td) / "rex-argv.json"
+            fake_rex = bin_dir / "rex"
+            _write(
+                fake_rex,
+                f"#!{sys.executable}\n"
+                "import json, sys\n"
+                f"with open({str(log_path)!r}, 'w', encoding='utf-8') as f:\n"
+                "    json.dump(sys.argv, f)\n",
+            )
+            os.chmod(fake_rex, os.stat(fake_rex).st_mode | stat.S_IXUSR)
+
+            old_path = os.environ.get("PATH", "")
+            try:
+                os.environ["PATH"] = str(bin_dir) + os.pathsep + old_path
+                url = "http://127.0.0.1:43210/?token=tok_abc"
+                self.assertTrue(UI.open_in_rex(url))
+                argv = json.loads(log_path.read_text(encoding="utf-8"))
+                self.assertEqual(argv[1:], ["do", "leaf_browser", f"url={url}"])
+
+                # Missing rex returns False cleanly without raising
+                os.environ["PATH"] = str(Path(td) / "empty-bin")
+                self.assertFalse(UI.open_in_rex(url))
+            finally:
+                os.environ["PATH"] = old_path
+
+    def test_once_state_and_sigterm_clean_exit(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "cli-repo"
+            _write(repo / "handoffs/OPEN.md", "Jarvis session: term-cli\n")
+            t = Path(td) / "t.jsonl"
+            _write_jsonl(t, [{"step_index": 0, "type": "USER_INPUT", "content": "Ping"}])
+
+            out = subprocess.run(
+                [
+                    sys.executable, "-I", "-B", str(SCRIPT),
+                    "--repo", str(repo),
+                    "--transcript", str(t),
+                    "--once-state",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=True,
+            )
+            snap = json.loads(out.stdout)
+            self.assertEqual(snap["repo"]["name"], "cli-repo")
+            self.assertEqual(snap["lead"]["terminal"], "term-cli")
+            self.assertTrue(snap["working"])
+
+            # Spawn real server subprocess on ephemeral port, verify URL line, then SIGTERM cleanly
+            proc = subprocess.Popen(
+                [
+                    sys.executable, "-I", "-B", str(SCRIPT),
+                    "--repo", str(repo),
+                    "--transcript", str(t),
+                    "--port", "0",
+                    "--token", "fixed-cli-tok",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                line = proc.stdout.readline().strip()
+                self.assertRegex(line, r"^jarvis-ui: http://127\.0\.0\.1:\d+/\?token=fixed-cli-tok$")
+                proc.send_signal(signal.SIGTERM)
+                rc = proc.wait(timeout=5)
+                self.assertEqual(rc, 0)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                if proc.stdout:
+                    proc.stdout.close()
+                if proc.stderr:
+                    proc.stderr.close()
+
+
+class TestXSSSafety(unittest.TestCase):
+    def test_markdown_renderer_escapes_html_and_blocks_unsafe_urls(self):
+        payload = (
+            "# Title <script>alert(1)</script>\n\n"
+            "<img src=x onerror=alert(2)>\n\n"
+            "Bad links: [click](javascript:alert(3)) [cap](JAVASCRIPT:alert(4)) [data](data:text/html,<script>)\n\n"
+            "Good link: [Docs](https://example.com/docs) and `<b>code</b>` and **bold** and *italic*\n\n"
+            "```\n<script>in_fence()</script>\n```"
+        )
+        rendered = UI.render_markdown_safe(payload)
+        self.assertNotIn("<script>", rendered)
+        self.assertNotIn("<img", rendered)
+        self.assertNotIn("javascript:", rendered.lower())
+        self.assertNotIn("data:text/html", rendered.lower())
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", rendered)
+        self.assertIn("&lt;img src=x onerror=alert(2)&gt;", rendered)
+        self.assertIn('<a href="https://example.com/docs" target="_blank" rel="noopener noreferrer">Docs</a>', rendered)
+        self.assertIn("<code>&lt;b&gt;code&lt;/b&gt;</code>", rendered)
+        self.assertIn("<strong>bold</strong>", rendered)
+        self.assertIn("<em>italic</em>", rendered)
+
+    def test_embedded_html_js_escapes_first_and_restricts_links(self):
+        html_src = UI.INDEX_HTML
+        self.assertIn("function escapeHtml(", html_src)
+        self.assertIn("const escaped = escapeHtml(raw);", html_src)
+        self.assertIn("/^https?:\\/\\//i.test(url)", html_src)
+
+
+if __name__ == "__main__":
+    unittest.main()

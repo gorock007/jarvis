@@ -1,0 +1,2797 @@
+#!/usr/bin/env python3
+"""Jarvis local web chat UI (Step 1 prototype).
+
+Zero-dependency Python 3.9+ stdlib server that renders live structured
+conversations from agy and Claude Code transcripts, displays live worker,
+question, and handoff state from handoffs/OPEN.md, and forwards replies to
+the active Jarvis terminal via `jarvis send`.
+
+Localhost-only (127.0.0.1) with token + HttpOnly cookie auth and CSRF checks.
+Run with: python3 -I -B jarvis-ui.py [options]
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import html as html_mod
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import math
+import os
+from pathlib import Path
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, urlparse
+
+sys.dont_write_bytecode = True
+
+DEFAULT_PORT = 0
+DEFAULT_MAX_MESSAGES = 150
+MAX_SEND_BYTES = 16384
+MAX_BODY_BYTES = 65536
+SEND_TIMEOUT_SEC = 15
+REX_TIMEOUT_SEC = 10
+SSE_POLL_SEC = 1.0
+SSE_KEEPALIVE_SEC = 15.0
+AGY_FRESH_MIN = 60
+CLAUDE_FRESH_MIN = 30
+AGY_CONTEXT_LIMIT = 1_000_000
+CLAUDE_CONTEXT_LIMIT = 200_000
+COOKIE_NAME = "jarvis_ui_token"
+CSP_HEADER = (
+    "default-src 'self'; "
+    "script-src 'unsafe-inline'; "
+    "style-src 'unsafe-inline'; "
+    "frame-ancestors 'none'"
+)
+
+_SESSION_RE = re.compile(r"Jarvis session:[ \t\n\r\v\f]*")
+_JARVIS_LINE_RE = re.compile(r"^Jarvis:\s*([A-Za-z0-9_-]+)/([^\s()]+)")
+_AGENT_MODEL_RE = re.compile(r"\b(agy|claude|codex|opencode)/([^\s·()]+)")
+_BAND_RE = re.compile(r"^Usage band:\s*(.*)$")
+_BAND_WORD_RE = re.compile(r"^(green|amber|red)\b", re.I)
+_CONF_LINE_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
+_USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
+_EXCLUDED_HANDOFFS = {"OPEN.md", "JARVIS.md", "LESSONS.md"}
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _is_finite_number(val: Any) -> bool:
+    return type(val) in (int, float) and math.isfinite(val)
+
+
+def _stat_sig(path: Optional[Path]) -> Tuple[str, int, int]:
+    if path is None:
+        return ("", 0, 0)
+    try:
+        st = path.stat()
+        return (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (str(path), 0, 0)
+
+
+def _unquote_arg(val: Any) -> str:
+    """Agy transcripts sometimes wrap string tool args in extra JSON quotes."""
+    if val is None:
+        return ""
+    if not isinstance(val, str):
+        return str(val)
+    s = val.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        try:
+            decoded = json.loads(s)
+            if isinstance(decoded, str):
+                return decoded.strip()
+        except ValueError:
+            return s[1:-1].strip()
+    return s
+
+
+def _truncate(text: str, limit: int = 64) -> str:
+    s = " ".join((text or "").split())
+    if len(s) <= limit:
+        return s
+    return s[: limit - 1].rstrip() + "…"
+
+
+# ---------------------------------------------------------------------------
+# Config, OPEN.md, handoffs, and quota parsing
+# ---------------------------------------------------------------------------
+
+def _strip_shell_value(raw: str) -> str:
+    s = raw.strip()
+    if not s:
+        return ""
+    if s[0] in ("'", '"'):
+        quote = s[0]
+        end = s.find(quote, 1)
+        if end != -1:
+            return s[1:end]
+        return s[1:]
+    # Unquoted: strip trailing inline comment
+    hash_idx = s.find(" #")
+    if hash_idx != -1:
+        s = s[:hash_idx]
+    return s.strip()
+
+
+def parse_conf(repo_dir: Path) -> Dict[str, str]:
+    """Read plain shell assignments from handoffs/jarvis.conf and jarvis.local.conf."""
+    conf: Dict[str, str] = {}
+    for rel in ("handoffs/jarvis.conf", "handoffs/jarvis.local.conf"):
+        path = repo_dir / rel
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            m = _CONF_LINE_RE.match(stripped)
+            if m:
+                conf[m.group(1)] = _strip_shell_value(m.group(2))
+    return conf
+
+
+def read_lead_owner(repo_dir: Path) -> Dict[str, Any]:
+    path = repo_dir / "handoffs" / ".jarvis" / "lead-owner.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _parse_worker_line(raw: str) -> Dict[str, Any]:
+    parts = [p.strip() for p in raw.split(" · ") if p.strip()]
+    worker: Dict[str, Any] = {
+        "raw": raw,
+        "started": "",
+        "agent": "",
+        "model": "",
+        "effort": "",
+        "terminal": "",
+        "brief": "",
+        "slug": "",
+    }
+    if not parts:
+        return worker
+    if re.match(r"^\d{4}-\d{2}-\d{2}\b", parts[0]):
+        worker["started"] = parts[0]
+    for p in parts:
+        if p.startswith("term "):
+            worker["terminal"] = p[5:].strip()
+        elif "handoffs/briefs/" in p or p.endswith(".md"):
+            worker["brief"] = p
+            worker["slug"] = Path(p).stem
+        elif "/" in p and not worker["agent"]:
+            toks = p.split()
+            am = toks[0]
+            if "/" in am:
+                ag, mod = am.split("/", 1)
+                worker["agent"] = ag
+                worker["model"] = mod
+                if len(toks) > 1:
+                    worker["effort"] = " ".join(toks[1:])
+    return worker
+
+
+def _parse_question_line(raw: str) -> Dict[str, Any]:
+    parts = [p.strip() for p in raw.split(" · ")]
+    if len(parts) >= 3:
+        return {
+            "raw": raw,
+            "date": parts[0],
+            "slug": parts[1],
+            "text": " · ".join(parts[2:]),
+        }
+    return {"raw": raw, "date": "", "slug": "", "text": raw}
+
+
+def parse_open_md(path: Path) -> Dict[str, Any]:
+    """Parse handoffs/OPEN.md into lead info, workers, questions, and waiting items."""
+    out: Dict[str, Any] = {
+        "exists": False,
+        "terminal": "",
+        "external": False,
+        "session_line": "",
+        "agent": "",
+        "model": "",
+        "usage_band": "",
+        "usage_band_raw": "",
+        "workers": [],
+        "questions": [],
+        "waiting": [],
+        "todo": [],
+    }
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return out
+
+    out["exists"] = True
+    section = ""
+    for line in lines:
+        if not out["session_line"]:
+            m = _SESSION_RE.match(line)
+            if m:
+                rest = line[m.end():].strip()
+                out["session_line"] = rest
+                words = rest.split()
+                first = words[0] if words else ""
+                if first == "external":
+                    out["external"] = True
+                    out["terminal"] = ""
+                elif first.startswith("<") or not first:
+                    out["terminal"] = ""
+                else:
+                    out["terminal"] = first
+                am = _AGENT_MODEL_RE.search(rest)
+                if am:
+                    out["agent"] = am.group(1)
+                    out["model"] = am.group(2)
+                continue
+
+        if not out["agent"]:
+            jm = _JARVIS_LINE_RE.match(line)
+            if jm:
+                out["agent"] = jm.group(1)
+                out["model"] = jm.group(2)
+                continue
+
+        if not out["usage_band_raw"]:
+            bm = _BAND_RE.match(line)
+            if bm:
+                val = bm.group(1).strip()
+                if val and not val.startswith("<"):
+                    out["usage_band_raw"] = val
+                    bw = _BAND_WORD_RE.match(val)
+                    if bw:
+                        out["usage_band"] = bw.group(1).lower()
+                continue
+
+        if line.startswith("## "):
+            heading = line[3:].strip().lower()
+            if heading.startswith("running workers"):
+                section = "workers"
+            elif heading.startswith("questions"):
+                section = "questions"
+            elif heading.startswith("waiting on jarvis"):
+                section = "waiting"
+            elif heading.startswith("to-do") or heading.startswith("todo"):
+                section = "todo"
+            else:
+                section = ""
+            continue
+
+        stripped = line.strip()
+        if not stripped or stripped.startswith("<!--"):
+            continue
+        if section and line.startswith("- "):
+            item = line[2:].strip()
+            if not item:
+                continue
+            if section == "workers":
+                out["workers"].append(_parse_worker_line(item))
+            elif section == "questions":
+                out["questions"].append(_parse_question_line(item))
+            elif section == "waiting":
+                out["waiting"].append({"raw": item, "text": item})
+            elif section == "todo":
+                out["todo"].append({"raw": item, "text": item})
+    return out
+
+
+def scan_handoffs(handoffs_dir: Path) -> List[Dict[str, Any]]:
+    """Scan unmerged handoffs/*.md excluding OPEN.md, JARVIS.md, LESSONS.md."""
+    results: List[Dict[str, Any]] = []
+    try:
+        entries = sorted(handoffs_dir.iterdir(), key=lambda p: p.name, reverse=True)
+    except OSError:
+        return results
+
+    for entry in entries:
+        if not entry.name.endswith(".md") or entry.name in _EXCLUDED_HANDOFFS:
+            continue
+        if not entry.is_file():
+            continue
+        try:
+            text = entry.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+
+        title = entry.stem
+        status = ""
+        agent = ""
+        brief = ""
+        what_changed: List[str] = []
+        questions: List[str] = []
+        section = ""
+
+        for line in text.splitlines():
+            s = line.strip()
+            if line.startswith("# ") and title == entry.stem:
+                title = line[2:].strip() or entry.stem
+                continue
+            if line.startswith("## "):
+                h = line[3:].strip().lower()
+                if h.startswith("what changed"):
+                    section = "what_changed"
+                elif h.startswith("questions"):
+                    section = "questions"
+                else:
+                    section = ""
+                continue
+            if not section:
+                if s.startswith("status:") and not status:
+                    status = s.split(":", 1)[1].strip()
+                elif s.startswith("agent:") and not agent:
+                    agent = s.split(":", 1)[1].strip()
+                elif s.startswith("brief:") and not brief:
+                    brief = s.split(":", 1)[1].strip()
+                continue
+            if not s or s.startswith("<!--"):
+                continue
+            if section == "what_changed" and len(what_changed) < 3:
+                if s.startswith("- ") or s.startswith("* "):
+                    what_changed.append(s[2:].strip())
+                elif not what_changed:
+                    what_changed.append(s)
+            elif section == "questions" and len(questions) < 5:
+                cleaned = re.sub(r"^(?:[-*]|\d+[.)])\s+", "", s)
+                if cleaned:
+                    questions.append(cleaned)
+
+        results.append({
+            "file": f"handoffs/{entry.name}",
+            "name": entry.name,
+            "title": title,
+            "status": status or "unknown",
+            "agent": agent,
+            "brief": brief,
+            "what_changed": what_changed,
+            "questions": questions,
+        })
+    return results
+
+
+def read_quota(jarvis_home: Path, state_dir: Path, now_s: Optional[float] = None) -> Dict[str, Any]:
+    """Defensively read agy-quota.json and usage.json."""
+    now_ms = int((time.time() if now_s is None else now_s) * 1000)
+    agy_out: Optional[Dict[str, Any]] = None
+    claude_out: Optional[Dict[str, Any]] = None
+
+    # 1. agy-quota.json (matches jarvis-provider.py read_agy_quota schema)
+    agy_path = jarvis_home / "agy-quota.json"
+    try:
+        raw = agy_path.read_bytes()[:65537]
+        data = json.loads(raw.decode("utf-8"))
+        g = data.get("gemini")
+        ts = data.get("ts")
+        if data.get("schema") == 1 and type(ts) is int and isinstance(g, dict):
+            windows: Dict[str, Any] = {}
+            valid = True
+            for key in ("five_hour", "weekly"):
+                w = g.get(key)
+                if w is None:
+                    windows[key] = None
+                    continue
+                if not isinstance(w, dict):
+                    valid = False
+                    break
+                pct, resets = w.get("remaining_pct"), w.get("resets")
+                if type(pct) is not int or not (0 <= pct <= 100) or not (resets is None or isinstance(resets, str)):
+                    valid = False
+                    break
+                windows[key] = {"remaining_pct": pct, "resets": resets}
+            if valid and any(windows.values()):
+                age_ms = now_ms - ts * 1000
+                age_min = age_ms // 60000
+                stale = not (0 <= age_ms <= AGY_FRESH_MIN * 60000)
+                fh = windows["five_hour"]["remaining_pct"] if windows["five_hour"] else None
+                wk = windows["weekly"]["remaining_pct"] if windows["weekly"] else None
+                band = None
+                if not stale:
+                    if (fh is not None and fh <= 20) or (wk is not None and wk <= 15):
+                        band = "red"
+                    elif (fh is not None and fh <= 50) or (wk is not None and wk <= 40):
+                        band = "amber"
+                    else:
+                        band = "green"
+                agy_out = {
+                    "ts": ts,
+                    "age_min": age_min,
+                    "stale": stale,
+                    "band": band,
+                    "five_hour": windows["five_hour"],
+                    "weekly": windows["weekly"],
+                }
+    except (OSError, ValueError, TypeError, AttributeError):
+        agy_out = None
+
+    # 2. usage.json (matches jarvis-provider.py selected_reading schema)
+    usage_path = jarvis_home / "usage.json"
+    try:
+        if not usage_path.is_file() or usage_path.stat().st_size == 0:
+            usage_path = state_dir / "usage.json"
+    except OSError:
+        usage_path = state_dir / "usage.json"
+    try:
+        raw = usage_path.read_bytes()[:65537]
+        data = json.loads(raw.decode("utf-8"))
+        w5 = data.get("five_hour")
+        if (
+            isinstance(data, dict)
+            and isinstance(w5, dict)
+            and _is_finite_number(data.get("ts"))
+            and _is_finite_number(w5.get("used_percentage"))
+            and _is_finite_number(w5.get("resets_at"))
+        ):
+            ts_val = float(data["ts"])
+            age_ms = now_ms - int(ts_val * 1000)
+            age_min = age_ms // 60000
+            stale = not (0 <= age_ms <= CLAUDE_FRESH_MIN * 60000)
+            used_5h = max(0, min(100, int(round(w5["used_percentage"]))))
+            w7 = data.get("seven_day")
+            used_7d = None
+            if isinstance(w7, dict) and _is_finite_number(w7.get("used_percentage")):
+                used_7d = max(0, min(100, int(round(w7["used_percentage"]))))
+            claude_out = {
+                "ts": int(ts_val),
+                "age_min": age_min,
+                "stale": stale,
+                "five_hour_used_pct": used_5h,
+                "five_hour_remaining_pct": 100 - used_5h,
+                "seven_day_used_pct": used_7d,
+                "seven_day_remaining_pct": (100 - used_7d) if used_7d is not None else None,
+            }
+    except (OSError, ValueError, TypeError, AttributeError):
+        claude_out = None
+
+    return {"agy": agy_out, "claude": claude_out}
+
+
+# ---------------------------------------------------------------------------
+# Transcript discovery & normalization
+# ---------------------------------------------------------------------------
+
+def summarize_tool(name: str, args: Any) -> Dict[str, str]:
+    """Produce a compact human-readable label and category for a tool call."""
+    tool_name = str(name or "tool")
+    d = args if isinstance(args, dict) else {}
+    low = tool_name.lower()
+
+    if low in ("run_command", "bash", "execute_command", "shell"):
+        summary = _unquote_arg(d.get("toolSummary") or d.get("description") or "")
+        if not summary:
+            cmd = _unquote_arg(d.get("CommandLine") or d.get("command") or "")
+            first_line = cmd.splitlines()[0] if cmd else ""
+            summary = _truncate(first_line, 56) if first_line else "Run command"
+        return {"name": tool_name, "summary": _truncate(summary, 64), "category": "command"}
+
+    if low in ("read_file", "read", "view_file", "view_file_outline", "view_code_item"):
+        p = _unquote_arg(d.get("Path") or d.get("file_path") or d.get("AbsolutePath") or d.get("path") or "")
+        base = os.path.basename(p.rstrip("/")) if p else ""
+        label = f"Read {base}" if base else "Read file"
+        return {"name": tool_name, "summary": label, "category": "file_read"}
+
+    if low in ("edit_file", "edit", "multiedit", "replace_file_content", "multi_replace_file_content"):
+        p = _unquote_arg(d.get("Path") or d.get("file_path") or d.get("TargetFile") or d.get("path") or "")
+        base = os.path.basename(p.rstrip("/")) if p else ""
+        label = f"Edit {base}" if base else "Edit file"
+        return {"name": tool_name, "summary": label, "category": "file_edit"}
+
+    if low in ("write_file", "write", "write_to_file", "notebookedit"):
+        p = _unquote_arg(d.get("Path") or d.get("file_path") or d.get("TargetFile") or d.get("path") or "")
+        base = os.path.basename(p.rstrip("/")) if p else ""
+        label = f"Write {base}" if base else "Write file"
+        return {"name": tool_name, "summary": label, "category": "file_edit"}
+
+    if low in ("search_web", "websearch", "webfetch", "read_url_content"):
+        q = _unquote_arg(d.get("query") or d.get("url") or d.get("Url") or "")
+        label = f"Search: {_truncate(q, 48)}" if q else "Web search"
+        return {"name": tool_name, "summary": label, "category": "search"}
+
+    if low in ("grep", "glob", "grep_search", "find_by_name", "list_dir"):
+        q = _unquote_arg(d.get("pattern") or d.get("Query") or d.get("Pattern") or d.get("path") or "")
+        label = f"Search: {_truncate(q, 48)}" if q else tool_name
+        return {"name": tool_name, "summary": label, "category": "search"}
+
+    if low in ("invoke_subagent", "agent", "task", "send_message"):
+        role = _unquote_arg(d.get("Role") or d.get("description") or d.get("subagent_type") or "")
+        label = f"Agent: {_truncate(role, 48)}" if role else tool_name
+        return {"name": tool_name, "summary": label, "category": "agent"}
+
+    # Generic fallback: look for path or short description
+    for key in ("Path", "file_path", "path"):
+        val = _unquote_arg(d.get(key))
+        if val:
+            base = os.path.basename(val.rstrip("/"))
+            if base:
+                return {"name": tool_name, "summary": f"{tool_name} ({base})", "category": "other"}
+    for key in ("toolSummary", "description", "query", "Action", "action"):
+        val = _unquote_arg(d.get(key))
+        if val:
+            return {"name": tool_name, "summary": f"{tool_name}: {_truncate(val, 44)}", "category": "other"}
+    return {"name": tool_name, "summary": tool_name, "category": "other"}
+
+
+def summarize_tool_group(tools: List[Dict[str, str]]) -> str:
+    """Turn a list of tool items into a calm single-line pill summary."""
+    if not tools:
+        return ""
+    counts: Dict[str, int] = {}
+    for t in tools:
+        cat = t.get("category") or "other"
+        counts[cat] = counts.get(cat, 0) + 1
+    parts: List[str] = []
+    if counts.get("file_read"):
+        n = counts["file_read"]
+        parts.append(f"Checked {n} {'file' if n == 1 else 'files'}")
+    if counts.get("file_edit"):
+        n = counts["file_edit"]
+        parts.append(f"Edited {n} {'file' if n == 1 else 'files'}")
+    if counts.get("command"):
+        n = counts["command"]
+        parts.append(f"Ran {n} {'command' if n == 1 else 'commands'}")
+    if counts.get("search"):
+        n = counts["search"]
+        parts.append(f"{n} {'search' if n == 1 else 'searches'}")
+    if counts.get("agent"):
+        n = counts["agent"]
+        parts.append(f"{n} {'subagent' if n == 1 else 'subagents'}")
+    if counts.get("other"):
+        n = counts["other"]
+        parts.append(f"{n} {'step' if n == 1 else 'steps'}")
+    return " · ".join(parts) if parts else f"{len(tools)} steps"
+
+
+def _clean_agy_user_text(content: str) -> str:
+    s = content or ""
+    m = _USER_REQ_RE.search(s)
+    if m:
+        return m.group(1).strip()
+    return s.strip()
+
+
+def _detect_transcript_format(path: Path, hint: Optional[str] = None) -> str:
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for _ in range(25):
+                line = fh.readline()
+                if not line:
+                    break
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                t = obj.get("type")
+                if t in ("USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "SYSTEM_MESSAGE"):
+                    return "agy"
+                if t in ("user", "assistant", "system", "progress") or isinstance(obj.get("message"), dict):
+                    return "claude"
+    except OSError:
+        pass
+    return hint or "agy"
+
+
+def _agy_candidate_head(path: Path, max_lines: int = 50, max_bytes: int = 131072) -> Tuple[str, str]:
+    """Read up to max_lines / max_bytes from an agy transcript, returning (head_text, first_user_text)."""
+    chunks: List[str] = []
+    first_user = ""
+    total = 0
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for _ in range(max_lines):
+                line = fh.readline()
+                if not line:
+                    break
+                chunks.append(line)
+                total += len(line)
+                if not first_user and '"USER_INPUT"' in line:
+                    try:
+                        obj = json.loads(line)
+                        if isinstance(obj, dict) and obj.get("type") == "USER_INPUT":
+                            first_user = _clean_agy_user_text(str(obj.get("content") or ""))
+                    except ValueError:
+                        pass
+                if total >= max_bytes:
+                    break
+    except OSError:
+        return ("", "")
+    return ("".join(chunks), first_user)
+
+
+def discover_transcript(
+    repo_dir: Path,
+    explicit_transcript: Optional[Path],
+    agy_brain_dir: Path,
+    open_info: Dict[str, Any],
+    conf: Dict[str, str],
+    lead_owner: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[Path], Optional[str]]:
+    """Auto-discover the active transcript for agy or Claude Code."""
+    # 1. Explicit override
+    if explicit_transcript is not None:
+        if explicit_transcript.is_file():
+            return (explicit_transcript, _detect_transcript_format(explicit_transcript))
+        return (None, None)
+
+    owner_agent = str((lead_owner or {}).get("agent") or "").lower()
+    open_agent = (open_info.get("agent") or "").lower()
+    conf_agent = (conf.get("JARVIS_LEAD_AGENT") or "").lower()
+    session_line = open_info.get("session_line") or ""
+
+    is_agy = (
+        owner_agent == "agy"
+        or "agy/" in session_line
+        or open_agent == "agy"
+        or (not owner_agent and not open_agent and conf_agent == "agy")
+    )
+
+    # 2. Agy discovery under --agy-brain-dir
+    if is_agy and agy_brain_dir.is_dir():
+        candidates: List[Tuple[int, Path]] = []
+        try:
+            for sub in agy_brain_dir.iterdir():
+                if not sub.is_dir():
+                    continue
+                logs_dir = sub / ".system_generated" / "logs"
+                chosen = logs_dir / "transcript.jsonl"
+                if not chosen.is_file():
+                    chosen = logs_dir / "transcript_full.jsonl"
+                if not chosen.is_file():
+                    continue
+                try:
+                    mtime_ns = chosen.stat().st_mtime_ns
+                except OSError:
+                    continue
+                candidates.append((mtime_ns, chosen))
+        except OSError:
+            candidates = []
+
+        candidates.sort(key=lambda pair: pair[0], reverse=True)
+        repo_name = repo_dir.name
+        repo_str = str(repo_dir)
+        repo_real = str(repo_dir.resolve())
+
+        tier_lead_repo: Optional[Path] = None
+        tier_lead_handoffs: Optional[Path] = None
+        tier_any_match: Optional[Path] = None
+
+        for _, cand in candidates[:40]:
+            head, first_user = _agy_candidate_head(cand)
+            if not head:
+                continue
+            mentions_repo = (
+                (repo_str and repo_str in head)
+                or (repo_real and repo_real in head)
+                or (repo_name and (f"/{repo_name}" in head or f'"{repo_name}' in head or repo_name in head))
+            )
+            mentions_handoffs = "handoffs/" in head
+            if not (mentions_repo or mentions_handoffs):
+                continue
+            is_worker = first_user.startswith("You are a Jarvis worker")
+            if tier_any_match is None:
+                tier_any_match = cand
+            if not is_worker and mentions_repo and tier_lead_repo is None:
+                tier_lead_repo = cand
+                break
+            if not is_worker and mentions_handoffs and tier_lead_handoffs is None:
+                tier_lead_handoffs = cand
+
+        chosen_agy = tier_lead_repo or tier_lead_handoffs or tier_any_match
+        if chosen_agy is not None:
+            return (chosen_agy, "agy")
+        if len(candidates) == 1:
+            return (candidates[0][1], "agy")
+        if candidates:
+            # Fallback if only one transcript was modified recently (last 60 min)
+            now_ns = time.time_ns()
+            recent = [c for m, c in candidates if now_ns - m <= 3600 * 1_000_000_000]
+            if len(recent) == 1:
+                return (recent[0], "agy")
+
+    # 3. Claude Code fallback via handoffs/.jarvis/session.json
+    session_json = repo_dir / "handoffs" / ".jarvis" / "session.json"
+    try:
+        data = json.loads(session_json.read_text(encoding="utf-8"))
+        tp = data.get("transcript_path") if isinstance(data, dict) else None
+        if isinstance(tp, str) and tp:
+            p = Path(tp)
+            if p.is_file():
+                return (p, _detect_transcript_format(p, hint="claude"))
+    except (OSError, ValueError):
+        pass
+
+    return (None, None)
+
+
+def parse_agy_transcript(path: Path, max_messages: int = DEFAULT_MAX_MESSAGES) -> Dict[str, Any]:
+    """Parse an agy JSONL transcript into normalized messages, stats, and working flag."""
+    messages: List[Dict[str, Any]] = []
+    pending_tools: List[Dict[str, str]] = []
+    last_usage: Optional[Dict[str, Any]] = None
+    last_model: Optional[str] = None
+    last_meaningful: Optional[str] = None
+
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for idx, line in enumerate(fh):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+
+                etype = obj.get("type")
+                step_id = obj.get("step_index")
+                msg_id = f"agy-{step_id}" if step_id is not None else f"agy-{idx}"
+                ts = obj.get("created_at")
+
+                if etype == "USER_INPUT":
+                    raw = obj.get("content")
+                    text = _clean_agy_user_text(raw if isinstance(raw, str) else "")
+                    if not text:
+                        continue
+                    pending_tools = []
+                    kind = "watcher" if text.startswith("[jarvis watch]") else "user"
+                    messages.append({
+                        "id": msg_id,
+                        "kind": kind,
+                        "text": text,
+                        "ts": ts,
+                        "tools": [],
+                        "tools_summary": "",
+                        "model": None,
+                        "usage": None,
+                    })
+                    last_meaningful = "user"
+
+                elif etype == "PLANNER_RESPONSE":
+                    model = obj.get("model")
+                    if isinstance(model, str) and model:
+                        last_model = model
+
+                    inp = obj.get("input_tokens")
+                    cache_r = obj.get("cache_read_tokens")
+                    out = obj.get("output_tokens")
+                    usage: Optional[Dict[str, int]] = None
+                    if any(type(v) is int for v in (inp, cache_r, out)):
+                        inp_i = inp if type(inp) is int else 0
+                        cache_i = cache_r if type(cache_r) is int else 0
+                        out_i = out if type(out) is int else 0
+                        usage = {
+                            "input_tokens": inp_i,
+                            "cache_read_tokens": cache_i,
+                            "output_tokens": out_i,
+                            "context_tokens": inp_i + cache_i,
+                        }
+                        last_usage = usage
+
+                    tcs = obj.get("tool_calls")
+                    has_tools = False
+                    if isinstance(tcs, list) and tcs:
+                        for tc in tcs:
+                            if not isinstance(tc, dict):
+                                continue
+                            pending_tools.append(summarize_tool(tc.get("name", "tool"), tc.get("args")))
+                            has_tools = True
+                        if has_tools:
+                            last_meaningful = "tool_call"
+
+                    content = obj.get("content")
+                    if isinstance(content, str) and content.strip():
+                        attached = list(pending_tools)
+                        pending_tools = []
+                        messages.append({
+                            "id": msg_id,
+                            "kind": "assistant",
+                            "text": content.strip(),
+                            "ts": ts,
+                            "tools": attached,
+                            "tools_summary": summarize_tool_group(attached),
+                            "model": last_model,
+                            "usage": usage,
+                        })
+                        last_meaningful = "tool_call" if has_tools else "assistant"
+
+                elif etype in ("GENERIC", "SYSTEM_MESSAGE"):
+                    continue
+    except OSError:
+        pass
+
+    if max_messages > 0 and len(messages) > max_messages:
+        messages = messages[-max_messages:]
+
+    working = last_meaningful in ("user", "tool_call")
+    used_tokens = last_usage["context_tokens"] if last_usage else None
+    return {
+        "format": "agy",
+        "messages": messages,
+        "working": working,
+        "active_tools": list(pending_tools) if working else [],
+        "active_tools_summary": summarize_tool_group(pending_tools) if working else "",
+        "model": last_model,
+        "usage": last_usage,
+        "context_used": used_tokens,
+        "context_limit": AGY_CONTEXT_LIMIT,
+    }
+
+
+def parse_claude_transcript(path: Path, max_messages: int = DEFAULT_MAX_MESSAGES) -> Dict[str, Any]:
+    """Parse a Claude Code JSONL transcript into normalized messages, stats, and working flag."""
+    messages: List[Dict[str, Any]] = []
+    pending_tools: List[Dict[str, str]] = []
+    last_usage: Optional[Dict[str, Any]] = None
+    last_model: Optional[str] = None
+    last_meaningful: Optional[str] = None
+
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for idx, line in enumerate(fh):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+
+                etype = obj.get("type")
+                ts = obj.get("timestamp")
+                msg_id = str(obj.get("uuid") or f"cc-{idx}")
+                msg = obj.get("message")
+                if not isinstance(msg, dict):
+                    continue
+
+                if etype == "user":
+                    if obj.get("isMeta"):
+                        continue
+                    content = msg.get("content")
+                    text_parts: List[str] = []
+                    if isinstance(content, str):
+                        if content.strip():
+                            text_parts.append(content.strip())
+                    elif isinstance(content, list):
+                        for block in content:
+                            if isinstance(block, dict) and block.get("type") == "text":
+                                t = block.get("text")
+                                if isinstance(t, str) and t.strip():
+                                    text_parts.append(t.strip())
+                    if not text_parts:
+                        # Pure tool_result user turn: ignore without breaking assistant turn
+                        continue
+                    text = "\n\n".join(text_parts)
+                    pending_tools = []
+                    kind = "watcher" if text.startswith("[jarvis watch]") else "user"
+                    messages.append({
+                        "id": msg_id,
+                        "kind": kind,
+                        "text": text,
+                        "ts": ts,
+                        "tools": [],
+                        "tools_summary": "",
+                        "model": None,
+                        "usage": None,
+                    })
+                    last_meaningful = "user"
+
+                elif etype == "assistant":
+                    model = msg.get("model")
+                    if isinstance(model, str) and model:
+                        last_model = model
+
+                    raw_usage = msg.get("usage")
+                    usage: Optional[Dict[str, int]] = None
+                    if isinstance(raw_usage, dict):
+                        inp = raw_usage.get("input_tokens")
+                        cc_w = raw_usage.get("cache_creation_input_tokens")
+                        cc_r = raw_usage.get("cache_read_input_tokens")
+                        out = raw_usage.get("output_tokens")
+                        inp_i = inp if type(inp) is int else 0
+                        cc_wi = cc_w if type(cc_w) is int else 0
+                        cc_ri = cc_r if type(cc_r) is int else 0
+                        out_i = out if type(out) is int else 0
+                        ctx = inp_i + cc_wi + cc_ri
+                        if ctx > 0 or out_i > 0:
+                            usage = {
+                                "input_tokens": inp_i,
+                                "cache_creation_input_tokens": cc_wi,
+                                "cache_read_tokens": cc_ri,
+                                "output_tokens": out_i,
+                                "context_tokens": ctx,
+                            }
+                            last_usage = usage
+
+                    content = msg.get("content")
+                    text_parts = []
+                    has_tools = False
+                    if isinstance(content, str):
+                        if content.strip():
+                            text_parts.append(content.strip())
+                    elif isinstance(content, list):
+                        for block in content:
+                            if not isinstance(block, dict):
+                                continue
+                            btype = block.get("type")
+                            if btype == "tool_use":
+                                pending_tools.append(
+                                    summarize_tool(str(block.get("name") or "tool"), block.get("input"))
+                                )
+                                has_tools = True
+                                last_meaningful = "tool_call"
+                            elif btype == "text":
+                                t = block.get("text")
+                                if isinstance(t, str) and t.strip():
+                                    text_parts.append(t.strip())
+
+                    if text_parts:
+                        attached = list(pending_tools)
+                        pending_tools = []
+                        messages.append({
+                            "id": msg_id,
+                            "kind": "assistant",
+                            "text": "\n\n".join(text_parts),
+                            "ts": ts,
+                            "tools": attached,
+                            "tools_summary": summarize_tool_group(attached),
+                            "model": last_model,
+                            "usage": usage,
+                        })
+                        last_meaningful = "tool_call" if has_tools else "assistant"
+    except OSError:
+        pass
+
+    if max_messages > 0 and len(messages) > max_messages:
+        messages = messages[-max_messages:]
+
+    working = last_meaningful in ("user", "tool_call")
+    used_tokens = last_usage["context_tokens"] if last_usage else None
+    limit = AGY_CONTEXT_LIMIT if (last_model and "1m" in last_model.lower()) else CLAUDE_CONTEXT_LIMIT
+    return {
+        "format": "claude",
+        "messages": messages,
+        "working": working,
+        "active_tools": list(pending_tools) if working else [],
+        "active_tools_summary": summarize_tool_group(pending_tools) if working else "",
+        "model": last_model,
+        "usage": last_usage,
+        "context_used": used_tokens,
+        "context_limit": limit,
+    }
+
+
+def parse_transcript(
+    path: Optional[Path],
+    fmt: Optional[str] = None,
+    max_messages: int = DEFAULT_MAX_MESSAGES,
+) -> Dict[str, Any]:
+    if path is None or not path.is_file():
+        return {
+            "format": fmt,
+            "messages": [],
+            "working": False,
+            "active_tools": [],
+            "active_tools_summary": "",
+            "model": None,
+            "usage": None,
+            "context_used": None,
+            "context_limit": CLAUDE_CONTEXT_LIMIT,
+        }
+    detected = fmt or _detect_transcript_format(path)
+    if detected == "claude":
+        return parse_claude_transcript(path, max_messages=max_messages)
+    return parse_agy_transcript(path, max_messages=max_messages)
+
+
+# ---------------------------------------------------------------------------
+# XSS-safe markdown renderer (Python reference matching the embedded JS logic)
+# ---------------------------------------------------------------------------
+
+_SAFE_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
+_INLINE_CODE_RE = re.compile(r"`([^`]+)`")
+_BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
+_ITALIC_RE = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
+
+
+def _render_inline_md(escaped_line: str) -> str:
+    """Render inline markdown on ALREADY HTML-escaped text."""
+    code_slots: List[str] = []
+
+    def _stash_code(m: re.Match) -> str:
+        idx = len(code_slots)
+        code_slots.append(f"<code>{m.group(1)}</code>")
+        return f"\x00CODE{idx}\x00"
+
+    s = _INLINE_CODE_RE.sub(_stash_code, escaped_line)
+
+    def _safe_link(m: re.Match) -> str:
+        label, url = m.group(1), m.group(2)
+        if re.match(r"^https?://", url, re.I):
+            return f'<a href="{url}" target="_blank" rel="noopener noreferrer">{label}</a>'
+        return label
+
+    s = _SAFE_LINK_RE.sub(_safe_link, s)
+    s = _BOLD_RE.sub(r"<strong>\1</strong>", s)
+    s = _ITALIC_RE.sub(r"<em>\1</em>", s)
+    for idx, code_html in enumerate(code_slots):
+        s = s.replace(f"\x00CODE{idx}\x00", code_html)
+    return s
+
+
+def render_markdown_safe(text: str) -> str:
+    """Escape HTML first, then convert headings, code blocks, lists, and safe http(s) links."""
+    escaped = html_mod.escape(text or "", quote=True)
+    lines = escaped.split("\n")
+    out: List[str] = []
+    in_code = False
+    code_buf: List[str] = []
+    in_list = False
+
+    def _close_list() -> None:
+        nonlocal in_list
+        if in_list:
+            out.append("</ul>")
+            in_list = False
+
+    for line in lines:
+        if line.startswith("```"):
+            _close_list()
+            if in_code:
+                out.append("<pre><code>" + "\n".join(code_buf) + "</code></pre>")
+                code_buf = []
+                in_code = False
+            else:
+                in_code = True
+            continue
+        if in_code:
+            code_buf.append(line)
+            continue
+
+        hm = re.match(r"^(#{1,4})\s+(.*)$", line)
+        if hm:
+            _close_list()
+            lvl = min(4, len(hm.group(1)))
+            out.append(f"<h{lvl}>{_render_inline_md(hm.group(2))}</h{lvl}>")
+            continue
+
+        lm = re.match(r"^\s*[-*]\s+(.*)$", line)
+        if lm:
+            if not in_list:
+                out.append("<ul>")
+                in_list = True
+            out.append(f"<li>{_render_inline_md(lm.group(1))}</li>")
+            continue
+
+        _close_list()
+        if not line.strip():
+            continue
+        out.append(f"<p>{_render_inline_md(line)}</p>")
+
+    if in_code:
+        out.append("<pre><code>" + "\n".join(code_buf) + "</code></pre>")
+    _close_list()
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------
+# State aggregation & change fingerprint
+# ---------------------------------------------------------------------------
+
+class UIConfig:
+    def __init__(
+        self,
+        repo_dir: Path,
+        port: int = DEFAULT_PORT,
+        transcript: Optional[Path] = None,
+        agy_brain_dir: Optional[Path] = None,
+        jarvis_home: Optional[Path] = None,
+        jarvis_bin: Optional[Path] = None,
+        token: Optional[str] = None,
+        open_rex: bool = False,
+        max_messages: int = DEFAULT_MAX_MESSAGES,
+    ) -> None:
+        self.repo_dir = repo_dir.resolve()
+        self.port = port
+        self.transcript = transcript.resolve() if transcript is not None else None
+        self.agy_brain_dir = (
+            agy_brain_dir.resolve()
+            if agy_brain_dir is not None
+            else (Path.home() / ".gemini" / "antigravity-cli" / "brain")
+        )
+        env_home = os.environ.get("JARVIS_HOME")
+        self.jarvis_home = (
+            jarvis_home.resolve()
+            if jarvis_home is not None
+            else (Path(env_home).expanduser() if env_home else (Path.home() / ".jarvis"))
+        )
+        self.jarvis_bin = (
+            jarvis_bin.resolve()
+            if jarvis_bin is not None
+            else (self.repo_dir / "handoffs" / "bin" / "jarvis")
+        )
+        self.token = token if token is not None else secrets.token_urlsafe(32)
+        self.open_rex = open_rex
+        self.max_messages = max_messages
+
+
+def build_state(cfg: UIConfig) -> Dict[str, Any]:
+    handoffs_dir = cfg.repo_dir / "handoffs"
+    state_dir = handoffs_dir / ".jarvis"
+    open_path = handoffs_dir / "OPEN.md"
+
+    conf = parse_conf(cfg.repo_dir)
+    open_info = parse_open_md(open_path)
+    lead_owner = read_lead_owner(cfg.repo_dir)
+    handoffs = scan_handoffs(handoffs_dir)
+    quota = read_quota(cfg.jarvis_home, state_dir)
+
+    t_path, t_fmt = discover_transcript(
+        cfg.repo_dir,
+        cfg.transcript,
+        cfg.agy_brain_dir,
+        open_info,
+        conf,
+        lead_owner=lead_owner,
+    )
+    parsed = parse_transcript(t_path, fmt=t_fmt, max_messages=cfg.max_messages)
+
+    lead_agent = (
+        str(lead_owner.get("agent") or "")
+        or open_info["agent"]
+        or conf.get("JARVIS_LEAD_AGENT", "")
+        or (parsed["format"] or "claude")
+    )
+    lead_model = (
+        parsed["model"]
+        or str(lead_owner.get("model") or "")
+        or open_info["model"]
+        or conf.get("JARVIS_LEAD_MODEL", "")
+    )
+    ctx_limit = parsed["context_limit"]
+    if lead_agent == "agy" and parsed["format"] is None:
+        ctx_limit = AGY_CONTEXT_LIMIT
+    ctx_used = parsed["context_used"]
+    ctx_pct = round((ctx_used / ctx_limit) * 100.0, 1) if (ctx_used is not None and ctx_limit > 0) else None
+
+    return {
+        "repo": {
+            "name": cfg.repo_dir.name,
+        },
+        "lead": {
+            "agent": lead_agent,
+            "model": lead_model,
+            "terminal": open_info["terminal"],
+            "external": open_info["external"],
+            "usage_band": open_info["usage_band"],
+            "usage_band_raw": open_info["usage_band_raw"],
+        },
+        "context": {
+            "used_tokens": ctx_used,
+            "limit_tokens": ctx_limit,
+            "percent": ctx_pct,
+            "model": parsed["model"] or lead_model or None,
+            "usage": parsed["usage"],
+        },
+        "quota": quota,
+        "workers": open_info["workers"],
+        "questions": open_info["questions"],
+        "waiting": open_info["waiting"],
+        "handoffs": handoffs,
+        "working": parsed["working"],
+        "active_tools": parsed["active_tools"],
+        "active_tools_summary": parsed["active_tools_summary"],
+        "messages": parsed["messages"],
+        "transcript_source": {
+            "format": parsed["format"],
+            "available": t_path is not None and t_path.is_file(),
+            "name": t_path.name if t_path is not None else None,
+        },
+        "updated_at": _now_iso(),
+    }
+
+
+def state_fingerprint(cfg: UIConfig) -> Tuple[Any, ...]:
+    """Cheap stat-based fingerprint for SSE change detection."""
+    handoffs_dir = cfg.repo_dir / "handoffs"
+    state_dir = handoffs_dir / ".jarvis"
+    open_path = handoffs_dir / "OPEN.md"
+
+    conf = parse_conf(cfg.repo_dir)
+    open_info = parse_open_md(open_path)
+    lead_owner = read_lead_owner(cfg.repo_dir)
+    t_path, _ = discover_transcript(
+        cfg.repo_dir,
+        cfg.transcript,
+        cfg.agy_brain_dir,
+        open_info,
+        conf,
+        lead_owner=lead_owner,
+    )
+
+    handoff_sigs: List[Tuple[str, int, int]] = []
+    try:
+        for entry in sorted(handoffs_dir.iterdir(), key=lambda p: p.name):
+            if entry.name.endswith(".md") and entry.name not in _EXCLUDED_HANDOFFS and entry.is_file():
+                handoff_sigs.append(_stat_sig(entry))
+    except OSError:
+        pass
+
+    return (
+        _stat_sig(open_path),
+        tuple(handoff_sigs),
+        _stat_sig(t_path),
+        _stat_sig(state_dir / "session.json"),
+        _stat_sig(state_dir / "lead-owner.json"),
+        _stat_sig(handoffs_dir / "jarvis.conf"),
+        _stat_sig(handoffs_dir / "jarvis.local.conf"),
+        _stat_sig(cfg.jarvis_home / "agy-quota.json"),
+        _stat_sig(cfg.jarvis_home / "usage.json"),
+        _stat_sig(state_dir / "usage.json"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Embedded single-file web UI (warm editorial monochrome, T3-Code-inspired)
+# ---------------------------------------------------------------------------
+
+INDEX_HTML = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jarvis</title>
+<style>
+  :root {
+    --bg: #faf9f6;
+    --surface: #ffffff;
+    --subtle: #f2efe9;
+    --subtle-hover: #eae6dd;
+    --border: #e6e2d8;
+    --border-strong: #d4cfc3;
+    --ink: #1c1b19;
+    --ink-muted: #66625a;
+    --ink-soft: #969187;
+    --accent: #22201d;
+    --accent-ink: #faf9f6;
+    --user-bg: #efece4;
+    --code-bg: #f3f0e8;
+    --green: #2f724b;
+    --green-bg: rgba(47, 114, 75, 0.10);
+    --amber: #9e6412;
+    --amber-bg: rgba(158, 100, 18, 0.11);
+    --red: #a93b2d;
+    --red-bg: rgba(169, 59, 45, 0.11);
+    --shadow: 0 4px 16px rgba(28, 27, 25, 0.08);
+    --radius: 10px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
+    --font-mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #141413;
+      --surface: #1b1a18;
+      --subtle: #232220;
+      --subtle-hover: #2c2b28;
+      --border: #2d2c29;
+      --border-strong: #3e3c38;
+      --ink: #eceae4;
+      --ink-muted: #9e9a90;
+      --ink-soft: #706c64;
+      --accent: #eceae4;
+      --accent-ink: #141413;
+      --user-bg: #252420;
+      --code-bg: #201f1c;
+      --green: #61b581;
+      --green-bg: rgba(97, 181, 129, 0.14);
+      --amber: #e0a444;
+      --amber-bg: rgba(224, 164, 68, 0.15);
+      --red: #e06d5e;
+      --red-bg: rgba(224, 109, 94, 0.16);
+      --shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --bg: #141413;
+    --surface: #1b1a18;
+    --subtle: #232220;
+    --subtle-hover: #2c2b28;
+    --border: #2d2c29;
+    --border-strong: #3e3c38;
+    --ink: #eceae4;
+    --ink-muted: #9e9a90;
+    --ink-soft: #706c64;
+    --accent: #eceae4;
+    --accent-ink: #141413;
+    --user-bg: #252420;
+    --code-bg: #201f1c;
+    --green: #61b581;
+    --green-bg: rgba(97, 181, 129, 0.14);
+    --amber: #e0a444;
+    --amber-bg: rgba(224, 164, 68, 0.15);
+    --red: #e06d5e;
+    --red-bg: rgba(224, 109, 94, 0.16);
+    --shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 14.5px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    overflow: hidden;
+  }
+
+  /* Top bar */
+  .topbar {
+    flex: 0 0 auto;
+    height: 48px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0 16px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+  }
+  .top-left, .top-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .repo-name {
+    font-weight: 600;
+    font-size: 14px;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--subtle);
+    color: var(--ink-muted);
+    font-size: 12px;
+    line-height: 1.3;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .pill.mono { font-family: var(--font-mono); font-size: 11.5px; }
+  .pill.green { color: var(--green); background: var(--green-bg); border-color: transparent; }
+  .pill.amber { color: var(--amber); background: var(--amber-bg); border-color: transparent; }
+  .pill.red { color: var(--red); background: var(--red-bg); border-color: transparent; }
+  .ctx-bar {
+    width: 34px;
+    height: 4px;
+    border-radius: 99px;
+    background: var(--border-strong);
+    overflow: hidden;
+  }
+  .ctx-fill {
+    height: 100%;
+    background: var(--ink-muted);
+    border-radius: 99px;
+    transition: width 0.25s ease;
+  }
+
+  .btn-icon {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn-icon:hover { background: var(--subtle); }
+  .btn-icon.active { background: var(--subtle); border-color: var(--border-strong); }
+
+  .conn-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--ink-soft);
+    flex: 0 0 auto;
+  }
+  .conn-dot.live { background: var(--green); }
+  .conn-dot.reconnecting { background: var(--amber); }
+  .conn-dot.offline { background: var(--red); }
+
+  /* Workspace body */
+  .workspace {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    position: relative;
+  }
+  .chat-pane {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+  }
+  .timeline-scroll {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 24px 20px 32px;
+  }
+  .timeline {
+    max-width: 74ch;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .empty-state {
+    margin: 56px auto 0;
+    max-width: 46ch;
+    text-align: center;
+    color: var(--ink-muted);
+  }
+  .empty-state h2 {
+    margin: 0 0 6px;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .empty-state p { margin: 0; font-size: 13.5px; }
+
+  /* Messages */
+  .msg-user {
+    align-self: flex-end;
+    max-width: min(86%, 60ch);
+    background: var(--user-bg);
+    border: 1px solid var(--border);
+    border-radius: 14px 14px 4px 14px;
+    padding: 10px 14px;
+  }
+  .msg-assistant {
+    align-self: stretch;
+    padding: 2px 0;
+  }
+  .msg-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 5px;
+    font-size: 11.5px;
+    color: var(--ink-soft);
+    font-variant-numeric: tabular-nums;
+  }
+  .msg-meta .role {
+    font-weight: 600;
+    color: var(--ink-muted);
+  }
+
+  /* Watcher divider */
+  .msg-watcher {
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    margin: 2px 0;
+  }
+  .watcher-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 11px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--ink-soft);
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .watcher-btn:hover { background: var(--subtle); color: var(--ink-muted); }
+  .watcher-body {
+    width: 100%;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--subtle);
+    color: var(--ink-muted);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  /* Tool chip */
+  .tool-block {
+    margin: 4px 0 10px;
+  }
+  .tool-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--subtle);
+    color: var(--ink-muted);
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .tool-pill:hover { background: var(--subtle-hover); color: var(--ink); }
+  .tool-list {
+    margin: 6px 0 0 4px;
+    padding: 8px 12px;
+    border-left: 2px solid var(--border-strong);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+  .tool-item {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .tool-item .t-name {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--ink-soft);
+    flex: 0 0 auto;
+  }
+
+  /* Markdown prose */
+  .prose > *:first-child { margin-top: 0; }
+  .prose > *:last-child { margin-bottom: 0; }
+  .prose p { margin: 0 0 10px; }
+  .prose h1, .prose h2, .prose h3, .prose h4 {
+    margin: 14px 0 6px;
+    font-weight: 600;
+    line-height: 1.35;
+    letter-spacing: -0.01em;
+  }
+  .prose h1 { font-size: 17px; }
+  .prose h2 { font-size: 15.5px; }
+  .prose h3 { font-size: 14.5px; }
+  .prose ul { margin: 0 0 10px; padding-left: 20px; }
+  .prose li { margin: 2px 0; }
+  .prose code {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: var(--code-bg);
+  }
+  .prose pre {
+    margin: 8px 0 12px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--code-bg);
+    overflow-x: auto;
+  }
+  .prose pre code {
+    padding: 0;
+    background: transparent;
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+  .prose a {
+    color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  /* Working indicator */
+  .working-row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    color: var(--ink-muted);
+    font-size: 13px;
+    padding: 4px 0;
+  }
+  .pulse {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--ink-muted);
+    animation: pulse 1.4s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 0.25; transform: scale(0.85); }
+    50% { opacity: 1; transform: scale(1.05); }
+  }
+
+  /* Jump button */
+  .jump-btn {
+    position: absolute;
+    left: 50%;
+    bottom: 92px;
+    transform: translateX(-50%);
+    padding: 6px 14px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: 12.5px;
+    font-weight: 500;
+    box-shadow: var(--shadow);
+    cursor: pointer;
+    z-index: 10;
+  }
+  .jump-btn:hover { background: var(--subtle); }
+  .hidden { display: none !important; }
+
+  /* Composer */
+  .composer-wrap {
+    flex: 0 0 auto;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+    padding: 12px 20px 14px;
+  }
+  .composer-inner {
+    max-width: 74ch;
+    margin: 0 auto;
+  }
+  .composer-box {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    padding: 8px 10px 8px 12px;
+    border-radius: 12px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg);
+  }
+  .composer-box:focus-within {
+    border-color: var(--ink-muted);
+  }
+  .composer-box textarea {
+    flex: 1 1 auto;
+    border: 0;
+    outline: none;
+    resize: none;
+    background: transparent;
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    min-height: 24px;
+    max-height: 180px;
+    padding: 2px 0;
+  }
+  .composer-box textarea:disabled {
+    color: var(--ink-soft);
+    cursor: not-allowed;
+  }
+  .send-btn {
+    flex: 0 0 auto;
+    height: 32px;
+    padding: 0 14px;
+    border-radius: 8px;
+    border: 0;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .send-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+  .composer-status {
+    margin-top: 6px;
+    min-height: 18px;
+    font-size: 12px;
+    color: var(--ink-soft);
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .composer-status .err { color: var(--red); }
+  .composer-status .ok { color: var(--green); }
+
+  /* Side panel */
+  .side-panel {
+    width: 320px;
+    flex: 0 0 320px;
+    border-left: 1px solid var(--border);
+    background: var(--surface);
+    overflow-y: auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .side-panel.collapsed { display: none; }
+  .panel-section h3 {
+    margin: 0 0 8px;
+    font-size: 11.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--ink-soft);
+    display: flex;
+    justify-content: space-between;
+  }
+  .card {
+    padding: 10px 12px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--bg);
+    margin-bottom: 8px;
+    font-size: 13px;
+  }
+  .card:last-child { margin-bottom: 0; }
+  .card-title {
+    font-weight: 600;
+    color: var(--ink);
+    margin-bottom: 3px;
+    word-break: break-word;
+  }
+  .card-sub {
+    font-size: 12px;
+    color: var(--ink-muted);
+    word-break: break-word;
+  }
+  .card-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+    font-size: 11.5px;
+    color: var(--ink-soft);
+    font-family: var(--font-mono);
+  }
+  .card-bullets {
+    margin: 6px 0 0;
+    padding-left: 16px;
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+  .card-bullets li { margin: 2px 0; }
+  .card-action {
+    margin-top: 8px;
+    padding: 4px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .card-action:hover { background: var(--subtle); }
+  .muted-empty {
+    font-size: 12.5px;
+    color: var(--ink-soft);
+    padding: 4px 0;
+  }
+
+  @media (max-width: 900px) {
+    .side-panel {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 20;
+      width: min(320px, 88vw);
+      box-shadow: var(--shadow);
+    }
+    .pill.hide-sm { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="top-left">
+      <span class="repo-name" id="repoName">Jarvis</span>
+      <span class="pill mono" id="leadBadge">connecting…</span>
+      <span class="pill mono hide-sm hidden" id="ctxBadge">
+        <span id="ctxText"></span>
+        <span class="ctx-bar"><span class="ctx-fill" id="ctxFill"></span></span>
+      </span>
+      <span class="pill mono hide-sm hidden" id="quotaBadge"></span>
+    </div>
+    <div class="top-right">
+      <button class="btn-icon" id="drawerBtn" type="button">Status</button>
+      <button class="btn-icon" id="themeBtn" type="button" title="Toggle light/dark theme">Theme</button>
+      <span class="conn-dot" id="connDot" title="Disconnected"></span>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <main class="chat-pane">
+      <div class="timeline-scroll" id="timelineScroll">
+        <div class="timeline" id="timeline">
+          <div class="empty-state">
+            <h2>Connecting to Jarvis…</h2>
+            <p>Loading live transcript and OPEN.md state.</p>
+          </div>
+        </div>
+      </div>
+
+      <button class="jump-btn hidden" id="jumpBtn" type="button">Jump to latest ↓</button>
+
+      <div class="composer-wrap">
+        <div class="composer-inner">
+          <div class="composer-box">
+            <textarea id="composer" rows="1" placeholder="Message Jarvis… (Enter to send, Shift+Enter for newline)"></textarea>
+            <button class="send-btn" id="sendBtn" type="button">Send</button>
+          </div>
+          <div class="composer-status">
+            <span id="statusMsg"></span>
+            <span id="terminalHint"></span>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <aside class="side-panel" id="sidePanel">
+      <section class="panel-section">
+        <h3><span>Open Questions</span><span id="qCount">0</span></h3>
+        <div id="questionsList"></div>
+      </section>
+      <section class="panel-section">
+        <h3><span>Running Workers</span><span id="wCount">0</span></h3>
+        <div id="workersList"></div>
+      </section>
+      <section class="panel-section">
+        <h3><span>Pending Handoffs</span><span id="hCount">0</span></h3>
+        <div id="handoffsList"></div>
+      </section>
+      <section class="panel-section hidden" id="waitingSection">
+        <h3><span>Waiting on Jarvis</span><span id="waitCount">0</span></h3>
+        <div id="waitingList"></div>
+      </section>
+    </aside>
+  </div>
+</div>
+
+<script>
+(function() {
+  "use strict";
+
+  const el = {
+    repoName: document.getElementById("repoName"),
+    leadBadge: document.getElementById("leadBadge"),
+    ctxBadge: document.getElementById("ctxBadge"),
+    ctxText: document.getElementById("ctxText"),
+    ctxFill: document.getElementById("ctxFill"),
+    quotaBadge: document.getElementById("quotaBadge"),
+    drawerBtn: document.getElementById("drawerBtn"),
+    themeBtn: document.getElementById("themeBtn"),
+    connDot: document.getElementById("connDot"),
+    timelineScroll: document.getElementById("timelineScroll"),
+    timeline: document.getElementById("timeline"),
+    jumpBtn: document.getElementById("jumpBtn"),
+    composer: document.getElementById("composer"),
+    sendBtn: document.getElementById("sendBtn"),
+    statusMsg: document.getElementById("statusMsg"),
+    terminalHint: document.getElementById("terminalHint"),
+    sidePanel: document.getElementById("sidePanel"),
+    qCount: document.getElementById("qCount"),
+    questionsList: document.getElementById("questionsList"),
+    wCount: document.getElementById("wCount"),
+    workersList: document.getElementById("workersList"),
+    hCount: document.getElementById("hCount"),
+    handoffsList: document.getElementById("handoffsList"),
+    waitingSection: document.getElementById("waitingSection"),
+    waitCount: document.getElementById("waitCount"),
+    waitingList: document.getElementById("waitingList"),
+  };
+
+  let currentState = null;
+  let sending = false;
+  let followBottom = true;
+  let statusTimer = null;
+  const expandedTools = new Set();
+  const expandedWatchers = new Set();
+
+  // Theme handling (auto -> light -> dark)
+  const THEMES = ["auto", "light", "dark"];
+  let themeIdx = Math.max(0, THEMES.indexOf(localStorage.getItem("jarvis_ui_theme") || "auto"));
+  function applyTheme() {
+    const t = THEMES[themeIdx];
+    if (t === "auto") {
+      document.documentElement.removeAttribute("data-theme");
+    } else {
+      document.documentElement.setAttribute("data-theme", t);
+    }
+    el.themeBtn.textContent = t === "auto" ? "Auto" : (t === "dark" ? "Dark" : "Light");
+    localStorage.setItem("jarvis_ui_theme", t);
+  }
+  applyTheme();
+  el.themeBtn.addEventListener("click", function() {
+    themeIdx = (themeIdx + 1) % THEMES.length;
+    applyTheme();
+  });
+
+  // Side panel default collapsed on narrow panes
+  if (window.innerWidth <= 900) {
+    el.sidePanel.classList.add("collapsed");
+  }
+  el.drawerBtn.addEventListener("click", function() {
+    el.sidePanel.classList.toggle("collapsed");
+    el.drawerBtn.classList.toggle("active", !el.sidePanel.classList.contains("collapsed"));
+  });
+
+  // Safe XSS-proof HTML escaping & markdown rendering
+  function escapeHtml(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function renderInline(escaped) {
+    const codeSlots = [];
+    let s = escaped.replace(/`([^`]+)`/g, function(_, code) {
+      const idx = codeSlots.length;
+      codeSlots.push("<code>" + code + "</code>");
+      return "\u0000CODE" + idx + "\u0000";
+    });
+    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, function(_, label, url) {
+      if (/^https?:\/\//i.test(url)) {
+        return '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + label + "</a>";
+      }
+      return label;
+    });
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, "$1<em>$2</em>");
+    for (let i = 0; i < codeSlots.length; i++) {
+      s = s.split("\u0000CODE" + i + "\u0000").join(codeSlots[i]);
+    }
+    return s;
+  }
+
+  function renderMarkdown(raw) {
+    const escaped = escapeHtml(raw);
+    const lines = escaped.split("\n");
+    const out = [];
+    let inCode = false;
+    let codeBuf = [];
+    let inList = false;
+
+    function closeList() {
+      if (inList) {
+        out.push("</ul>");
+        inList = false;
+      }
+    }
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (line.startsWith("```")) {
+        closeList();
+        if (inCode) {
+          out.push("<pre><code>" + codeBuf.join("\n") + "</code></pre>");
+          codeBuf = [];
+          inCode = false;
+        } else {
+          inCode = true;
+        }
+        continue;
+      }
+      if (inCode) {
+        codeBuf.push(line);
+        continue;
+      }
+      const hm = /^(#{1,4})\s+(.*)$/.exec(line);
+      if (hm) {
+        closeList();
+        const lvl = Math.min(4, hm[1].length);
+        out.push("<h" + lvl + ">" + renderInline(hm[2]) + "</h" + lvl + ">");
+        continue;
+      }
+      const lm = /^\s*[-*]\s+(.*)$/.exec(line);
+      if (lm) {
+        if (!inList) {
+          out.push("<ul>");
+          inList = true;
+        }
+        out.push("<li>" + renderInline(lm[1]) + "</li>");
+        continue;
+      }
+      closeList();
+      if (!line.trim()) continue;
+      out.push("<p>" + renderInline(line) + "</p>");
+    }
+    if (inCode) {
+      out.push("<pre><code>" + codeBuf.join("\n") + "</code></pre>");
+    }
+    closeList();
+    return out.join("\n");
+  }
+
+  function fmtTokens(n) {
+    if (n == null) return "";
+    if (n >= 1000000) return (n / 1000000).toFixed(n % 1000000 === 0 ? 0 : 1) + "M";
+    if (n >= 1000) return Math.round(n / 1000) + "k";
+    return String(n);
+  }
+
+  function fmtTime(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+
+  function isNearBottom() {
+    const s = el.timelineScroll;
+    return (s.scrollHeight - s.scrollTop - s.clientHeight) < 84;
+  }
+
+  function scrollToBottom() {
+    el.timelineScroll.scrollTop = el.timelineScroll.scrollHeight;
+    followBottom = true;
+    el.jumpBtn.classList.add("hidden");
+  }
+
+  el.timelineScroll.addEventListener("scroll", function() {
+    const near = isNearBottom();
+    followBottom = near;
+    el.jumpBtn.classList.toggle("hidden", near);
+  });
+
+  el.jumpBtn.addEventListener("click", scrollToBottom);
+
+  function setStatus(msg, cls) {
+    if (statusTimer) clearTimeout(statusTimer);
+    el.statusMsg.textContent = msg || "";
+    el.statusMsg.className = cls || "";
+    if (msg && cls === "ok") {
+      statusTimer = setTimeout(function() {
+        el.statusMsg.textContent = "";
+        el.statusMsg.className = "";
+      }, 3500);
+    }
+  }
+
+  function setConn(state) {
+    el.connDot.className = "conn-dot " + state;
+    el.connDot.title = state === "live" ? "Connected (live)" : (state === "reconnecting" ? "Reconnecting…" : "Disconnected");
+  }
+
+  function renderHeader(st) {
+    const repo = (st.repo && st.repo.name) || "Jarvis";
+    el.repoName.textContent = repo;
+    document.title = "Jarvis · " + repo;
+
+    const lead = st.lead || {};
+    const parts = [];
+    if (lead.agent) parts.push(lead.agent);
+    if (lead.model) parts.push(lead.model);
+    el.leadBadge.textContent = parts.length ? parts.join(" · ") : "no lead";
+
+    const ctx = st.context || {};
+    if (ctx.used_tokens != null && ctx.limit_tokens) {
+      const pct = Math.min(100, Math.round((ctx.used_tokens / ctx.limit_tokens) * 100));
+      el.ctxText.textContent = fmtTokens(ctx.used_tokens) + " / " + fmtTokens(ctx.limit_tokens) + " · " + pct + "%";
+      el.ctxFill.style.width = pct + "%";
+      el.ctxBadge.classList.remove("hidden");
+    } else {
+      el.ctxBadge.classList.add("hidden");
+    }
+
+    // Quota badge
+    const q = st.quota || {};
+    el.quotaBadge.className = "pill mono hide-sm";
+    if (lead.agent === "agy" && q.agy) {
+      const bits = [];
+      if (q.agy.five_hour) bits.push("5h " + q.agy.five_hour.remaining_pct + "%");
+      if (q.agy.weekly) bits.push("7d " + q.agy.weekly.remaining_pct + "%");
+      el.quotaBadge.textContent = "quota " + bits.join(" · ") + (q.agy.stale ? " (stale)" : "");
+      if (q.agy.band) el.quotaBadge.classList.add(q.agy.band);
+    } else if (q.claude) {
+      el.quotaBadge.textContent = "5h " + q.claude.five_hour_used_pct + "% used" + (q.claude.stale ? " (stale)" : "");
+      if (lead.usage_band) el.quotaBadge.classList.add(lead.usage_band);
+    } else if (lead.usage_band) {
+      el.quotaBadge.textContent = lead.usage_band;
+      el.quotaBadge.classList.add(lead.usage_band);
+    } else {
+      el.quotaBadge.classList.add("hidden");
+    }
+
+    const wLen = (st.workers || []).length;
+    const qLen = (st.questions || []).length;
+    const hLen = (st.handoffs || []).length;
+    const summaryBits = [];
+    if (wLen) summaryBits.push(wLen + (wLen === 1 ? " worker" : " workers"));
+    if (qLen) summaryBits.push(qLen + " Q");
+    if (hLen) summaryBits.push(hLen + (hLen === 1 ? " handoff" : " handoffs"));
+    el.drawerBtn.textContent = summaryBits.length ? "Status · " + summaryBits.join(" · ") : "Status";
+
+    // Composer enabled state
+    const hasTerm = Boolean(lead.terminal);
+    el.composer.disabled = !hasTerm || sending;
+    el.sendBtn.disabled = !hasTerm || sending;
+    if (!hasTerm) {
+      el.composer.placeholder = lead.external
+        ? "Jarvis is running externally (no target terminal in OPEN.md)"
+        : "No active Jarvis terminal recorded in handoffs/OPEN.md";
+      el.terminalHint.textContent = "send disabled";
+    } else {
+      el.composer.placeholder = "Message Jarvis… (Enter to send, Shift+Enter for newline)";
+      el.terminalHint.textContent = "term " + lead.terminal.slice(0, 12);
+    }
+  }
+
+  function renderTimeline(st) {
+    const msgs = st.messages || [];
+    const html = [];
+
+    if (!msgs.length && !st.working) {
+      const src = st.transcript_source || {};
+      const hint = src.available
+        ? "Transcript is empty — waiting for the first message."
+        : "No active transcript detected yet. Start a Jarvis session or pass --transcript.";
+      html.push('<div class="empty-state"><h2>Ready</h2><p>' + escapeHtml(hint) + "</p></div>");
+    } else {
+      for (let i = 0; i < msgs.length; i++) {
+        const m = msgs[i];
+        const mid = escapeHtml(m.id || ("m-" + i));
+        const timeStr = fmtTime(m.ts);
+
+        if (m.kind === "watcher") {
+          const isOpen = expandedWatchers.has(m.id);
+          html.push('<div class="msg-watcher">');
+          html.push(
+            '<button class="watcher-btn" type="button" data-watcher="' + mid + '">' +
+            "Watcher update" + (timeStr ? " · " + escapeHtml(timeStr) : "") +
+            (isOpen ? " ▾" : " ▸") +
+            "</button>"
+          );
+          if (isOpen) {
+            html.push('<div class="watcher-body">' + escapeHtml(m.text) + "</div>");
+          }
+          html.push("</div>");
+          continue;
+        }
+
+        if (m.kind === "user") {
+          html.push('<div class="msg-user">');
+          if (timeStr) {
+            html.push('<div class="msg-meta"><span class="role">You</span><span>' + escapeHtml(timeStr) + "</span></div>");
+          }
+          html.push('<div class="prose">' + renderMarkdown(m.text) + "</div>");
+          html.push("</div>");
+          continue;
+        }
+
+        // Assistant turn
+        html.push('<article class="msg-assistant">');
+        html.push('<div class="msg-meta"><span class="role">Jarvis</span>');
+        if (timeStr) html.push("<span>" + escapeHtml(timeStr) + "</span>");
+        if (m.usage && m.usage.context_tokens) {
+          html.push("<span>" + escapeHtml(fmtTokens(m.usage.context_tokens)) + " ctx</span>");
+        }
+        html.push("</div>");
+
+        if (m.tools && m.tools.length) {
+          const isOpen = expandedTools.has(m.id);
+          const label = m.tools_summary || (m.tools.length + " steps");
+          html.push('<div class="tool-block">');
+          html.push(
+            '<button class="tool-pill" type="button" data-tools="' + mid + '">' +
+            escapeHtml(label) + (isOpen ? " ▾" : " ▸") +
+            "</button>"
+          );
+          if (isOpen) {
+            html.push('<div class="tool-list">');
+            for (let j = 0; j < m.tools.length; j++) {
+              const t = m.tools[j];
+              html.push(
+                '<div class="tool-item"><span class="t-name">' + escapeHtml(t.name) +
+                "</span><span>" + escapeHtml(t.summary) + "</span></div>"
+              );
+            }
+            html.push("</div>");
+          }
+          html.push("</div>");
+        }
+
+        html.push('<div class="prose">' + renderMarkdown(m.text) + "</div>");
+        html.push("</article>");
+      }
+
+      if (st.working) {
+        const extra = st.active_tools_summary ? " · " + st.active_tools_summary : "";
+        html.push(
+          '<div class="working-row"><span class="pulse"></span><span>Jarvis is working' +
+          escapeHtml(extra) + "…</span></div>"
+        );
+      }
+    }
+
+    el.timeline.innerHTML = html.join("");
+    if (followBottom) {
+      el.timelineScroll.scrollTop = el.timelineScroll.scrollHeight;
+    }
+  }
+
+  function renderSidePanel(st) {
+    // Questions
+    const qs = st.questions || [];
+    el.qCount.textContent = String(qs.length);
+    if (!qs.length) {
+      el.questionsList.innerHTML = '<div class="muted-empty">No open questions.</div>';
+    } else {
+      el.questionsList.innerHTML = qs.map(function(q, idx) {
+        const title = q.slug ? (q.slug + (q.date ? " · " + q.date : "")) : "Question";
+        return (
+          '<div class="card">' +
+            '<div class="card-title">' + escapeHtml(title) + "</div>" +
+            '<div class="card-sub">' + escapeHtml(q.text || q.raw) + "</div>" +
+            '<button class="card-action" type="button" data-answer-idx="' + idx + '">Answer in composer</button>' +
+          "</div>"
+        );
+      }).join("");
+    }
+
+    // Workers
+    const ws = st.workers || [];
+    el.wCount.textContent = String(ws.length);
+    if (!ws.length) {
+      el.workersList.innerHTML = '<div class="muted-empty">No workers running.</div>';
+    } else {
+      el.workersList.innerHTML = ws.map(function(w) {
+        const title = w.slug || w.brief || w.raw;
+        const model = [w.agent, w.model].filter(Boolean).join("/") + (w.effort ? " " + w.effort : "");
+        const meta = [];
+        if (w.started) meta.push(w.started);
+        if (w.terminal) meta.push("term " + w.terminal.slice(0, 10));
+        return (
+          '<div class="card">' +
+            '<div class="card-title">' + escapeHtml(title) + "</div>" +
+            (model ? '<div class="card-sub">' + escapeHtml(model) + "</div>" : "") +
+            (meta.length ? '<div class="card-meta">' + meta.map(escapeHtml).join(" · ") + "</div>" : "") +
+          "</div>"
+        );
+      }).join("");
+    }
+
+    // Handoffs
+    const hs = st.handoffs || [];
+    el.hCount.textContent = String(hs.length);
+    if (!hs.length) {
+      el.handoffsList.innerHTML = '<div class="muted-empty">No unmerged handoffs.</div>';
+    } else {
+      el.handoffsList.innerHTML = hs.map(function(h) {
+        const cls = h.status === "done" ? "green" : (h.status === "blocked" ? "red" : "amber");
+        const bullets = (h.what_changed || []).map(function(b) {
+          return "<li>" + escapeHtml(b) + "</li>";
+        }).join("");
+        return (
+          '<div class="card">' +
+            '<div class="card-title">' + escapeHtml(h.title) + "</div>" +
+            '<div class="card-meta"><span class="pill ' + cls + '">' + escapeHtml(h.status) + "</span>" +
+            (h.agent ? "<span>" + escapeHtml(h.agent) + "</span>" : "") + "</div>" +
+            (bullets ? '<ul class="card-bullets">' + bullets + "</ul>" : "") +
+          "</div>"
+        );
+      }).join("");
+    }
+
+    // Waiting on Jarvis
+    const wait = st.waiting || [];
+    el.waitCount.textContent = String(wait.length);
+    el.waitingSection.classList.toggle("hidden", wait.length === 0);
+    el.waitingList.innerHTML = wait.map(function(item) {
+      return '<div class="card"><div class="card-sub">' + escapeHtml(item.text || item.raw) + "</div></div>";
+    }).join("");
+  }
+
+  function applyState(st) {
+    currentState = st;
+    renderHeader(st);
+    renderTimeline(st);
+    renderSidePanel(st);
+  }
+
+  // Delegate clicks on collapsible tool chips & watcher dividers
+  el.timeline.addEventListener("click", function(ev) {
+    const tBtn = ev.target.closest("[data-tools]");
+    if (tBtn) {
+      const id = tBtn.getAttribute("data-tools");
+      if (expandedTools.has(id)) expandedTools.delete(id);
+      else expandedTools.add(id);
+      if (currentState) renderTimeline(currentState);
+      return;
+    }
+    const wBtn = ev.target.closest("[data-watcher]");
+    if (wBtn) {
+      const id = wBtn.getAttribute("data-watcher");
+      if (expandedWatchers.has(id)) expandedWatchers.delete(id);
+      else expandedWatchers.add(id);
+      if (currentState) renderTimeline(currentState);
+    }
+  });
+
+  // Delegate "Answer in composer" button
+  el.questionsList.addEventListener("click", function(ev) {
+    const btn = ev.target.closest("[data-answer-idx]");
+    if (!btn || !currentState) return;
+    const idx = parseInt(btn.getAttribute("data-answer-idx"), 10);
+    const q = (currentState.questions || [])[idx];
+    if (!q) return;
+    const prefix = q.slug ? ("Re: " + q.slug + " — ") : "Re: question — ";
+    el.composer.value = prefix + (el.composer.value || "");
+    autoGrow();
+    el.composer.focus();
+  });
+
+  function autoGrow() {
+    el.composer.style.height = "auto";
+    el.composer.style.height = Math.min(180, Math.max(24, el.composer.scrollHeight)) + "px";
+  }
+  el.composer.addEventListener("input", autoGrow);
+
+  async function sendMessage() {
+    if (sending || el.composer.disabled) return;
+    const text = el.composer.value;
+    if (!text.trim()) return;
+    sending = true;
+    renderHeader(currentState || {});
+    setStatus("Sending…", "");
+    try {
+      const res = await fetch("/api/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: text }),
+      });
+      const data = await res.json().catch(function() { return {}; });
+      if (!res.ok) {
+        setStatus(data.error || ("Send failed (" + res.status + ")"), "err");
+      } else {
+        el.composer.value = "";
+        autoGrow();
+        followBottom = true;
+        setStatus("Sent to Jarvis", "ok");
+      }
+    } catch (err) {
+      setStatus("Network error while sending", "err");
+    } finally {
+      sending = false;
+      renderHeader(currentState || {});
+      el.composer.focus();
+    }
+  }
+
+  el.sendBtn.addEventListener("click", sendMessage);
+  el.composer.addEventListener("keydown", function(ev) {
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+      ev.preventDefault();
+      sendMessage();
+    }
+  });
+
+  // Initial fetch + SSE live stream
+  async function loadOnce() {
+    try {
+      const res = await fetch("/api/state");
+      if (res.ok) {
+        applyState(await res.json());
+      }
+    } catch (_) {}
+  }
+
+  function connectSSE() {
+    setConn("reconnecting");
+    const es = new EventSource("/api/events");
+    es.addEventListener("open", function() {
+      setConn("live");
+    });
+    es.addEventListener("state", function(ev) {
+      setConn("live");
+      try {
+        applyState(JSON.parse(ev.data));
+      } catch (_) {}
+    });
+    es.addEventListener("error", function() {
+      setConn("reconnecting");
+    });
+  }
+
+  loadOnce();
+  connectSSE();
+})();
+</script>
+</body>
+</html>
+"""
+
+
+# ---------------------------------------------------------------------------
+# HTTP + SSE server with strict localhost security
+# ---------------------------------------------------------------------------
+
+class JarvisUIServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, cfg: UIConfig, poll_interval: float = SSE_POLL_SEC) -> None:
+        self.cfg = cfg
+        self.poll_interval = poll_interval
+        self.shutdown_event = threading.Event()
+        super().__init__(("127.0.0.1", cfg.port), JarvisUIHandler)
+        self.bound_port = int(self.server_address[1])
+        self.origin = f"http://127.0.0.1:{self.bound_port}"
+        self.url = f"{self.origin}/?token={cfg.token}"
+
+    def stop(self) -> None:
+        self.shutdown_event.set()
+        self.shutdown()
+        self.server_close()
+
+
+class JarvisUIHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        # Quiet by default; keep stdout clean for the startup URL line.
+        return
+
+    def _send_security_headers(self) -> None:
+        self.send_header("Content-Security-Policy", CSP_HEADER)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+
+    def _send_bytes(
+        self,
+        status: int,
+        body: bytes,
+        content_type: str,
+        extra_headers: Optional[List[Tuple[str, str]]] = None,
+    ) -> None:
+        self.send_response(status)
+        self._send_security_headers()
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        if extra_headers:
+            for k, v in extra_headers:
+                self.send_header(k, v)
+        self.end_headers()
+        self.close_connection = True
+        if body:
+            self.wfile.write(body)
+
+    def _send_json(self, status: int, payload: Any) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(status, body, "application/json; charset=utf-8")
+
+    def _cookie_token(self) -> str:
+        raw = self.headers.get("Cookie")
+        if not raw:
+            return ""
+        c = SimpleCookie()
+        try:
+            c.load(raw)
+        except Exception:
+            return ""
+        morsel = c.get(COOKIE_NAME)
+        return morsel.value if morsel is not None else ""
+
+    def _is_authenticated(self) -> bool:
+        expected = self.server.cfg.token  # type: ignore[attr-defined]
+        header_tok = (self.headers.get("X-Jarvis-Token") or "").strip()
+        if header_tok and secrets.compare_digest(header_tok, expected):
+            return True
+        cookie_tok = self._cookie_token()
+        if cookie_tok and secrets.compare_digest(cookie_tok, expected):
+            return True
+        return False
+
+    def _check_csrf(self) -> Optional[str]:
+        origin = self.headers.get("Origin")
+        if origin is not None and origin.strip() != self.server.origin:  # type: ignore[attr-defined]
+            return "invalid origin"
+        sfs = self.headers.get("Sec-Fetch-Site")
+        if sfs is not None and sfs.strip().lower() not in ("same-origin", "none"):
+            return "cross-site request blocked"
+        return None
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        route = parsed.path
+
+        if route == "/":
+            qs = parse_qs(parsed.query, keep_blank_values=True)
+            if "token" in qs:
+                cand = qs["token"][0] if qs["token"] else ""
+                expected = self.server.cfg.token  # type: ignore[attr-defined]
+                if cand and secrets.compare_digest(cand, expected):
+                    cookie = f"{COOKIE_NAME}={expected}; HttpOnly; SameSite=Strict; Path=/"
+                    self._send_bytes(
+                        302,
+                        b"",
+                        "text/plain; charset=utf-8",
+                        extra_headers=[("Location", "/"), ("Set-Cookie", cookie)],
+                    )
+                    return
+                self._send_bytes(403, b"Forbidden\n", "text/plain; charset=utf-8")
+                return
+
+            if not self._is_authenticated():
+                self._send_bytes(403, b"Forbidden\n", "text/plain; charset=utf-8")
+                return
+
+            self._send_bytes(200, INDEX_HTML.encode("utf-8"), "text/html; charset=utf-8")
+            return
+
+        if route == "/api/state":
+            if not self._is_authenticated():
+                self._send_json(403, {"error": "forbidden"})
+                return
+            state = build_state(self.server.cfg)  # type: ignore[attr-defined]
+            self._send_json(200, state)
+            return
+
+        if route == "/api/events":
+            if not self._is_authenticated():
+                self._send_json(403, {"error": "forbidden"})
+                return
+            self._handle_sse()
+            return
+
+        self._send_json(404, {"error": "not found"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        if parsed.path != "/api/send":
+            self._send_json(404, {"error": "not found"})
+            return
+
+        if not self._is_authenticated():
+            self._send_json(403, {"error": "forbidden"})
+            return
+
+        csrf_err = self._check_csrf()
+        if csrf_err is not None:
+            self._send_json(403, {"error": csrf_err})
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            self._send_json(400, {"error": "invalid content-length"})
+            return
+        if length <= 0 or length > MAX_BODY_BYTES:
+            self._send_json(400, {"error": "invalid body size"})
+            return
+
+        raw = self.rfile.read(length)
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            self._send_json(400, {"error": "invalid json"})
+            return
+        if not isinstance(payload, dict):
+            self._send_json(400, {"error": "json object required"})
+            return
+
+        text = payload.get("text")
+        if not isinstance(text, str) or not text.strip():
+            self._send_json(400, {"error": "message text must be non-empty"})
+            return
+        if len(text.encode("utf-8")) > MAX_SEND_BYTES:
+            self._send_json(400, {"error": f"message exceeds {MAX_SEND_BYTES} bytes"})
+            return
+
+        cfg: UIConfig = self.server.cfg  # type: ignore[attr-defined]
+        open_info = parse_open_md(cfg.repo_dir / "handoffs" / "OPEN.md")
+        terminal = open_info["terminal"]
+        if not terminal:
+            self._send_json(400, {"error": "no active Jarvis terminal in OPEN.md"})
+            return
+
+        cmd = [str(cfg.jarvis_bin), "send", terminal, text]
+        try:
+            proc = subprocess.run(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=SEND_TIMEOUT_SEC,
+            )
+        except FileNotFoundError:
+            self._send_json(500, {"error": f"jarvis binary not found: {cfg.jarvis_bin}"})
+            return
+        except subprocess.TimeoutExpired:
+            self._send_json(504, {"error": "jarvis send timed out"})
+            return
+        except OSError as exc:
+            self._send_json(500, {"error": f"jarvis send failed: {exc}"})
+            return
+
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip() or f"exit {proc.returncode}"
+            self._send_json(502, {"ok": False, "error": detail})
+            return
+
+        self._send_json(200, {"ok": True, "terminal": terminal})
+
+    def _handle_sse(self) -> None:
+        srv: JarvisUIServer = self.server  # type: ignore[assignment]
+        self.send_response(200)
+        self._send_security_headers()
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-store")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        self.close_connection = True
+
+        try:
+            last_fp = state_fingerprint(srv.cfg)
+            data = json.dumps(build_state(srv.cfg), ensure_ascii=False)
+            self.wfile.write(f"event: state\ndata: {data}\n\n".encode("utf-8"))
+            self.wfile.flush()
+            last_sent = time.monotonic()
+
+            while not srv.shutdown_event.wait(srv.poll_interval):
+                fp = state_fingerprint(srv.cfg)
+                now_m = time.monotonic()
+                if fp != last_fp:
+                    last_fp = fp
+                    data = json.dumps(build_state(srv.cfg), ensure_ascii=False)
+                    self.wfile.write(f"event: state\ndata: {data}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                    last_sent = now_m
+                elif now_m - last_sent >= SSE_KEEPALIVE_SEC:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+                    last_sent = now_m
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
+
+def open_in_rex(url: str) -> bool:
+    """Open the UI URL inside Rex's built-in browser pane without shell interpolation."""
+    try:
+        proc = subprocess.run(
+            ["rex", "do", "leaf_browser", f"url={url}"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=REX_TIMEOUT_SEC,
+        )
+    except FileNotFoundError:
+        print("jarvis-ui: warning: rex not found on PATH; keeping server running", file=sys.stderr, flush=True)
+        return False
+    except (subprocess.SubprocessError, OSError) as exc:
+        print(f"jarvis-ui: warning: rex launch failed ({exc}); keeping server running", file=sys.stderr, flush=True)
+        return False
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip() or f"exit {proc.returncode}"
+        print(
+            f"jarvis-ui: warning: rex do leaf_browser failed ({detail}); keeping server running",
+            file=sys.stderr,
+            flush=True,
+        )
+        return False
+    return True
+
+
+def create_server(cfg: UIConfig, poll_interval: float = SSE_POLL_SEC) -> JarvisUIServer:
+    return JarvisUIServer(cfg, poll_interval=poll_interval)
+
+
+def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Jarvis local web chat UI (Step 1 prototype)")
+    p.add_argument("--repo", default=".", help="Repository root containing handoffs/ (default: .)")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT, help="Localhost port to bind (default: 0 = ephemeral)")
+    p.add_argument("--transcript", default=None, help="Explicit transcript JSONL path override")
+    p.add_argument("--agy-brain-dir", default=None, help="Override ~/.gemini/antigravity-cli/brain directory")
+    p.add_argument("--jarvis-home", default=None, help="Override $JARVIS_HOME or ~/.jarvis directory")
+    p.add_argument("--jarvis-bin", default=None, help="Override <repo>/handoffs/bin/jarvis path")
+    p.add_argument("--token", default=None, help="Optional fixed auth token (default: random)")
+    p.add_argument("--open-rex", action="store_true", help="Open UI in Rex's WebKit browser pane after binding")
+    p.add_argument("--once-state", action="store_true", help="Print JSON state snapshot once and exit")
+    p.add_argument("--max-messages", type=int, default=DEFAULT_MAX_MESSAGES, help="Max chat messages returned")
+    return p.parse_args(argv)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = parse_args(argv)
+    cfg = UIConfig(
+        repo_dir=Path(args.repo),
+        port=args.port,
+        transcript=Path(args.transcript) if args.transcript else None,
+        agy_brain_dir=Path(args.agy_brain_dir) if args.agy_brain_dir else None,
+        jarvis_home=Path(args.jarvis_home) if args.jarvis_home else None,
+        jarvis_bin=Path(args.jarvis_bin) if args.jarvis_bin else None,
+        token=args.token,
+        open_rex=args.open_rex,
+        max_messages=args.max_messages,
+    )
+
+    if args.once_state:
+        print(json.dumps(build_state(cfg), ensure_ascii=False, indent=2), flush=True)
+        return 0
+
+    server = create_server(cfg)
+    print(f"jarvis-ui: {server.url}", flush=True)
+
+    stop_once = threading.Event()
+
+    def _request_stop(_signum: int, _frame: Any) -> None:
+        if stop_once.is_set():
+            return
+        stop_once.set()
+        server.shutdown_event.set()
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGINT, _request_stop)
+    signal.signal(signal.SIGTERM, _request_stop)
+
+    if cfg.open_rex:
+        threading.Thread(target=open_in_rex, args=(server.url,), daemon=True).start()
+
+    try:
+        server.serve_forever(poll_interval=0.25)
+    finally:
+        server.shutdown_event.set()
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
