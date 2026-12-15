@@ -1634,10 +1634,18 @@ INDEX_HTML = r"""<!DOCTYPE html>
     background: var(--surface);
     border-bottom: 1px solid var(--border);
   }
-  .top-left, .top-right {
+  .top-left {
     display: flex;
     align-items: center;
     gap: 8px;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .top-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
     min-width: 0;
   }
   .repo-name {
@@ -1645,8 +1653,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
     font-size: 14px;
     letter-spacing: -0.01em;
     white-space: nowrap;
+    flex-shrink: 0;
+  }
+  #leadBadge {
+    display: inline-block;
+    min-width: 0;
+    max-width: 220px;
     overflow: hidden;
     text-overflow: ellipsis;
+    vertical-align: middle;
   }
   .pill {
     display: inline-flex;
@@ -1698,7 +1713,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
   .btn-icon:not(:disabled):hover { background: var(--subtle); }
   .btn-icon:disabled { opacity: 0.4; cursor: not-allowed; }
-  .btn-icon.active { background: var(--subtle); border-color: var(--border-strong); }
+  .btn-icon.active {
+    background: var(--accent);
+    color: var(--accent-ink);
+    border-color: var(--accent);
+  }
+  .btn-icon.active:not(:disabled):hover {
+    background: var(--accent);
+    opacity: 0.9;
+  }
 
   .view-switch {
     display: inline-flex;
@@ -1795,6 +1818,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .term-screen-wrap {
     flex: 1 1 auto;
     min-height: 0;
+    min-width: 0;
     position: relative;
     display: flex;
     flex-direction: column;
@@ -1802,15 +1826,23 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
   .term-screen {
     flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
     overflow: auto;
     padding: 14px 16px;
     background: #111110;
     color: #eceae4;
     font-family: var(--font-mono);
     font-size: 12.5px;
-    line-height: 1.45;
+    line-height: 1.4;
     white-space: pre;
+    word-break: normal;
+    overflow-wrap: normal;
     tab-size: 4;
+    font-variant-ligatures: none;
+  }
+  .term-screen > div:not(.term-empty) {
+    min-width: max-content;
   }
   .term-empty {
     color: #8f8b82;
@@ -2214,19 +2246,58 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .composer-status .err { color: var(--red); }
   .composer-status .ok { color: var(--green); }
 
-  /* Side panel */
+  /* Click-outside scrim & side drawer */
+  .drawer-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 15;
+    background: rgba(0, 0, 0, 0.28);
+  }
   .side-panel {
-    width: 320px;
-    flex: 0 0 320px;
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 20;
+    width: min(340px, 88vw);
     border-left: 1px solid var(--border);
     background: var(--surface);
+    box-shadow: var(--shadow);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .side-panel.collapsed { display: none !important; }
+  .side-panel-head {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .side-close-btn {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    justify-content: center;
+    font-size: 13px;
+    line-height: 1;
+  }
+  .side-panel-body {
+    flex: 1 1 auto;
+    min-height: 0;
     overflow-y: auto;
-    padding: 16px;
+    padding: 14px 16px 18px;
     display: flex;
     flex-direction: column;
     gap: 18px;
   }
-  .side-panel.collapsed { display: none; }
   .panel-section h3 {
     margin: 0 0 8px;
     font-size: 11.5px;
@@ -2307,16 +2378,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
 
   @media (max-width: 900px) {
-    .side-panel {
-      position: absolute;
-      top: 0;
-      right: 0;
-      bottom: 0;
-      z-index: 20;
-      width: min(320px, 88vw);
-      box-shadow: var(--shadow);
-    }
+    .topbar { padding: 0 10px; gap: 8px; }
+    .top-left, .top-right { gap: 6px; }
+    #leadBadge { max-width: 140px; }
     .pill.hide-sm { display: none; }
+  }
+  @media (max-width: 640px) {
+    #leadBadge { max-width: 96px; }
   }
 </style>
 </head>
@@ -2338,7 +2406,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <button class="seg-btn" id="termBtn" type="button" role="tab" aria-selected="false">Terminal</button>
       </div>
       <button class="btn-icon hidden" id="diffBtn" type="button" title="Open branch diff in Rex">Diff</button>
-      <button class="btn-icon" id="drawerBtn" type="button">Status</button>
+      <button class="btn-icon" id="drawerBtn" type="button" aria-expanded="false" aria-controls="sidePanel">Status</button>
       <button class="btn-icon" id="themeBtn" type="button" title="Toggle light/dark theme">Theme</button>
       <span class="conn-dot" id="connDot" title="Disconnected"></span>
     </div>
@@ -2415,23 +2483,31 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </div>
     </section>
 
-    <aside class="side-panel" id="sidePanel">
-      <section class="panel-section">
-        <h3><span>Open Questions</span><span id="qCount">0</span></h3>
-        <div id="questionsList"></div>
-      </section>
-      <section class="panel-section">
-        <h3><span>Running Workers</span><span id="wCount">0</span></h3>
-        <div id="workersList"></div>
-      </section>
-      <section class="panel-section">
-        <h3><span>Pending Handoffs</span><span id="hCount">0</span></h3>
-        <div id="handoffsList"></div>
-      </section>
-      <section class="panel-section hidden" id="waitingSection">
-        <h3><span>Waiting on Jarvis</span><span id="waitCount">0</span></h3>
-        <div id="waitingList"></div>
-      </section>
+    <div class="drawer-scrim hidden" id="drawerScrim"></div>
+
+    <aside class="side-panel collapsed" id="sidePanel" aria-hidden="true" aria-label="Status">
+      <div class="side-panel-head">
+        <span>Status</span>
+        <button class="btn-icon side-close-btn" id="drawerCloseBtn" type="button" aria-label="Close status panel" title="Close (Esc)">✕</button>
+      </div>
+      <div class="side-panel-body">
+        <section class="panel-section">
+          <h3><span>Open Questions</span><span id="qCount">0</span></h3>
+          <div id="questionsList"></div>
+        </section>
+        <section class="panel-section">
+          <h3><span>Running Workers</span><span id="wCount">0</span></h3>
+          <div id="workersList"></div>
+        </section>
+        <section class="panel-section">
+          <h3><span>Pending Handoffs</span><span id="hCount">0</span></h3>
+          <div id="handoffsList"></div>
+        </section>
+        <section class="panel-section hidden" id="waitingSection">
+          <h3><span>Waiting on Jarvis</span><span id="waitCount">0</span></h3>
+          <div id="waitingList"></div>
+        </section>
+      </div>
     </aside>
   </div>
 </div>
@@ -2478,6 +2554,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
     statusMsg: document.getElementById("statusMsg"),
     terminalHint: document.getElementById("terminalHint"),
     sidePanel: document.getElementById("sidePanel"),
+    drawerCloseBtn: document.getElementById("drawerCloseBtn"),
+    drawerScrim: document.getElementById("drawerScrim"),
     qCount: document.getElementById("qCount"),
     questionsList: document.getElementById("questionsList"),
     wCount: document.getElementById("wCount"),
@@ -2530,13 +2608,37 @@ INDEX_HTML = r"""<!DOCTYPE html>
     applyTheme();
   });
 
-  // Side panel default collapsed on narrow panes
-  if (window.innerWidth <= 900) {
-    el.sidePanel.classList.add("collapsed");
+  // Side drawer: always starts collapsed; dismissible via X, outside scrim, Esc, or Status button
+  function isDrawerOpen() {
+    return !el.sidePanel.classList.contains("collapsed");
+  }
+  function setDrawerOpen(open, restoreFocus) {
+    const shouldOpen = Boolean(open);
+    el.sidePanel.classList.toggle("collapsed", !shouldOpen);
+    el.sidePanel.setAttribute("aria-hidden", shouldOpen ? "false" : "true");
+    el.drawerBtn.classList.toggle("active", shouldOpen);
+    el.drawerBtn.setAttribute("aria-expanded", shouldOpen ? "true" : "false");
+    el.drawerScrim.classList.toggle("hidden", !shouldOpen);
+    if (shouldOpen) {
+      el.drawerCloseBtn.focus({ preventScroll: true });
+    } else if (restoreFocus) {
+      el.drawerBtn.focus({ preventScroll: true });
+    }
   }
   el.drawerBtn.addEventListener("click", function() {
-    el.sidePanel.classList.toggle("collapsed");
-    el.drawerBtn.classList.toggle("active", !el.sidePanel.classList.contains("collapsed"));
+    setDrawerOpen(!isDrawerOpen());
+  });
+  el.drawerCloseBtn.addEventListener("click", function() {
+    setDrawerOpen(false, true);
+  });
+  el.drawerScrim.addEventListener("click", function() {
+    setDrawerOpen(false);
+  });
+  document.addEventListener("keydown", function(ev) {
+    if (ev.key === "Escape" && isDrawerOpen()) {
+      ev.preventDefault();
+      setDrawerOpen(false, true);
+    }
   });
 
   // Safe XSS-proof HTML escaping & markdown rendering
@@ -2732,13 +2834,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
   function renderHeader(st) {
     const repo = (st.repo && st.repo.name) || "Jarvis";
     el.repoName.textContent = repo;
+    el.repoName.title = repo;
     document.title = "Jarvis · " + repo;
 
     const lead = st.lead || {};
     const parts = [];
     if (lead.agent) parts.push(lead.agent);
     if (lead.model) parts.push(lead.model);
-    el.leadBadge.textContent = parts.length ? parts.join(" · ") : "no lead";
+    const leadLabel = parts.length ? parts.join(" · ") : "no lead";
+    el.leadBadge.textContent = leadLabel;
+    el.leadBadge.title = leadLabel;
 
     const ctx = st.context || {};
     if (ctx.used_tokens != null && ctx.limit_tokens) {
@@ -3408,6 +3513,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const q = (currentState.questions || [])[idx];
     if (!q) return;
     if (activeView !== "chat") setActiveView("chat");
+    setDrawerOpen(false);
     const prefix = q.slug ? ("Re: " + q.slug + " — ") : "Re: question — ";
     el.composer.value = prefix + (el.composer.value || "");
     autoGrow();

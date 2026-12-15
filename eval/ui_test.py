@@ -1163,6 +1163,13 @@ class TestXSSSafety(unittest.TestCase):
         self.assertIn("data-ask-merge=", html_src)
         self.assertIn("Sent — waiting for Jarvis…", html_src)
         self.assertIn("watcher updates", html_src)
+        # Drawer default-collapsed & close UX markers
+        self.assertIn('class="side-panel collapsed"', html_src)
+        self.assertIn('id="drawerCloseBtn"', html_src)
+        self.assertIn('id="drawerScrim"', html_src)
+        self.assertIn("function setDrawerOpen(", html_src)
+        self.assertIn('aria-hidden="true"', html_src)
+        self.assertIn('ev.key === "Escape"', html_src)
 
 
 class TestJarvisUICliAndLead(unittest.TestCase):
