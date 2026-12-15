@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased
+## 1.5.0 — 2026-12-15
+
+- **Managed leads & automatic agy ↔ Claude lead handover (Phases 2A–2D):**
+  - `jarvis lead` (`[--print] [--force] [--detach] [--no-ui] [--primary | --recover]`) now runs both `agy` and `claude` under a PTY supervisor (`lib/jarvis_core/lead_supervisor.py`) in the same terminal (with logical `jl-…` IDs and `--detach` on headless), enabling same-terminal handovers via `jarvis handover` (`[--to agy|claude [--model] [--effort]]`, `--exec`, `--accept`, `--cancel`, `--retry`, `--status [--json]`).
+  - Automatic quota handover in `jarvis watch`: triggers when remaining 5h or 7d quota reaches `JARVIS_LEAD_HANDOVER_PCT` (default `5`, `0` disables) and the fallback has fresh readings above `PCT + JARVIS_LEAD_HANDOVER_HYSTERESIS_PCT` (default `10`) in both windows, bounded by one attempt per depletion episode and `JARVIS_LEAD_HANDOVER_COOLDOWN_MIN=60`; emergencies (0% or generation-bound limit) skip the preparation turn; no automatic switch-back (`jarvis lead --primary`).
+  - Generation-fenced delivery: the watcher holds alerts during transitions, pins every send/read/`/clear` to the tick's generation (`jarvis send` overlay codes `74`/`75`/`76`/`69`), archives stale clear markers, and surfaces hold reasons (`handover.hold`) in `jarvis status`.
+  - `agy usage --json` (Antigravity 1.5.22+) with `agy -p /quota` fallback (10 s each, shared lock and `agy-quota.tried`), refreshed by `status`, `band`, `jarvis watch` while agy leads or is the target, and `jarvis-ui.py` while agy leads.
+- **Local GUI chat (`jarvis ui`, `handoffs/bin/jarvis-ui.py`, `lib/ui.sh`):**
+  - Stdlib Python 3.9+ local web chat bound to `127.0.0.1` with a `0600` auth token (`handoffs/.jarvis/ui.url`, never printed by `--status`), detached into its own OS session on `--start` (`--stop`, `--status`, `--open`, or foreground passthrough).
+  - Auto-starts and zooms in a Rex browser pane whenever `jarvis lead` launches on Rex (`JARVIS_UI=auto`, `1` for any host, `0` off, `jarvis lead --no-ui` to skip once).
+  - Includes a built-in Chat | Terminal tab, default-collapsed Status drawer with worker/handoff/diff actions, color-coded context and agy/Claude quota progress bars with background agy refresh (`--no-quota-refresh`), and Codex / T3 Code-style readable responses (tables, ordered/nested lists, blockquotes, diff-tinted code blocks with Copy buttons, clickable repo-confined file chips via `open_file`, hover message Copy, quiet hairline watcher dividers, and categorized step badges).
+- **Opt-in model-free GitHub PR polling (`JARVIS_PR_POLL_MIN`, `lib/jarvis_core/pr_watch.py`):** cached `gh api` (ETag) polling of open PRs, reviews, and comments in `jarvis watch` (default `0`, off) with durable PR inbox, quota-aware batching (`JARVIS_PR_WARM_SEC`, `JARVIS_PR_COLD_SEC`, `JARVIS_PR_AMBER_MIN`, `JARVIS_PR_IGNORE_AUTHORS`, `JARVIS_PR_MAX_COMMENT_WAKES=10`), and PR-head worktree support (`eval/pr_watch_test.py`).
+- **Lead idle-clear default, machine-load guards & reliability fixes:**
+  - `JARVIS_AGY_IDLE_CLEAR=0` by default (agy's 1M context window keeps context across idle periods; `1` opts back in; Claude, Codex, and OpenCode unchanged).
+  - `jarvis status` and `watch` warn on 5-minute load over `JARVIS_LOAD_WARN` × cores and leftover `tmux -L jarvis-selftest` servers (`jarvis leftovers --selftest-tmux`); `eval/selftest.sh` uses a machine-wide `selftest` lease and checks worker prompt / template byte budgets.
+  - Rex chunks long sends into ≤256-byte pieces so Claude Code doesn't drop the head; budget test-run counting matches only segments starting with a test runner; watcher flattens control characters in event lines.
 
 - **5h + 7d weekly quota visibility, red Gemini spawn gate, and lead-neutral worker routing:**
   - `jarvis band`, `jarvis status`, and `OPEN.md`'s `Usage band:` line now show both 5-hour and 7-day weekly usage plus reset countdowns (`in XdYh` / `in XhYm`) for Claude and agy (`JARVIS_AMBER_7D=80` / `JARVIS_RED_7D=95` are now configurable in `jarvis.conf`; `agy-quota.json` freshness tightened from 6 h to 60 min).
