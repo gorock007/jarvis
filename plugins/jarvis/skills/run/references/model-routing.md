@@ -236,7 +236,7 @@ runs, even a `claude-*` one: agy never counts toward the Claude caps.
 | Send it | Why |
 | --- | --- |
 | **Creative and original writing for people**: website content, blog posts, marketing copy, outside-the-box prose. `gemini-4-neon-high`. Watch Gemini's weekly remaining quota, above all when Jarvis itself runs on agy. | User ruling, 2026-12-08 (narrowed from 2026-11-22). |
-| **Overflow** in amber and red, next to Codex, when the Claude fleet is tight. | It spends no Claude quota. |
+| **Overflow** in amber and red, only when Gemini's 5h **and** 7d weekly quotas are green. When Gemini 5h or 7d is amber/red, route coding overflow to **Codex**, not agy. | Preserves Gemini's weekly quota for an agy Jarvis and creative writing. |
 | Long-context reading and synthesis: a **candidate**, not a rule. | Waiting on the model eval in `eval/models/`. |
 
 | Don't send it | Why |
@@ -256,10 +256,18 @@ only the files it lists, never run git commands that change state").
   `gemini-4-neon`, the brief's effort is passed. The suffixes are `-low`,
   `-medium`, `-high`, `-xhigh` and `-max`.
 - **Superset needs setup first** (`references/hosts.md`); tmux doesn't.
-- `agy -p /quota` shows what is left of the Gemini quota. `jarvis status`,
-  `band` and `spawn` surface its cached 5-hour and weekly remaining % on
-  `agy:google:default` as an advisory warning only; they never refuse
-  `worker: agy`, so a task that truly needs Gemini still runs.
+- **Gemini quota.** It is read with `agy usage --json` (Antigravity 1.5.22+),
+  or `agy -p /quota` when that fails, with no model call. `jarvis status`,
+  `band`, the watcher (while agy leads or is the handover target) and the GUI
+  chat (while agy leads) refresh it. `status`, `band`, `OPEN.md` and `spawn`
+  show its cached 5-hour and weekly remaining % and reset countdown on
+  `agy:google:default` (stale after 60 min).
+  - Amber warns.
+  - A fresh **red** reading (`JARVIS_AGY_QUOTA_RED_5H=20` or
+    `JARVIS_AGY_QUOTA_RED_7D=15`) refuses new `worker: agy` spawns and names
+    Codex as the fallback. That keeps Gemini quota for an agy Jarvis. Pass
+    `--force` (logged in `audit.log`) only if a brief truly needs Gemini.
+  - It never changes the Claude caps.
 - **A 429 isn't a crash.** Google can answer `RESOURCE_EXHAUSTED` (429) with
   quota left; the worker idles at its prompt and `jarvis status` shows it as
   crashed. Retry later or route the brief elsewhere.
@@ -271,12 +279,26 @@ A repo may run Jarvis itself on agy, Codex or OpenCode:
 agy `gemini-4-neon-high`, codex `gpt-6-astra`, opencode a required
 `provider/model`), started with `handoffs/bin/jarvis lead`. It is a per-repo
 choice; Claude stays the default. Recommended: Claude Opus 5.5, or Neon on
-agy (opt-in). Never Fable. Routing the
-workers doesn't change: the band and caps are still the Claude fleet's, and
-a non-Claude Jarvis doesn't count toward them. 3c's sole-review ruling
+agy (opt-in). Never Fable. **Routing the workers does not change, and never
+mirrors the lead's own CLI:** an agy Jarvis still routes coding to Claude,
+Codex and OpenCode per this table, using `worker: agy` only for creative
+writing or green-quota overflow — never as a default just because Jarvis
+itself runs on agy. The band and caps are still the Claude fleet's, and a
+non-Claude Jarvis doesn't count toward them. 3c's sole-review ruling
 names a Neon Jarvis; it gives no free model sole review.
-Setup, what it loses, and its quota notice: `references/hosts.md`, "Jarvis
-on another agent".
+
+**Lead handover.** A managed lead, agy or Claude started with `jarvis lead`,
+can hand the lead to the other in the same terminal. You can do it with
+`jarvis handover`, or the watcher does it when the lead has
+`JARVIS_LEAD_HANDOVER_PCT` (default 5) % or less left in its 5h or 7d window.
+The target needs fresh readings above PCT + `JARVIS_LEAD_HANDOVER_HYSTERESIS_PCT`
+(default 10) in both windows. It never switches back on its own: `jarvis lead
+--primary` asks for `jarvis.conf`'s lead back. An incoming lead routes the
+workers by this file too, checking both 5h and 7d quotas, and never mirrors
+its own CLI. Codex and OpenCode leads are never handed over.
+
+Setup, what it loses, its quota notice and the handover:
+`references/hosts.md`, "Jarvis on another agent" and "Lead handover".
 
 ## 3d. Which id is which tier: `jarvis models`
 
@@ -322,8 +344,8 @@ thresholds are in `handoffs/jarvis.conf`.
 | Band | Routing and caps |
 | --- | --- |
 | **Green: under `JARVIS_AMBER`% (50 by default), and not on pace to use the window** | The table above, unchanged. Light and trivial work still prefers OpenCode, because free work is free in every band. Claude session caps are `unlimited` by default; any set in jarvis.conf apply (section 5). |
-| **Amber: `JARVIS_AMBER`% and over, burning fast, a reading that is missing or stale, or 7-day at 80%+** | Caps drop to the amber values where jarvis.conf sets them (`JARVIS_AMBER_GLOBAL`, `JARVIS_AMBER_OPUS`; `unlimited` by default, Jarvis sessions not counted in either). Fable stays unavailable unless authorized, as in every band. Light and trivial tiers are unchanged. agy `gemini-4-neon-high` is an overflow option beside Codex. Jarvis keeps its model. |
-| **Red: `JARVIS_RED`% (75 by default) and over, about to run out, a usage-limit message in a worker, a failed Claude spawn, or 7-day at 95%+** | Caps drop to the red values where jarvis.conf sets them (`JARVIS_RED_GLOBAL`, `JARVIS_RED_OPUS`; `unlimited` by default). Whatever the caps, new top-tier and workhorse briefs go to **Codex** (`gpt-6-astra` / `gpt-5.6-sol`). Claude Code is kept for Jarvis and for workers already in flight. Fable is refused even when authorized. Anything OpenCode can safely take, it takes. agy `gemini-4-neon-high` is an overflow option beside Codex. Tell the user plainly that you've moved the fleet and why. |
+| **Amber: `JARVIS_AMBER`% (5h) or `JARVIS_AMBER_7D`% (80, 7d) and over, burning fast, or a reading that is missing or stale** | Caps drop to the amber values where jarvis.conf sets them (`JARVIS_AMBER_GLOBAL`, `JARVIS_AMBER_OPUS`; `unlimited` by default, Jarvis sessions not counted in either). Fable stays unavailable unless authorized, as in every band. Light and trivial tiers are unchanged. Check both 5h and 7d reset countdowns for Claude and agy; route coding overflow to **Codex** first, and use agy `gemini-4-neon-high` for overflow only when Gemini's 5h and 7d quotas are green. Jarvis keeps its model. |
+| **Red: `JARVIS_RED`% (5h) or `JARVIS_RED_7D`% (95, 7d) and over, about to run out, a usage-limit message in a worker, or a failed Claude spawn** | Caps drop to the red values where jarvis.conf sets them (`JARVIS_RED_GLOBAL`, `JARVIS_RED_OPUS`; `unlimited` by default). Whatever the caps, new top-tier and workhorse briefs go to **Codex** (`gpt-6-astra` / `gpt-5.6-sol`). Claude Code is kept for Jarvis and for workers already in flight. Fable is refused even when authorized. Anything OpenCode can safely take, it takes. Use agy `gemini-4-neon-high` for overflow only when Gemini's 5h and 7d quotas are green (`spawn` refuses `worker: agy` when Gemini 5h or 7d quota is red unless `--force`). Tell the user plainly that you've moved the fleet and why. |
 
 The band fails closed. **No reading, an unreadable one, or one older than
 `JARVIS_STALE_MIN` (30) minutes whose window hasn't reset reads as amber**,

@@ -18,10 +18,12 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/jarvis-installtest.XXXXXX")
 tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 # nothing below may reach the real ~/.jarvis, ~/.claude or the user's CLI config
-export HOME="$tmp/home" JARVIS_HOME="$tmp/jh" CLAUDE_CONFIG_DIR="$tmp/cc" JARVIS_MODELS_REFRESH_H=0
+export HOME="$tmp/home" JARVIS_HOME="$tmp/jh" CLAUDE_CONFIG_DIR="$tmp/cc" JARVIS_MODELS_REFRESH_H=0 JARVIS_AGY_QUOTA_REFRESH_MIN=0
 export GIT_AUTHOR_NAME=installtest GIT_AUTHOR_EMAIL=installtest@example.invalid GIT_COMMITTER_NAME=installtest GIT_COMMITTER_EMAIL=installtest@example.invalid
 unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT ANTIGRAVITY_AGENT OPENCODE CODEX_THREAD_ID CODEX_SHELL \
-  JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN TMUX SUPERSET_WORKSPACE_ID ULTRON_SESSION_ID REX_BLOCK
+  JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN JARVIS_AGENT JARVIS_MODEL JARVIS_EFFORT JARVIS_GENERATION JARVIS_PROMPT \
+  JARVIS_OWNER JARVIS_OPEN JARVIS_VERIFY_CONTEXT JARVIS_SPAWN_RAN JARVIS_LEAD_LAUNCHED_AGENT \
+  JARVIS_HEADLESS_EVENTS JARVIS_HEADLESS_GENERATION JARVIS_HEADLESS_INVOCATION JARVIS_HEADLESS_JOB TMUX SUPERSET_WORKSPACE_ID ULTRON_SESSION_ID REX_BLOCK
 mkdir -p "$HOME" "$JARVIS_HOME" "$CLAUDE_CONFIG_DIR"
 export FAKE_LOG="$tmp/fake.log"
 fails=0
@@ -186,7 +188,7 @@ only_listings; check "it called no agent CLI beyond tmux -V and opencode models"
 home_clean; check "it wrote nothing to the home folder (user config untouched)" $?
 no_paths; check "no local path in anything it wrote" $?
 J > "$tmp/help" 2>&1; [ $? = 2 ] && grep -q 'jarvis lead' "$tmp/help" && ! grep -q 're-run jarvis:setup' "$tmp/help"; check "handoffs/bin/jarvis with no arguments loads every lib file and prints its help" $?
-J lead --print >/dev/null 2>&1; [ $? = 1 ]; check "jarvis lead --print refuses a Claude lead, as it should" $?
+J lead --print > "$tmp/lp" 2>&1 && grep -q '^managed: ' "$tmp/lp" && grep -q 'command claude --settings' "$tmp/lp"; check "jarvis lead --print previews a managed Claude lead" $?
 echo '{}' | J hook prompt > "$tmp/hp" 2>&1 && [ ! -s "$tmp/hp" ]; check "jarvis hook prompt: exit 0, prints nothing" $?
 inst "$F" --yes; [ $RC = 1 ] && said "already set up"; check "a second run is refused" $?
 
@@ -467,6 +469,48 @@ inst "$F" --upgrade
 
 oldrepo "$F"; rm "$R/handoffs/bin/jev.sh"; commit "no Jev"; inst "$F" --upgrade
 [ $RC = 0 ] && [ ! -e "$R/handoffs/bin/jev.sh" ] && said "jev.sh isn't there"; check "a repo set up without Jev doesn't get jev.sh" $?
+
+echo "--upgrade: GitHub PR polling reaches a repo set up before it"
+PR_KEYS="JARVIS_GH_BIN JARVIS_PR_REPO JARVIS_PR_WARM_SEC JARVIS_PR_COLD_SEC JARVIS_PR_AMBER_MIN JARVIS_PR_IGNORE_AUTHORS"
+# prrepo [jarvis.conf lines…]: oldrepo without the poller's modules or its docs, those lines added to its
+# jarvis.conf, a jarvis.local.conf of its own and a watcher's queued PR alerts in handoffs/.jarvis/
+prrepo() {
+  local l
+  oldrepo "$F" || return 1
+  rm -f "$R/handoffs/bin/lib/jarvis_core/pr_watch.py" "$R/handoffs/bin/lib/jarvis_core/watch_pending.py"
+  for l; do printf '%s\n' "$l" >> "$R/handoffs/jarvis.conf"; done
+  printf 'JARVIS_PR_POLL_MIN=3\nJARVIS_MAX_CLAUDE=2\n' > "$R/handoffs/jarvis.local.conf"
+  mkdir -p "$R/handoffs/.jarvis"
+  printf 'opened: 1765000000\nkinds: handoff pr-comment\nevents:  handoff a.md; PR github.com/octo/app#42 comments: 1 change (latest id 123, rev 12ab34cd);\nnojarvis: \ntold: \npr_meta: {"schema":1,"items":[]}\n' \
+    > "$R/handoffs/.jarvis/watch.pending"
+  printf '{"schema":1,"repo":"github.com/octo/app","outbox":[{"id":"x","seq":1}]}\n' > "$R/handoffs/.jarvis/pr-state.json"
+  commit "before PR polling"
+  cp "$R/handoffs/jarvis.local.conf" "$tmp/local.before"
+  cp "$R/handoffs/.jarvis/watch.pending" "$tmp/pending.before"; cp "$R/handoffs/.jarvis/pr-state.json" "$tmp/prstate.before"
+}
+alerts_kept() { cmp -s "$tmp/pending.before" "$R/handoffs/.jarvis/watch.pending" && cmp -s "$tmp/prstate.before" "$R/handoffs/.jarvis/pr-state.json"; }
+prconf() { (cd "$R" && sh -c '. handoffs/jarvis.conf; printf "%s|%s" "$JARVIS_PR_POLL_MIN" "$JARVIS_GH_BIN"'); }
+prrepo; inst "$F" --upgrade --lead codex
+[ $RC = 0 ] && [ "$(grep -c '^JARVIS_PR_POLL_MIN=' "$R/handoffs/jarvis.conf")" = 1 ] && conf 'JARVIS_PR_POLL_MIN=0             # minutes between polls (5 is a good start); 0 = off' \
+  && [ "$(prconf)" = "0|" ]; check "no PR block: the template's appended, polling off" $?
+rc=0; for k in $PR_KEYS; do [ "$(grep -cE "^# $k=" "$R/handoffs/jarvis.conf")" = 1 ] || { echo "    $k"; rc=1; }; done
+check "…each of its other keys once, commented" $rc
+cmp -s "$tmp/local.before" "$R/handoffs/jarvis.local.conf"; check "jarvis.local.conf untouched" $?
+alerts_kept; check "the queued PR alerts (watch.pending with pr_meta, the PR outbox) kept as they were" $?
+cmp -s "$TPL/handoffs/bin/lib/jarvis_core/pr_watch.py" "$R/handoffs/bin/lib/jarvis_core/pr_watch.py" \
+  && cmp -s "$TPL/handoffs/bin/lib/jarvis_core/watch_pending.py" "$R/handoffs/bin/lib/jarvis_core/watch_pending.py" \
+  && said 'handoffs/bin/lib/jarvis_core/pr_watch.py — created' && said 'handoffs/bin/lib/jarvis_core/watch_pending.py — created'; check "pr_watch.py and watch_pending.py copied into lib" $?
+cmp -s "$root/plugins/jarvis/skills/run/references/pr-watching.md" "$R/handoffs/skills/jarvis-run/references/pr-watching.md"; check "references/pr-watching.md copied with the run skill" $?
+commit "upgraded"; before=$(sums); inst "$F" --upgrade
+[ $RC = 0 ] && said "changed: nothing" && [ "$(sums)" = "$before" ] && [ -z "$(git_list)" ] && alerts_kept \
+  && [ "$(grep -c 'JARVIS_PR_WARM_SEC=' "$R/handoffs/jarvis.conf")" = 1 ]; check "a second upgrade changes nothing: no second PR block, alerts kept" $?
+
+prrepo 'JARVIS_PR_POLL_MIN=0'; inst "$F" --upgrade
+[ $RC = 0 ] && [ "$(grep -c '^JARVIS_PR_POLL_MIN=' "$R/handoffs/jarvis.conf")" = 1 ] && conf 'JARVIS_PR_POLL_MIN=0' && [ "$(prconf)" = "0|" ] \
+  && grep -q '^# JARVIS_PR_WARM_SEC=60 ' "$R/handoffs/jarvis.conf"; check "an explicit JARVIS_PR_POLL_MIN=0 kept, once; the block's missing keys added" $?
+prrepo 'JARVIS_PR_POLL_MIN=7   # ours' 'JARVIS_GH_BIN=/opt/gh/bin/gh'; inst "$F" --upgrade
+[ $RC = 0 ] && conf 'JARVIS_PR_POLL_MIN=7   # ours' && conf 'JARVIS_GH_BIN=/opt/gh/bin/gh' && [ "$(prconf)" = "7|/opt/gh/bin/gh" ] \
+  && [ "$(grep -cE '^(# )?JARVIS_(PR_POLL_MIN|GH_BIN)=' "$R/handoffs/jarvis.conf")" = 2 ] && cmp -s "$tmp/local.before" "$R/handoffs/jarvis.local.conf"; check "a custom interval and gh binary kept, neither added again; jarvis.local.conf untouched" $?
 
 echo "--upgrade from 1.4: Vision's Bash matcher and keys, the repo's own settings kept (AT14)"
 JM='Agent|Task|Edit|Write|MultiEdit'   # 1.4.1's matcher for jarvis hook pretool

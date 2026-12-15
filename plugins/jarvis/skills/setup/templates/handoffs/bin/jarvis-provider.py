@@ -25,7 +25,7 @@ sys.dont_write_bytecode = True
 DEFAULTS = {"claude": "anthropic", "codex": "openai", "agy": "google"}
 DAY7 = 7 * 86400000
 AGY_KEY = "agy:google:default"
-AGY_FRESH = 6 * 3600000
+AGY_FRESH = 60 * 60000
 AGY_LIMITS = {"amber_5h": 50, "red_5h": 20, "amber_7d": 40, "red_7d": 15}
 SEVERITY = {"red": 3, "amber": 2, "green": 1, "unknown": 0}
 # `agy -p /quota` rows: "Gemini Models  Five Hour Limit Remaining  71%  2026-12-08 12:12 AEDT"
@@ -290,6 +290,56 @@ def parse_agy_quota(text):
     return out
 
 
+AGY_WINDOWS = {"5h": "five_hour", "weekly": "weekly"}
+
+
+def agy_reset(v):
+    """An ISO reset time as given, or None: missing, empty, unparseable, or at/before the Unix
+    epoch (what agy reports for a bucket with no reset)."""
+    if not isinstance(v, str) or not v.strip():
+        return None
+    s = v.strip()
+    try:
+        dt = datetime.fromisoformat(s[:-1] + "+00:00" if s.endswith("Z") else s)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    try:
+        return v if dt.timestamp() > 0 else None
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def parse_agy_usage_json(text):
+    """`agy usage --json` (Antigravity 1.5.22+): the Gemini 5h and weekly buckets as
+    parse_agy_quota gives them; {} when it isn't that command's successful output."""
+    try:
+        doc = json.loads(text or "")
+        cmd = doc["command"]
+        groups = cmd["data"]["groups"]
+    except (ValueError, TypeError, KeyError):
+        return {}
+    if doc.get("status") != "SUCCESS" or not isinstance(cmd, dict) or cmd.get("name") != "usage" or not isinstance(groups, list):
+        return {}
+    out = {}
+    for g in groups:
+        if not isinstance(g, dict) or not isinstance(g.get("buckets"), list):
+            continue
+        gemini = isinstance(g.get("name"), str) and g["name"].strip().lower().startswith("gemini")
+        for b in g["buckets"]:
+            if not isinstance(b, dict):
+                continue
+            if not (gemini or (isinstance(b.get("id"), str) and b["id"].startswith("gemini-"))):
+                continue
+            key = AGY_WINDOWS.get(b.get("window")) if isinstance(b.get("window"), str) else None
+            f = b.get("remaining_fraction")
+            if key is None or type(f) not in (int, float) or not math.isfinite(f) or not 0.0 <= f <= 1.0:
+                continue
+            out.setdefault(key, {"remaining_pct": max(0, min(100, int(round(f * 100)))), "resets": agy_reset(b.get("reset_time"))})
+    return out
+
+
 def write_atomic(home, name, text):
     fd, tmp = tempfile.mkstemp(prefix="." + name + ".", dir=str(home))
     try:
@@ -305,8 +355,18 @@ def write_atomic(home, name, text):
         raise
 
 
+def agy_run(args):
+    try:
+        r = subprocess.run([os.environ.get("JARVIS_AGY_BIN") or "agy"] + args, stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=10, text=True)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
 def refresh_agy_quota(home, now_s):
-    """The only path that runs agy: one `agy -p /quota` (no model call) under a lock.
+    """The only path that runs agy, under a lock and never a model call: `agy usage --json`,
+    or, from an agy older than 1.5.22 (it fails, or prints something else), `agy -p /quota`.
     A missing, failing or unparseable agy leaves a good prior cache as it is."""
     home = Path(home)
     try:
@@ -326,11 +386,12 @@ def refresh_agy_quota(home, now_s):
             return 0  # another refresh holds it
         try:
             write_atomic(home, "agy-quota.tried", "%d\n" % now_s)
-            r = subprocess.run([os.environ.get("JARVIS_AGY_BIN") or "agy", "-p", "/quota"], stdin=subprocess.DEVNULL,
-                               capture_output=True, timeout=10, text=True)
-        except (OSError, ValueError, subprocess.SubprocessError):
+        except OSError:
             return 0
-        rows = parse_agy_quota(r.stdout) if r.returncode == 0 else {}
+        rows = parse_agy_usage_json(agy_run(["usage", "--json"]))
+        if not rows:
+            out = agy_run(["-p", "/quota"])
+            rows = parse_agy_quota(out) if out is not None else {}
         if not rows:
             return 0
         data = {"schema": 1, "ts": now_s, "gemini": {"five_hour": rows.get("five_hour"), "weekly": rows.get("weekly")}}
@@ -384,12 +445,32 @@ def quota_band(q, limits):
     return "green", False, False
 
 
-def quota_summary(q, tight5=False, tight7=False):
+def reset_countdown(resets, now_ms):
+    """Relative countdown like 'in 3d21h' or 'in 2h30m' for ISO UTC/offset timestamps; None otherwise."""
+    if not resets or now_ms is None:
+        return None
+    s = resets.strip()
+    try:
+        dt = datetime.fromisoformat(s[:-1] + "+00:00" if s.endswith("Z") else s)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return None
+    sec = int((dt.timestamp() * 1000 - now_ms) // 1000)
+    if sec <= 0:
+        return None
+    if sec >= 86400:
+        return "in %dd%dh" % (sec // 86400, (sec % 86400) // 3600)
+    return "in %dh%02dm" % (sec // 3600, (sec % 3600) // 60)
+
+
+def quota_summary(q, tight5=False, tight7=False, now_ms=None):
     parts = ["%s %d%% left" % (label, q[key]["remaining_pct"]) for label, key in (("5h", "five_hour"), ("7d", "weekly")) if q[key]]
     # The reset of the window that is tight, the weekly one first: it is the longer wait.
     w = q["weekly"] if tight7 else q["five_hour"] if tight5 else None
     if w and w["resets"]:
-        parts.append("resets " + w["resets"])
+        rel = reset_countdown(w["resets"], now_ms)
+        parts.append("resets " + w["resets"] + (" (%s)" % rel if rel else ""))
     return ", ".join(parts)
 
 
@@ -413,7 +494,7 @@ def merge_agy_quota(providers, q, limits, now, routes, damaged, cooldown, quota_
         return providers
     qband, tight5, tight7 = qb
     text = "gemini quota %s (%s)" % ({"red": "low", "amber": "tightening", "green": "healthy"}[qband],
-                                     quota_summary(q, tight5, tight7))
+                                     quota_summary(q, tight5, tight7, now))
     drives = row["band"] != "red" and (SEVERITY[qband] > SEVERITY[row["band"]] or row["band"] in ("unknown", "green"))
     if damaged and qband != "red":
         drives = False
@@ -469,12 +550,12 @@ def main():
     p.add_argument("--cooldown", default="15")
     p.add_argument("--quota-cooldown", default="60")
     p.add_argument("--decay", default="30")
-    p.add_argument("--format", choices=("json", "lines", "status", "advice", "availability"), default="json")
+    p.add_argument("--format", choices=("json", "lines", "status", "advice", "availability", "agy-summary", "agy-gate"), default="json")
     p.add_argument("--agent")
     p.add_argument("--model")
     for key in AGY_LIMITS:
         p.add_argument("--agy-" + key.replace("_", "-"), dest="agy_" + key, default=str(AGY_LIMITS[key]))
-    p.add_argument("--refresh-agy-quota", action="store_true", help="run `agy -p /quota` once and cache it (the only mode that runs a CLI)")
+    p.add_argument("--refresh-agy-quota", action="store_true", help="run `agy usage --json` (else `agy -p /quota`) once and cache it (the only mode that runs a CLI)")
     a = p.parse_args()
     if a.refresh_agy_quota:
         sys.exit(refresh_agy_quota(a.home, int(time.time() if a.now is None else a.now)))
@@ -484,13 +565,31 @@ def main():
         p.error("--agent is required for route advice")
     now = int((time.time() if a.now is None else a.now) * 1000)
     query = {"agent": a.agent, "model": a.model} if a.agent else None
+    limits = {k: percent(getattr(a, "agy_" + k), v, "JARVIS_AGY_QUOTA_" + k.upper()) for k, v in AGY_LIMITS.items()}
     d = report(a.root, a.home, a.state, now, a.band, a.reason, a.stale,
                minutes(a.cooldown, 15, "JARVIS_PROVIDER_COOLDOWN_MIN"),
                minutes(a.quota_cooldown, 60, "JARVIS_PROVIDER_QUOTA_COOLDOWN_MIN"),
-               minutes(a.decay, 30, "JARVIS_PROVIDER_DECAY_MIN"), query,
-               {k: percent(getattr(a, "agy_" + k), v, "JARVIS_AGY_QUOTA_" + k.upper()) for k, v in AGY_LIMITS.items()})
+               minutes(a.decay, 30, "JARVIS_PROVIDER_DECAY_MIN"), query, limits)
     if a.format == "json":
         print(json.dumps(d, ensure_ascii=False, allow_nan=False))
+        return
+    if a.format == "agy-summary":
+        row = next((r for r in d["providers"] if r["bucket"] == AGY_KEY), None)
+        q = (row or {}).get("quota")
+        if q and not q.get("stale") and q.get("band"):
+            qb = quota_band(q, limits)
+            if qb:
+                qband, tight5, tight7 = qb
+                print("agy: %s %s" % (qband, quota_summary(q, tight5, tight7, now)))
+        return
+    if a.format == "agy-gate":
+        row = next((r for r in d["providers"] if r["bucket"] == AGY_KEY), None)
+        q = (row or {}).get("quota")
+        if q and not q.get("stale") and q.get("band") == "red":
+            qb = quota_band(q, limits)
+            if qb:
+                _, tight5, tight7 = qb
+                print(quota_summary(q, tight5, tight7, now))
         return
     if a.format == "status":
         tap = d["claude_tap"]

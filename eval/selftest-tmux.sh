@@ -26,6 +26,15 @@ need tmux jq
     printf '# t\nworker: fake\nmodel: m1\neffort: low\nstarted: <x>\n' > handoffs/briefs/2026-10-20-1200-tw.md
     git add -A && git commit -q -m setup
     sock="jarvis-selftest-$$"
+    tmux_started=1
+    cleanup_tmux() {
+      [ -z "$tmux_started" ] || tmux -L "$sock" kill-server >/dev/null 2>&1 || :
+      [ -z "${tenv:-}" ] || rm -f "${tenv%%,*}"
+      tmux_started=
+    }
+    trap cleanup_tmux EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     env -u SUPERSET_WORKSPACE_ID -u SUPERSET_TERMINAL_ID -u TMUX -u TMUX_PANE tmux -L "$sock" new-session -d -c "$tb" -x 160 -y 40
     tenv=$(tmux -L "$sock" display-message -p '#{socket_path},#{pid},0')
     T() { env -u SUPERSET_WORKSPACE_ID -u SUPERSET_TERMINAL_ID TMUX="$tenv" TMUX_PANE=%0 handoffs/bin/jarvis "$@"; }
@@ -165,8 +174,6 @@ EOF
       && [ "$(jq -r .run "handoffs/.jarvis/events/2026-10-20-1200-ta.jsonl" | sort -u)" = "$ta" ] && grep -qx 'effort: -' "handoffs/.jarvis/runs/$ta"
     rc=$?; check "…its hooks reach jarvis hook event with agy's payloads: working once a turn, stop, then ended; no effort beside -high" $rc
     [ $rc = 0 ] || { [ -n "$ta" ] && T read "$ta" 40 | sed 's/^/        | /'; echo "        events: $(evs 2026-10-20-1200-ta)"; grep '^agy()' handoffs/.jarvis/launch/ta.sh | sed 's/^/        launch: /'; }
-    tmux -L "$sock" kill-server
-    rm -f "${tenv%%,*}"
   ) | tee "$tmp/tmux.out"
   n=$(grep -c '^  FAIL' "$tmp/tmux.out"); fails=$((fails + n))
 st_done

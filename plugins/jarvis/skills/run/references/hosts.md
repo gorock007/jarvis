@@ -85,7 +85,9 @@ injects `$REX_BLOCK` into every terminal; Jarvis strips its `block:` prefix for
 run records and adds it back when calling `rex`. `--keep-open` leaves a
 finished worker's tab open and readable via `rex capture` until `jarvis merge`
 or `jarvis close` closes it with `rex block close`. `--attach` adds the file's
-path to the prompt, as on tmux.
+path to the prompt, as on tmux. `jarvis send` types a message as one line in
+`rex send` pieces of at most 256 bytes, then presses Enter: Claude Code takes a
+read of over ~800 bytes as a paste and keeps only the tail of a long one.
 
 Rex launches workers through the same `JARVIS_AGENT_<name>` lines, launch
 scripts (`handoffs/.jarvis/launch/<slug>.sh`), per-run Codex/OpenCode/agy hooks,
@@ -172,12 +174,27 @@ A model id ending in `-low`, `-medium`, `-high`, `-xhigh` or `-max`
 `effort:`. With a bare id (`gemini-4-neon`) the brief's effort is passed as
 `--effort`.
 
-**Quota.** `agy -p /quota` prints the remaining Gemini quota (5-hour and
-weekly, with reset times) without a model call. `jarvis status` and `band`
-refresh it in the background into `~/.jarvis/agy-quota.json` at most every
-`JARVIS_AGY_QUOTA_REFRESH_MIN` minutes (default 15, `0` disables;
-`jarvis band --refresh` refreshes on demand). The cached reading feeds
-advisory warnings on `agy:google:default` and never blocks `worker: agy`.
+**Quota.** `agy usage --json` (Antigravity 1.5.22+) reports the remaining
+Gemini quota (5-hour and weekly, with reset times) without a model call; when
+it fails or gives no reading, Jarvis falls back to `agy -p /quota`. Each is
+given 10 s. The reading is cached machine-wide in `~/.jarvis/agy-quota.json`
+and refreshed in the background at most every `JARVIS_AGY_QUOTA_REFRESH_MIN`
+minutes (default 15, 0–1440, `0` disables) by:
+
+- `jarvis status` and `jarvis band`, while agy leads, an agy worker runs, or a
+  reading already exists (`jarvis band --refresh` refreshes on demand);
+- `jarvis watch`, while a managed agy lead runs or agy is the handover target
+  (below);
+- the GUI chat (`jarvis ui`), while agy leads, unless started with
+  `--no-quota-refresh`.
+
+All of them share one lock and the `agy-quota.tried` stamp, so agy is asked
+at most once per interval whoever asks. The cached reading (stale after
+60 min) feeds `agy:google:default` in `status`, `band` and `OPEN.md`. Amber
+warns on `worker: agy`. A fresh red reading (5h <= 20% or 7d <= 15% left, the
+`JARVIS_AGY_QUOTA_RED_*` defaults) refuses new `worker: agy` spawns unless
+`--force` (logged in `audit.log`), naming Codex as the fallback: that keeps
+Gemini quota for an agy Jarvis. It never changes the Claude caps.
 
 **Capacity errors.** agy can get `RESOURCE_EXHAUSTED` (code 429) from
 Google's servers even while `/quota` shows quota left. The worker then sits
@@ -403,6 +420,14 @@ claude --model claude-opus-5-5 --effort high 'You are Jarvis. Use the jarvis:run
 
 On any host, Jarvis then runs `handoffs/bin/jarvis watch --start` once.
 
+**Managed Claude.** Instead of typing a `claude` command, the user can run
+`handoffs/bin/jarvis lead` in the terminal Jarvis is to run in, with
+`JARVIS_LEAD_AGENT` unset or `claude`. That starts Claude (empty
+`JARVIS_LEAD_MODEL`: `claude-opus-5-5`, effort `high`) under the lead
+supervisor, as for agy below, so the lead can be handed over to agy and back
+([Lead handover](#lead-handover)). A Claude Jarvis started by hand, as above,
+still works, but it is unmanaged and never handed over.
+
 ### Jarvis on another agent (agy, Codex or OpenCode)
 
 A repo can run Jarvis itself on agy, Codex or OpenCode instead of Claude
@@ -443,6 +468,32 @@ agent can instead be told to follow `handoffs/JARVIS.md` and the
 ```bash
 handoffs/bin/jarvis lead            # --print shows the launch instead, and starts nothing
 ```
+
+Its flags: `jarvis lead [--print] [--force] [--detach] [--no-ui] [--primary |
+--recover]`.
+
+- `--print` writes a preview launch (`handoffs/.jarvis/launch/lead/preview`,
+  never the running one's files), shows it, and starts nothing. It can't be
+  combined with `--primary`, `--recover` or `--detach`.
+- `--force` skips only the check that agy has the jarvis plugin.
+- `--no-ui` skips the GUI chat's automatic start for this run
+  ([below](#jarvis-gui-chat-jarvis-ui)).
+- `--primary` asks a running managed lead to hand the lead back to
+  `jarvis.conf`'s agent; with none running, that agent starts.
+- `--recover` verifies and stops what a supervisor that died left behind,
+  then ends its transition `failed`.
+- `--detach` is for headless only: the supervisor runs with no terminal, in
+  an OS session of its own, and the command returns once it has registered.
+
+**Managed and unmanaged leads.** agy and Claude run *managed*: the terminal
+becomes the lead supervisor's (`lib/jarvis_core/lead_supervisor.py`). It runs
+each generation's launch script in a PTY and can replace the lead in place at
+a handover. A supervisor already running is reported, not doubled. Codex and
+OpenCode run unmanaged, as before: their launch script is exec'd in the
+terminal, and they are never handed over. A managed lead needs a host that
+declares `lead-supervised`: Superset, Ultron, Rex, tmux and headless do; a
+custom host that doesn't gets a diagnostic and nothing starts. On headless,
+a managed lead's terminal is a logical `jl-<16 hex>` id.
 
 It refuses to run inside an agent, when the CLI isn't on PATH, and while
 another Jarvis terminal is still open (it never takes one over). It launches
@@ -510,7 +561,11 @@ Jarvis doesn't write that trust for a lead.
   turn runs, unknown after an interrupt or before any signal. Past
   `JARVIS_IDLE_MIN` the watcher types the row's clear (never a host's
   `clear`) and sends the start prompt with the events. Unknown idle never
-  clears. agy's clear keeps the session, and is taken as done. A Codex or
+  clears. agy is never idle-cleared by default (`JARVIS_AGY_IDLE_CLEAR=0`):
+  its context window is 1M tokens, so an idle agy Jarvis keeps its context
+  and the watcher wakes it the plain way. `JARVIS_AGY_IDLE_CLEAR=1` opts back in;
+  agy's clear then keeps the session, and is taken as done. Codex and
+  OpenCode leads are cleared as before. A Codex or
   OpenCode clear is confirmed only when the next role prompt comes from a
   new root session (`reset-confirmed` in `watch.log`); if it comes from the
   old one, `jarvis status` shows "reset unconfirmed" and the watcher won't
@@ -546,3 +601,133 @@ Jarvis doesn't write that trust for a lead.
 
 agy's same-session `/clear` has not been checked live, and no Codex or
 OpenCode Jarvis has run a real session yet.
+
+### Lead handover
+
+A managed lead (agy or Claude, started with `jarvis lead`) can hand the lead
+to the other agent in the same terminal. The outgoing lead writes a
+handover, the supervisor stops it, and it starts the incoming lead, which
+reads that handover and carries on. The state lives in
+`handoffs/.jarvis/lead-owner.json`, and closed requests are archived under
+`handoffs/.jarvis/handovers/<id>/`. A lead started any other way is never
+switched. After an upgrade, restart the lead once with `jarvis lead`.
+
+```text
+jarvis handover [--to agy|claude [--model ID] [--effort LEVEL]]
+jarvis handover --status [--json]
+jarvis handover --exec ID --body PATH     # the outgoing lead's
+jarvis handover --accept ID               # the incoming lead's first command
+jarvis handover --cancel ID               # a preparing request only; the attempt stays used
+jarvis handover --retry ID                # the terminal user's, for a failed one
+```
+
+With no `--to`, `jarvis handover` goes to the configured fallback.
+`--model` and `--effort` go only with `--to`. A request is refused while the
+target's quota is unknown, low or red. `--retry` is the terminal user's
+alone, and `--cancel` is the terminal user's or the source lead's; workers
+are always refused. Exit codes: `0` done (a duplicate included), `1`
+refused (wrong caller, unsafe state), `2` usage, `75` busy or not eligible
+now (a handover already in flight, or the target held).
+
+**Automatic quota handover.** The watcher (`jarvis watch`) decides it, from
+cached quota readings only. Set these in `jarvis.conf`, then restart the
+watcher:
+
+| Key | Default | |
+| --- | --- | --- |
+| `JARVIS_LEAD_HANDOVER_PCT` | `5` | % left in either the 5-hour or the 7-day window that starts one, 0–50; `0` turns it off |
+| `JARVIS_LEAD_FAILOVER_AGENT` | `auto` | the other of agy and Claude; or `claude`, `agy` or `none` |
+| `JARVIS_LEAD_FAILOVER_MODEL` | empty | with an explicit agent only; empty means `claude-opus-5-5` or `gemini-4-neon-high` |
+| `JARVIS_LEAD_FAILOVER_EFFORT` | empty | with an explicit `claude` only: `low`, `medium` or `high`; empty means `high` |
+| `JARVIS_LEAD_HANDOVER_COOLDOWN_MIN` | `60` | minutes between automatic attempts in either direction, 1–10080 |
+| `JARVIS_LEAD_HANDOVER_HYSTERESIS_PCT` | `10` | the target needs more than PCT + this left in both windows, 1–49 |
+| `JARVIS_LEAD_HANDOVER_GRACE_SEC` | `120` | seconds the outgoing lead gets to write its handover, 10–600 |
+| `JARVIS_LEAD_HANDOVER_READY_SEC` | `90` | seconds the incoming lead gets to run `--accept`, 10–600 |
+| `JARVIS_LEAD_HANDOVER_STALE_MIN` | `20` | a quota reading older than this never decides a handover, 1–60 |
+
+An invalid value turns automatic requests off (said once). It never stops
+the watcher from watching workers.
+
+How the watcher decides:
+
+- Only fresh percentages count; a red band alone never starts one.
+- The target must have fresh readings above PCT + HYSTERESIS in both
+  windows, and must not be red or limited. Otherwise the request is held.
+  `jarvis status` then shows `automatic handover held since HH:MM: <why>`,
+  from `handoffs/.jarvis/handover.hold`.
+- There is one attempt per depletion episode, and at most one attempt per
+  cooldown. An episode rearms only after two healthy readings at least 60 s
+  apart.
+
+The handover runs through these steps:
+
+1. The watcher types a preparation into the lead at its next stop. The lead
+   updates `OPEN.md`, writes the handover body's sections, and runs
+   `jarvis handover --exec`.
+2. If it hasn't done that within the grace period, the handover is written
+   from `OPEN.md` alone.
+3. **Emergencies** skip the preparation turn. An emergency is a window at 0%,
+   or a limit bound to this lead's own generation and terminal (its
+   `lead-limit` record). A limit that arrives while preparing moves the
+   request straight on.
+4. If the incoming lead doesn't run `--accept` within the ready deadline, it
+   is stopped and the request ends `failed`. There is never a second launch.
+
+There is no automatic switch back. Once the primary has quota again, run
+`jarvis lead --primary`.
+
+**Managed `jarvis send`.** A send to the managed lead's terminal goes
+through the supervisor, pinned to the current generation, never to the host.
+On failure it exits with its own code:
+
+| Code | Meaning |
+| --- | --- |
+| `74` | the supervisor took the text but never answered: it may have arrived, so look (`jarvis read`) before sending again |
+| `75` | the lead's input is held (a handover in flight, or it is busy): nothing sent, try later |
+| `76` | the lead moved to a new generation meanwhile: nothing sent |
+| `69` | no lead supervisor runs it: nothing sent |
+
+`jarvis close` is refused on that terminal: `jarvis handover` replaces the
+lead in place. The watcher's hold and pinning are in `lifecycle.md`
+([Managed lead handover](lifecycle.md#managed-lead-handover)).
+
+### Jarvis GUI chat (`jarvis ui`)
+
+`handoffs/bin/jarvis-ui.py` is a local web chat for this checkout. It is a
+Python 3.9+ stdlib server bound to `127.0.0.1`. It renders the lead's agy or
+Claude Code transcript live and shows workers, questions and handoffs from
+`OPEN.md`. Replies go to the Jarvis terminal with `jarvis send`.
+
+```text
+jarvis ui --start [--no-open]   # in the background; on Rex it opens in a browser pane (not with --no-open)
+jarvis ui --stop
+jarvis ui --status              # pid and port only
+jarvis ui --open                # focus or open it in Rex; elsewhere, where the URL is; starts it if needed
+jarvis ui [jarvis-ui.py args]   # foreground, e.g. --port N, --no-quota-refresh, --once-state
+```
+
+- **Started by `jarvis lead`.** `JARVIS_UI` decides: `auto` (the default)
+  starts it whenever `jarvis lead` starts a lead on Rex, whatever the agent
+  (managed or not). `1` starts it on any host, and `0` never does.
+  `jarvis lead --no-ui` skips it for one start. `--print`, `--recover` and
+  `--detach` never start it.
+- **On Rex.** It opens in a Rex browser pane that is zoomed, and later opens
+  focus and zoom that same pane again. Failing to open warns and never stops
+  the lead.
+- **Survives the terminal.** `--start` detaches it into an OS session of its
+  own, so it outlives the terminal, `SIGHUP` and Ctrl-C. Its files are
+  `handoffs/.jarvis/ui.{pid,url,log,block}`, all `0600`. `ui.url` holds the
+  secret token: `--status` never prints it, and `--open` off Rex names the
+  file instead.
+- **The page.**
+  - A Chat | Terminal tab. Terminal shows the lead's screen, or a chosen
+    worker's.
+  - A Status drawer, collapsed by default (Esc or ✕ closes it).
+  - Header bars, coloured green, amber or red:
+    - context and Claude quota turn amber at 50% used and red at 75%;
+    - agy quota bars use the default agy cuts (5h amber at 50% left and red
+      at 20%; 7d amber at 40% and red at 15%).
+- **Refreshing agy quota.** While agy leads, it starts the agy quota refresh
+  in the background when it is due (`JARVIS_AGY_QUOTA_REFRESH_MIN`, sharing
+  the same stamp as `status` and the watcher). It never waits for it.
+  `--no-quota-refresh` turns this off.

@@ -3,19 +3,25 @@
 # and of bin/jarvis (spawn cap and band, merge, the idle guard, the watcher,
 # the statusline tap, leftover processes, the tmux host), against a throwaway repo, a fake
 # `superset` and real processes of its own, all stopped before it exits. Most of it runs
-# as child suites (eval/*test.sh, eval/selftest-*.sh, eval/core_py_test.py), each in its
+# as child suites (eval/*test.sh, eval/selftest-*.sh, eval/*_test.py), each in its
 # own process group and temp dir, alongside one another.
 # No API key, no network, no cost — run it after any change to either script.
 #
 #   eval/selftest.sh                 every section
 #   eval/selftest.sh --list          the section names, one per line; runs nothing
 #   eval/selftest.sh --filter <s>    only sections whose name holds <s> (any case; repeatable)
-#   SELFTEST_JOBS=N eval/selftest.sh  child suites in parallel (default 8; 1 is sequential)
+#   SELFTEST_JOBS=N eval/selftest.sh  child suites in parallel (default half the CPUs,
+#                                    clamped to 2–4; 1 is sequential)
+#   SELFTEST_LOCK_WAIT=S eval/selftest.sh  give up after S seconds if another run holds
+#                                    the machine-wide lease (default: wait for it)
+# Only one selftest runs at a time per machine, from any checkout: a second run prints
+# the holder's PID and waits. Run Homebrew bash and /bin/bash one after another.
 set -u
 # One brace group ending in exit, so bash reads the whole file before running any of it:
 # it reads a script as it goes, and an edit made mid-run (another worker's, in a shared
 # checkout) resumes it at a stale offset, in the caller's directory, outside every `cd`.
 {
+selftest_args=(${1+"$@"})  # kept for the lease below; the loop shifts "$@" away
 list=; filters=
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -42,11 +48,57 @@ if [ -n "$filters" ] && [ -z "$list" ]; then
 $filters
 EOT
 fi
-jobs=${SELFTEST_JOBS:-8}
+if [ -n "${SELFTEST_JOBS:-}" ]; then
+  jobs=$SELFTEST_JOBS
+else
+  cpus=$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+  case "$cpus" in *[!0-9]*|'') cpus=4 ;; esac
+  jobs=$((cpus / 2))
+  [ "$jobs" -ge 2 ] || jobs=2
+  [ "$jobs" -le 4 ] || jobs=4
+fi
 case "$jobs" in
   *[!0-9]*|'') echo "selftest: SELFTEST_JOBS must be a positive integer" >&2; exit 2 ;;
 esac
 [ "$jobs" -gt 0 ] 2>/dev/null || { echo "selftest: SELFTEST_JOBS must be a positive integer" >&2; exit 2; }
+# One selftest at a time per machine: a perl parent takes an flock on the lease file,
+# then runs this script as its child and holds the lock until that child ends. The lock
+# never reaches a descendant's fds, so a daemon a test leaks cannot pin it; the kernel
+# drops it when the holder dies however it dies, so a stale lease is just taken over.
+# A second run says whose turn it is and waits (SELFTEST_LOCK_WAIT=seconds gives up).
+# A run nested under the holder (the --filter checks below) already has the lease: it
+# would otherwise wait on its own grandparent forever.
+lock_held=; lock_p=$PPID
+while [ -n "${SELFTEST_LOCK_HOLDER:-}" ] && [ "${lock_p:-0}" -gt 1 ] 2>/dev/null; do
+  [ "$lock_p" = "$SELFTEST_LOCK_HOLDER" ] && { lock_held=1; break; }
+  lock_p=$(ps -o ppid= -p "$lock_p" 2>/dev/null | tr -d ' ')
+done
+if [ -z "$list" ] && [ -z "$lock_held" ]; then
+  if command -v perl >/dev/null 2>&1; then
+    lock_dir=${TMPDIR:-/tmp}
+    SELFTEST_LOCK_PATH="${lock_dir%/}/jarvis-selftest.lock" exec perl -MFcntl=:DEFAULT,:flock -e '
+      my ($bash, @argv) = @ARGV; my $path = $ENV{SELFTEST_LOCK_PATH}; my $wait = $ENV{SELFTEST_LOCK_WAIT} || 0;
+      sysopen(my $lock, $path, O_RDWR | O_CREAT, 0600) or die "selftest: open $path: $!\n";
+      if (!flock($lock, LOCK_EX | LOCK_NB)) {
+        seek($lock, 0, 0); my $pid = <$lock>; $pid = defined $pid && $pid =~ /(\d+)/ ? $1 : "unknown";
+        print STDERR "selftest: another selftest (PID $pid) holds $path; waiting for it to finish\n";
+        my $t0 = time;
+        until (flock($lock, LOCK_EX | LOCK_NB)) {
+          if ($wait > 0 && time - $t0 >= $wait) { print STDERR "selftest: gave up after ${wait}s waiting for PID $pid\n"; exit 75; }
+          sleep 1;
+        }
+      }
+      truncate($lock, 0); seek($lock, 0, 0); syswrite($lock, "$$\n");
+      $ENV{SELFTEST_LOCK_HOLDER} = $$;
+      my $kid = fork; defined $kid or die "selftest: fork: $!\n";
+      if (!$kid) { close $lock; exec { $bash } $bash, @argv; die "selftest: exec $bash: $!\n"; }
+      $SIG{$_} = sub { kill $_[0], $kid } for qw(INT TERM HUP);
+      waitpid($kid, 0);
+      exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+    ' "$BASH" "$0" ${selftest_args[@]+"${selftest_args[@]}"}
+  fi
+  echo "selftest: no perl, so running without the machine-wide lease" >&2
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 jev="$here/../plugins/jarvis/skills/setup/templates/handoffs/bin/jev.sh"
 brief="$here/briefs/$(ls "$here/briefs" | head -n 1)"
@@ -73,8 +125,11 @@ unset REX_BLOCK REX_BIN SUPERSET_WORKSPACE_ID SUPERSET_TERMINAL_ID ULTRON_SESSIO
   JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN JARVIS_HOST JARVIS_OWNER JARVIS_OPEN JARVIS_OVERLAP JARVIS_PUSH \
   JARVIS_VERIFY_CONTEXT JARVIS_SPAWN_LEASE JARVIS_SPAWN_RAN JARVIS_HEADLESS_JOB ANTIGRAVITY_AGENT \
   JARVIS_LOCK_DIR JARVIS_LOCKS_HELD JARVIS_LOCK_NOINHERIT \
-  CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT
+  CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT \
+  JARVIS_UI JARVIS_REX_BIN \
+  JARVIS_PR_POLL_MIN JARVIS_GH_BIN JARVIS_PR_REPO JARVIS_PR_WARM_SEC JARVIS_PR_COLD_SEC JARVIS_PR_AMBER_MIN JARVIS_PR_IGNORE_AUTHORS
 export JARVIS_MODELS_REFRESH_H=0 JARVIS_AGY_QUOTA_REFRESH_MIN=0   # jarvis status lists the real agent CLIs' models, and reads agy's quota, in the background otherwise
+export JARVIS_LOAD_WARN=0   # the watcher and status would warn about this machine's real load
 fails=0
 ok() { echo "  ok    $1"; }
 bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
@@ -299,9 +354,9 @@ reap_children() {
 print_child() {
   local i=$child_next rc=${child_rcs[$child_next]} n
   echo "${child_names[$i]}"
-  if [ "${child_scripts[$i]}" = core_py_test.py ]; then
+  if [ "${child_scripts[$i]%.py}" != "${child_scripts[$i]}" ]; then  # a python unittest suite: its own summary
     tail -n 3 "$tmp/${child_stems[$i]}.out" | sed 's/^/  /'
-    [ "$rc" = 0 ] && grep -qx 'OK' "$tmp/${child_stems[$i]}.out"; check "python3 -I -B eval/core_py_test.py passes" $?
+    [ "$rc" = 0 ] && grep -qx 'OK' "$tmp/${child_stems[$i]}.out"; check "python3 -I -B eval/${child_scripts[$i]} passes" $?
     [ "$rc" = 0 ] || grep -E '^(FAIL|ERROR):' "$tmp/${child_stems[$i]}.out" | sed 's/^/    /'
   else
     cat "$tmp/${child_stems[$i]}.out"
@@ -326,7 +381,7 @@ suite() {
   child_names[$child_total]=$1
   child_scripts[$child_total]=$2
   child_stems[$child_total]=$3
-  if [ "$2" = core_py_test.py ]; then set -- "$@" env CORE_TEST_BASH="$BASH" python3 -I -B "$here/$2"; else set -- "$@" "$BASH" "$here/$2"; fi
+  case "$2" in *.py) set -- "$@" env CORE_TEST_BASH="$BASH" python3 -I -B "$here/$2" ;; *) set -- "$@" "$BASH" "$here/$2" ;; esac
   # a process group of its own (stop_children ends it whole), when perl is there to make one
   if command -v perl >/dev/null 2>&1; then
     ( shift 3; exec perl -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or die "selftest: exec $ARGV[0]: $!\n"' "$@" ) > "$tmp/$3.out" 2>&1 &
@@ -351,6 +406,10 @@ suite "bin/jarvis git-ignored handoffs, agy and non-Claude leads (eval/selftest-
 suite "bin/jarvis watch fast paths (eval/selftest-fastpath.sh)" selftest-fastpath.sh fastpath     # [35]
 suite "telemetry ledger and producers (eval/telemetrytest.sh)" telemetrytest.sh telemetry          # [35]
 suite "core_py (eval/core_py_test.py)" core_py_test.py core_py                                    # [35]
+suite "PR polling (eval/pr_watch_test.py)" pr_watch_test.py pr_watch                               # [30]
+suite "Jarvis GUI chat (eval/ui_test.py)" ui_test.py ui                                           # [5]
+suite "lead handover state and quota policy (eval/lead_handover_test.py)" lead_handover_test.py lead_handover  # [2]
+suite "machine load and selftest tmux (eval/machine_test.py)" machine_test.py machine               # [5]
 suite "vision capture and Bash guard (eval/visiontest.sh)" visiontest.sh vision                   # [30]
 suite "bin/jarvis hook events (eval/selftest-events.sh)" selftest-events.sh events                # [25]
 suite "spawn overlap (eval/selftest-overlap.sh)" selftest-overlap.sh overlap                      # [25]
@@ -392,6 +451,13 @@ if want "skill size limits"; then
   [ "$(wc -c < "$skills/run/SKILL.md")" -lt 24000 ]; check "run/SKILL.md is under agy's 24000-byte skill limit" $?
   [ "$(wc -c < "$skills/setup/SKILL.md")" -lt 24000 ]; check "setup/SKILL.md is under agy's 24000-byte skill limit" $?
   [ -s "$skills/setup/references/inventory.md" ] && [ -s "$skills/setup/references/upgrading.md" ]; check "setup/references/inventory.md and upgrading.md exist and are not empty" $?
+  # every worker reads these at launch: keep them small
+  [ "$(wc -c < "$tpl/AGENTS.md")" -lt 8192 ]; check "templates/AGENTS.md is under 8192 bytes" $?
+  [ "$(wc -c < "$tpl/handoffs/briefs/TEMPLATE.md")" -lt 4096 ]; check "handoffs/briefs/TEMPLATE.md is under 4096 bytes" $?
+  # spawn.sh's own prompt lines, run for the longest case (agy, with --after, a 60-char brief path)
+  prompt_src=$(sed -n '/^  prompt="You are a Jarvis worker/,/Put every question in one first handoff/p' "$tpl/handoffs/bin/lib/spawn.sh")
+  prompt_len=$(brief=$(printf 'handoffs/briefs/%042d.md' 0) after=$(printf 'handoffs/%047d.md' 0) worker=agy bash -c "$prompt_src"'; printf %s "$prompt" | wc -c' | tr -d ' ')
+  [ -n "$prompt_src" ] && [ "${prompt_len:-9999}" -gt 100 ] && [ "$prompt_len" -lt 512 ]; check "the worst-case worker launch prompt is under 512 bytes ($prompt_len)" $?
 fi
 
 [ -z "$list" ] || exit 0

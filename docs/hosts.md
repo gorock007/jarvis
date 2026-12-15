@@ -108,6 +108,66 @@ watches its screen for that CLI's quota error and says so loudly. Any Fable
 model is refused. The full list:
 [`hosts.md`, "Jarvis on another agent"](../plugins/jarvis/skills/run/references/hosts.md#jarvis-on-another-agent-agy-codex-or-opencode).
 
+An agy Jarvis is not idle-cleared by default (`JARVIS_AGY_IDLE_CLEAR=0`). Its
+1M-token window rarely needs it, so the watcher just wakes it.
+`JARVIS_AGY_IDLE_CLEAR=1` turns the clear back on. Codex, OpenCode and
+Claude leads are unchanged.
+
+### Managed lead and lead handover
+
+`handoffs/bin/jarvis lead` starts agy **and** Claude *managed*: a lead
+supervisor runs the lead in that terminal and can replace it in place. With
+`JARVIS_LEAD_AGENT` unset or `claude`, it starts Claude Opus 5.5 at effort
+high. A Claude Jarvis started by hand, as above, still works but is never
+handed over. Codex and OpenCode leads run unmanaged.
+
+```bash
+handoffs/bin/jarvis lead [--print] [--force] [--detach] [--no-ui] [--primary | --recover]
+handoffs/bin/jarvis handover [--to agy|claude [--model ID] [--effort LEVEL]]
+handoffs/bin/jarvis handover --status [--json]
+```
+
+- **Handing over.** `jarvis handover` hands the lead to the other agent. The
+  outgoing lead writes a handover, and the incoming one reads it and carries
+  on.
+- **Automatically.** The watcher does the same when the lead has
+  `JARVIS_LEAD_HANDOVER_PCT` (default 5) % or less left in its 5-hour or
+  7-day window. The other agent must have more than PCT +
+  `JARVIS_LEAD_HANDOVER_HYSTERESIS_PCT` (default 10) left in both. Hitting
+  the limit outright, or 0%, skips the writing turn.
+- **No switch back.** It never switches back on its own: run `jarvis lead
+  --primary` once the primary has quota again.
+- **Recovering.** `--recover` cleans up after a supervisor that died, and
+  `--detach` runs a headless lead with no terminal.
+
+The settings, emergencies and exit codes are in
+[`hosts.md`, "Lead handover"](../plugins/jarvis/skills/run/references/hosts.md#lead-handover),
+and the phases are in [Lifecycle](lifecycle.md#lead-handover).
+
+### GUI chat: `jarvis ui`
+
+`handoffs/bin/jarvis ui` is a local web chat for this checkout, on
+`127.0.0.1` with a secret token. It shows Jarvis's conversation, a Chat |
+Terminal tab, colour-coded context and quota bars, and a Status drawer
+(collapsed by default). Your replies go to Jarvis's terminal.
+
+```bash
+handoffs/bin/jarvis ui --start [--no-open]   # in the background (on Rex it opens in a zoomed browser pane)
+handoffs/bin/jarvis ui --status | --open | --stop
+```
+
+- **Started by `jarvis lead`.** `JARVIS_UI=auto` (the default) starts it, and
+  opens it, whenever `jarvis lead` starts a lead on Rex, any agent. `1` starts
+  it on any host, `0` never starts it, and `jarvis lead --no-ui` skips it once.
+- **agy quota.** While agy leads, it also refreshes agy's quota in the
+  background (`jarvis ui --no-quota-refresh`, run in the foreground, turns
+  that off).
+- **The token.** It lives only in `handoffs/.jarvis/ui.url` (`0600`).
+  `--status` never prints it.
+
+More:
+[`hosts.md`, "Jarvis GUI chat"](../plugins/jarvis/skills/run/references/hosts.md#jarvis-gui-chat-jarvis-ui).
+
 ## Hosts and agents
 
 Jarvis keeps two things apart: the **host**, which runs workers,

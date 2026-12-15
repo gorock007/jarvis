@@ -15,12 +15,17 @@ JARVIS_ACTIVE_MIN=10     # a session busy, or updated this many minutes ago, is 
 JARVIS_PENDING_SEC=180   # a spawn counts this long, or until its session record appears
 JARVIS_AMBER=50          # 5-hour % that turns the band amber
 JARVIS_RED=75            # 5-hour % that turns it red
+JARVIS_AMBER_7D=80       # 7-day weekly % used that turns the band amber
+JARVIS_RED_7D=95         # 7-day weekly % used that turns it red
 # Advisory-only minutes, validated by the provider reader after config is loaded.
 JARVIS_PROVIDER_COOLDOWN_MIN=15
 JARVIS_PROVIDER_QUOTA_COOLDOWN_MIN=60
 JARVIS_PROVIDER_DECAY_MIN=30
-# Gemini quota (advisory only): `agy -p /quota` cached in $JARVIS_HOME/agy-quota.json, no model call.
-JARVIS_AGY_QUOTA_REFRESH_MIN=${JARVIS_AGY_QUOTA_REFRESH_MIN:-15}  # status/band refresh it in the background at most this often (minutes, 0–1440); 0 = never
+# Gemini quota: `agy usage --json` (Antigravity 1.5.22+), falling back to `agy -p /quota`, cached in
+# $JARVIS_HOME/agy-quota.json (no model call). Refreshed by status and band, by jarvis watch while
+# agy leads or is the handover target, and by jarvis-ui.py while agy leads.
+# Amber warns; a fresh red reading refuses `worker: agy` unless --force (never affects Claude caps).
+JARVIS_AGY_QUOTA_REFRESH_MIN=${JARVIS_AGY_QUOTA_REFRESH_MIN:-15}  # each refresher runs it at most this often (minutes, 0–1440); 0 = never
 JARVIS_AGY_QUOTA_AMBER_5H=50  # 5-hour % remaining at or below this turns agy's route amber
 JARVIS_AGY_QUOTA_RED_5H=20    # …red
 JARVIS_AGY_QUOTA_AMBER_7D=40  # weekly % remaining at or below this turns it amber
@@ -31,9 +36,21 @@ JARVIS_BURN_AMBER=15     # points per JARVIS_BURN_MIN that turn the band amber w
 # shellcheck disable=SC2034 # read by lib/status.sh
 JARVIS_OPEN_MAX_KB=16    # OPEN.md over this many KB: jarvis status says to move finished notes to jarvis log
 JARVIS_IDLE_MIN=55       # minutes idle after which a big context is cheaper to clear than reload
+JARVIS_AGY_IDLE_CLEAR=${JARVIS_AGY_IDLE_CLEAR:-0}  # 0 = don't idle-clear agy (1M window); 1 = clear agy after JARVIS_IDLE_MIN
 JARVIS_GUARD_TOKENS=100000
 JARVIS_WATCH_SEC=60
+JARVIS_LOAD_WARN=${JARVIS_LOAD_WARN:-1.0}  # status and the watcher warn when the 5-minute load passes this x the core count; 0 = off
 JARVIS_BATCH_SEC=60      # the watcher holds events this long after the first, then wakes Jarvis once; 0 = at once
+# Opt-in GitHub PR polling in jarvis watch (lib/jarvis_core/pr_watch.py): read-only, cached gh api
+# requests, never a model. Kept from the environment when set there, then jarvis.conf decides.
+JARVIS_PR_POLL_MIN=${JARVIS_PR_POLL_MIN:-0}        # minutes between polls, 0-1440; 0 = off (no gh call, no PR state)
+JARVIS_GH_BIN=${JARVIS_GH_BIN:-gh}                 # the gh executable: one name or path, never a command line
+JARVIS_PR_REPO=${JARVIS_PR_REPO-}                  # HOST/OWNER/REPO; empty = origin when it is an ordinary github.com repo
+JARVIS_PR_WARM_SEC=${JARVIS_PR_WARM_SEC:-60}       # PR alerts' batch window while Jarvis is idle under JARVIS_IDLE_MIN
+JARVIS_PR_COLD_SEC=${JARVIS_PR_COLD_SEC:-600}      # …while it is idle longer, or its idle time is unknown
+JARVIS_PR_AMBER_MIN=${JARVIS_PR_AMBER_MIN:-30}     # in amber, PR-only alerts wait at least this long (no worker left to ride on)
+JARVIS_PR_IGNORE_AUTHORS=${JARVIS_PR_IGNORE_AUTHORS-}  # GitHub logins whose comments and reviews never wake Jarvis
+JARVIS_PR_MAX_COMMENT_WAKES=${JARVIS_PR_MAX_COMMENT_WAKES:-10}  # consecutive comment-only wakes per PR, 0-100; 0 = no cap
 JARVIS_WAKE_VERIFY_SEC="${JARVIS_WAKE_VERIFY_SEC:-3}"  # a wake counts once Jarvis's screen changes within this many seconds; 0 = the send's exit status alone
 JARVIS_STALL_MIN=15      # unchanged this long: nudge once, then wake after another interval
 JARVIS_BUSY_STALL_MIN=45 # mid-turn (last hook event: working) and unchanged this long: wake, no nudge
@@ -60,6 +77,20 @@ JARVIS_LEAD_AGENT=claude # the agent Jarvis itself runs on: claude, or agy, code
 JARVIS_LEAD_MODEL=""     # a non-Claude Jarvis's model; empty = agy gemini-4-neon-high, codex gpt-6-astra; opencode needs provider/model
 JARVIS_LEAD_EFFORT=""    # a codex Jarvis's effort; empty = high. agy and opencode take none
 JARVIS_LEAD_PERMISSIONS=full  # full: the lead skips its CLI's permission prompts, as workers do; ask: it asks
+JARVIS_UI=${JARVIS_UI:-auto}  # auto = open GUI chat automatically on jarvis lead when running on Rex; 1 = always start UI on jarvis lead; 0 = off
+# Automatic lead handover between agy and Claude (lib/jarvis_core/lead_quota.py, lead_state.py):
+# a managed lead low on quota hands over to the other agent. Worker quota thresholds are separate.
+# Kept from the environment when set there, then jarvis.conf decides. Invalid values turn
+# automatic requests off (said once) and never stop worker watching.
+JARVIS_LEAD_HANDOVER_PCT=${JARVIS_LEAD_HANDOVER_PCT:-5}                      # % left in either 5h or 7d window that starts a handover, 0-50; 0 = off
+JARVIS_LEAD_FAILOVER_AGENT=${JARVIS_LEAD_FAILOVER_AGENT:-auto}               # auto (the other of agy/claude), claude, agy or none
+JARVIS_LEAD_FAILOVER_MODEL=${JARVIS_LEAD_FAILOVER_MODEL-}                    # explicit agent only; empty = claude-opus-5-5 or gemini-4-neon-high
+JARVIS_LEAD_FAILOVER_EFFORT=${JARVIS_LEAD_FAILOVER_EFFORT-}                  # explicit claude only: low, medium, high; empty = high
+JARVIS_LEAD_HANDOVER_COOLDOWN_MIN=${JARVIS_LEAD_HANDOVER_COOLDOWN_MIN:-60}   # minutes between automatic attempts, either direction, 1-10080
+JARVIS_LEAD_HANDOVER_HYSTERESIS_PCT=${JARVIS_LEAD_HANDOVER_HYSTERESIS_PCT:-10}  # a target needs over PCT + this in both windows, 1-49
+JARVIS_LEAD_HANDOVER_GRACE_SEC=${JARVIS_LEAD_HANDOVER_GRACE_SEC:-120}        # seconds the outgoing lead gets to write its handover, 10-600
+JARVIS_LEAD_HANDOVER_READY_SEC=${JARVIS_LEAD_HANDOVER_READY_SEC:-90}         # seconds the incoming lead gets to accept, 10-600
+JARVIS_LEAD_HANDOVER_STALE_MIN=${JARVIS_LEAD_HANDOVER_STALE_MIN:-20}         # a quota reading older than this never decides a handover, 1-60
 # Models: the tier map (`jarvis models`), one id per tier per CLI. New ids are suggested by
 # `jarvis models check` and mapped only by the user's `jarvis models accept` (jarvis.conf).
 # Pinned ids, not aliases: an alias would switch to a new release unseen.

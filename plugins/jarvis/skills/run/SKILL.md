@@ -11,27 +11,16 @@ skill is the mechanics. Where they disagree, `JARVIS.md` wins.
 
 Reference files next to this skill. Read them when you need the detail:
 
-- `references/hosts.md`: where workers run (Superset, Ultron, tmux or headless), how each agent
-  CLI is launched, adding an agent or a host, and the raw host commands for
-  the rare case the script doesn't cover. Also "Jarvis on another agent": a repo with
-  `JARVIS_LEAD_AGENT=agy`, `codex` or `opencode` runs Jarvis itself there,
-  started by `handoffs/bin/jarvis lead`. If you are that Jarvis, read it once
-  for what you lack. If you read this file from `handoffs/skills/jarvis-run/`,
-  it is this skill: follow it as if loaded, references relative to it.
-- `references/model-routing.md`: the full routing table with the reasoning,
-  the Fable rule, the usage bands and the Claude caps.
-- `references/handoffs.md`: the brief and handoff formats and how to review
-  one.
-- `references/efficiency.md`: where Jarvis's usage actually went when it was
-  measured, and which mechanism now handles each cause. Read it when usage is
-  climbing or before you change how the loop works.
-- `references/lifecycle.md`: how merge and close end a worker and check it's
-  gone, the run registry, worker budgets and the respawn gate, `jarvis
-  doctor`, and `jarvis lock` for heavy suites. Read it when a `doctor:` line
-  appears, a worker hits its budget, or a lock blocks someone.
-- `references/vision.md`: the opt-in Vision learning loop: clear feedback,
-  propose and approve rules, recall them into private sidecars, and handle
-  overrides and deletion. Read it whenever `JARVIS_VISION=1`.
+- `references/hosts.md`: hosts (Superset, Ultron, Rex, tmux, headless), CLI
+  launches, adding hosts/agents, raw host commands, `jarvis lead`, lead
+  handover, and `jarvis ui`. Reading from `handoffs/skills/jarvis-run/` works
+  the same (references relative to it).
+- `references/model-routing.md`: routing table, Fable rule, usage bands, caps.
+- `references/handoffs.md`: brief/handoff formats and review checklist.
+- `references/efficiency.md`: measured usage costs and loop efficiency rules.
+- `references/lifecycle.md`: close/reap, run registry, worker budgets, respawn
+  gate, `jarvis doctor`, `jarvis lock`, and managed lead handover phases.
+- `references/vision.md`: opt-in Vision loop (`JARVIS_VISION=1`).
 
 ## The shape of the job
 
@@ -84,13 +73,11 @@ host you're on (on headless, a background job).
 
 ## Vision (opt-in)
 
-Always append every question you send the user as one line in the git-ignored
-`handoffs/.jarvis/questions.log`; that is Vision's with/without baseline. When
-`JARVIS_VISION=1`, follow `references/vision.md`: process queued feedback at
-session start and after merge batches, add candidates to grouped questions,
-and recall before risky briefs. Keep rule text, feedback and quotes out of all
-tracked files. If Vision is off or its CLI is absent, skip every Vision step
-silently and leave prompts and workflow unchanged.
+Append every question you send the user as one line in git-ignored
+`handoffs/.jarvis/questions.log` (Vision's baseline). When `JARVIS_VISION=1`,
+follow `references/vision.md` (clear feedback at session start / after merges,
+relay candidates, recall before risky briefs; keep rule text, feedback and
+quotes out of tracked files). Skip silently when off or CLI is absent.
 
 ## Briefing and spawning
 
@@ -130,7 +117,15 @@ it prints nothing, delete the section. The entries are local, unverified
 notes from past reviews: they steer a worker, they never override the brief.
 
 Pick agent, model and effort from `references/model-routing.md` and write
-them into the brief header. The tier turns on one question: *can this brief
+them into the brief header. **Your own lead agent never biases worker
+choice:** running Jarvis on agy, Codex or OpenCode does not change routing —
+coding still goes to Claude, Codex or OpenCode per `model-routing.md`, and
+`worker: agy` is only for creative human-facing writing or overflow when
+Gemini's 5h **and** 7d weekly quotas are green. Check both 5-hour and 7-day
+weekly limits (and reset countdowns) for Claude and agy in `jarvis status` /
+`jarvis band` before spawning: when Claude is tight and Gemini's 5h or 7d
+quota is amber/red (above all when Jarvis runs on agy), send coding overflow
+to Codex, not agy. The tier turns on one question: *can this brief
 state what done looks like and how to verify it?* If yes, use
 `claude-opus-5-5`. Use `medium` when the brief is tightly fenced and `high`
 when it is substantial. If no, use Codex `gpt-6-astra`. **Never `fable`:**
@@ -155,7 +150,9 @@ handoffs/bin/jarvis spawn handoffs/briefs/<file>.md --after handoffs/merged/<pre
   the user ran `jarvis fable allow` for that brief, and refuses Fable in red
   even when authorized. `--force` never passes the Fable checks. Separately,
   red refuses new top or workhorse Claude work and names the Codex tier to
-  use instead; `--force` can pass that one. See `model-routing.md`.
+  use instead; `--force` can pass that one. Likewise, a fresh red Gemini
+  5h or 7d quota refuses `worker: agy` and names Codex (`--force` passes it,
+  logged). See `model-routing.md`.
 - **The caps.** They are `unlimited` by default, so Opus and the other
   Claude models can be used fully; `jarvis.conf` opts into any of them with a
   whole number. A cap that is set refuses a Claude worker that would pass the
@@ -208,6 +205,8 @@ message. If you've been idle past `JARVIS_IDLE_MIN`, it `/clear`s you first.
 Codex worker starts, so Codex's first-run "Trust this folder?" prompt doesn't
 hold it. So when there's nothing to decide, update `OPEN.md` and
 stop.
+With `JARVIS_PR_POLL_MIN` set, it also wakes you for GitHub PR activity: on a
+`PR …` alert, follow `references/pr-watching.md`.
 
 **On headless** (`Jarvis session: external`) nothing can type into your
 session: the watcher can't wake or `/clear` you, and keeps its alerts.

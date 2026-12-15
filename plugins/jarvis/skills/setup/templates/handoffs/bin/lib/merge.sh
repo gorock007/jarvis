@@ -12,13 +12,24 @@ cmd_read() {
 
 cmd_send() {
   [ $# -ge 2 ] || die "usage: jarvis send <terminal> <text> | jarvis send <terminal> --keys <k,k>"
-  local t=$1 sec=${JARVIS_SEND_CHECK_SEC:-3} before after="" n=0 who st
+  local t=$1 sec=${JARVIS_SEND_CHECK_SEC:-3} before after="" n=0 who st rc
   t=$(run_resolve "$t") || exit 1
   if [ "$2" = --keys ]; then host send "$t" --keys "${3:-}"; return; fi
   # headless: a resumed invocation, acknowledged once its CLI has started; no screen to redraw
   if hl_is "$t"; then host send "$t" "$2" || exit 1; return 0; fi
   before=$(host read "$t" 40 2>/dev/null)
-  host send "$t" "$2" || die "nothing was sent to $t"
+  # a send that failed, said as it is: the managed lead's overlay exits with its own code
+  # (lib/hosts.sh, lib/jarvis_core/lead_cli.py), and 74 means it may have arrived
+  host send "$t" "$2" || { rc=$?
+    lead_host_is "$t" || die "nothing was sent to $t"
+    case $rc in
+      74) echo "jarvis: whether the text reached $t is unknown: its lead supervisor took it but never answered. Look before sending it again: jarvis read $t" >&2 ;;
+      75) echo "jarvis: nothing was sent to $t: the lead's input is held (a handover in flight, or it is busy); try again later" >&2 ;;
+      76) echo "jarvis: nothing was sent to $t: the lead moved to a new generation meanwhile" >&2 ;;
+      69) echo "jarvis: nothing was sent to $t: no lead supervisor runs it" >&2 ;;
+      *) die "nothing was sent to $t" ;;
+    esac
+    exit "$rc"; }
   # whom it reached, so a wrong id shows at once
   st=$(run_get "$t" state)
   if [ "$t" = "$(jarvis_terminal)" ]; then who="Jarvis's own terminal"
@@ -35,3 +46,4 @@ cmd_send() {
   fi
   echo "sent to $t · $who"
 }
+
