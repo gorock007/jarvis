@@ -443,6 +443,7 @@ class TestHTTPServerAndSecurity(unittest.TestCase):
             jarvis_bin=self.fake_jarvis,
             rex_bin=str(self.fake_rex),
             token=self.token,
+            quota_refresh=False,
         )
         self.server = UI.create_server(self.cfg, poll_interval=0.1)
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
@@ -1031,6 +1032,7 @@ class TestCLIAndShutdown(unittest.TestCase):
                     "--transcript", str(t),
                     "--port", "0",
                     "--token", "fixed-cli-tok",
+                    "--no-quota-refresh",
                 ],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -1170,6 +1172,241 @@ class TestXSSSafety(unittest.TestCase):
         self.assertIn("function setDrawerOpen(", html_src)
         self.assertIn('aria-hidden="true"', html_src)
         self.assertIn('ev.key === "Escape"', html_src)
+        # Color-coded context & quota bar markers
+        self.assertIn(".q-bar", html_src)
+        self.assertIn(".q-fill", html_src)
+        self.assertIn(".pill.stale", html_src)
+        self.assertIn("@media (max-width: 760px)", html_src)
+        self.assertIn("function usedBarLevel(", html_src)
+        self.assertIn("function agyRemainingLevel(", html_src)
+        self.assertIn("function renderQuotaBarItem(", html_src)
+        self.assertIn('return "green";', html_src)
+        self.assertIn('return "amber";', html_src)
+        self.assertIn('return "red";', html_src)
+        self.assertIn('<span class="q-bar"><span class="q-fill', html_src)
+
+
+class TestAgyQuotaRefresher(unittest.TestCase):
+    def _make_fake_provider(self, path: Path, log_path: Path, write_quota: bool = False) -> Path:
+        code = (
+            f"#!{sys.executable}\n"
+            "import json, sys, time\n"
+            "from pathlib import Path\n"
+            f"with open({str(log_path)!r}, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        )
+        if write_quota:
+            code += (
+                "home = None\n"
+                "for i, a in enumerate(sys.argv[1:]):\n"
+                "    if a == '--home' and i + 2 < len(sys.argv):\n"
+                "        home = Path(sys.argv[i + 2])\n"
+                "if home is not None:\n"
+                "    home.mkdir(parents=True, exist_ok=True)\n"
+                "    now_s = int(time.time())\n"
+                "    (home / 'agy-quota.tried').write_text(f'{now_s}\\n', encoding='utf-8')\n"
+                "    (home / 'agy-quota.json').write_text(json.dumps({\n"
+                "        'schema': 1,\n"
+                "        'ts': now_s,\n"
+                "        'gemini': {\n"
+                "            'five_hour': {'remaining_pct': 72, 'resets': None},\n"
+                "            'weekly': {'remaining_pct': 81, 'resets': None},\n"
+                "        },\n"
+                "    }) + '\\n', encoding='utf-8')\n"
+            )
+        _write(path, code)
+        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+        return path
+
+    def _read_calls(self, log_path: Path):
+        if not log_path.exists():
+            return []
+        return [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def test_refresher_args_cooldown_config_and_lead_filtering(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            jhome = root / "jhome"
+            jhome.mkdir(parents=True, exist_ok=True)
+            log_path = root / "provider-calls.jsonl"
+            fake_provider = self._make_fake_provider(root / "jarvis-provider.py", log_path, write_quota=False)
+            _write(repo / "handoffs/OPEN.md", "Jarvis session: t1 · agy/gemini-4-neon-high\n")
+
+            mono_now = [1000.0]
+            wall_now = [1_700_000_000.0]
+            cfg = UI.UIConfig(
+                repo_dir=repo,
+                jarvis_home=jhome,
+                quota_refresh=True,
+                provider_bin=fake_provider,
+            )
+            refresher = UI.AgyQuotaRefresher(
+                cfg,
+                clock=lambda: mono_now[0],
+                wall_clock=lambda: wall_now[0],
+            )
+
+            # 1. Skips refresh when claude leads
+            self.assertFalse(refresher.maybe_trigger("claude"))
+            self.assertEqual(self._read_calls(log_path), [])
+
+            # 2. Missing agy-quota.json + agy leads invokes exact provider_bin argv
+            old_env = os.environ.pop("JARVIS_AGY_QUOTA_REFRESH_MIN", None)
+            try:
+                self.assertTrue(refresher.maybe_trigger("agy"))
+                refresher.wait(timeout=5.0)
+                calls = self._read_calls(log_path)
+                self.assertEqual(calls, [["--home", str(jhome.resolve()), "--refresh-agy-quota"]])
+
+                # 3. Respects 60s retry cooldown when agy-quota.tried was not written
+                mono_now[0] += 30.0
+                self.assertFalse(refresher.maybe_trigger("agy"))
+                self.assertEqual(len(self._read_calls(log_path)), 1)
+
+                # 4. After 60s cooldown, stale agy-quota.json triggers again
+                _write(
+                    jhome / "agy-quota.json",
+                    json.dumps({
+                        "schema": 1,
+                        "ts": int(wall_now[0]) - 7200,
+                        "gemini": {"five_hour": {"remaining_pct": 10, "resets": None}, "weekly": None},
+                    }),
+                )
+                mono_now[0] += 31.0
+                self.assertTrue(refresher.maybe_trigger("agy"))
+                refresher.wait(timeout=5.0)
+                self.assertEqual(len(self._read_calls(log_path)), 2)
+
+                # 5. Recent agy-quota.tried (< 15 min) suppresses refresh even after 60s
+                _write(jhome / "agy-quota.tried", f"{int(wall_now[0]) - 60}\n")
+                mono_now[0] += 120.0
+                self.assertFalse(refresher.maybe_trigger("agy"))
+                self.assertEqual(len(self._read_calls(log_path)), 2)
+
+                # 6. Stale agy-quota.tried (>= 15 min) triggers refresh
+                _write(jhome / "agy-quota.tried", f"{int(wall_now[0]) - 1000}\n")
+                self.assertTrue(refresher.maybe_trigger("agy"))
+                refresher.wait(timeout=5.0)
+                self.assertEqual(len(self._read_calls(log_path)), 3)
+
+                # 7. JARVIS_AGY_QUOTA_REFRESH_MIN=0 in jarvis.conf disables refresh
+                _write(repo / "handoffs/jarvis.conf", "JARVIS_AGY_QUOTA_REFRESH_MIN=0\n")
+                mono_now[0] += 120.0
+                self.assertFalse(refresher.maybe_trigger("agy"))
+                self.assertEqual(len(self._read_calls(log_path)), 3)
+
+                # 8. JARVIS_AGY_QUOTA_REFRESH_MIN=0 in env disables refresh when unset in conf
+                _write(repo / "handoffs/jarvis.conf", "# unset\n")
+                os.environ["JARVIS_AGY_QUOTA_REFRESH_MIN"] = "0"
+                self.assertFalse(refresher.maybe_trigger("agy"))
+                self.assertEqual(len(self._read_calls(log_path)), 3)
+            finally:
+                if old_env is not None:
+                    os.environ["JARVIS_AGY_QUOTA_REFRESH_MIN"] = old_env
+                else:
+                    os.environ.pop("JARVIS_AGY_QUOTA_REFRESH_MIN", None)
+
+    def test_live_server_refreshes_stale_quota_and_once_state_never_refreshes(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            jhome = root / "jhome"
+            jhome.mkdir(parents=True, exist_ok=True)
+            bin_dir = repo / "handoffs" / "bin"
+            bin_dir.mkdir(parents=True, exist_ok=True)
+            fake_jarvis = _write(bin_dir / "jarvis", "#!/bin/sh\nexit 0\n")
+            os.chmod(fake_jarvis, os.stat(fake_jarvis).st_mode | stat.S_IXUSR)
+
+            log_path = root / "provider-calls.jsonl"
+            fake_provider = self._make_fake_provider(bin_dir / "jarvis-provider.py", log_path, write_quota=True)
+            _write(repo / "handoffs/OPEN.md", "Jarvis session: t1 · agy/gemini-4-neon-high\n")
+            stale_ts = int(time.time()) - 4 * 86400
+            _write(
+                jhome / "agy-quota.json",
+                json.dumps({
+                    "schema": 1,
+                    "ts": stale_ts,
+                    "gemini": {
+                        "five_hour": {"remaining_pct": 0, "resets": None},
+                        "weekly": {"remaining_pct": 0, "resets": None},
+                    },
+                }),
+            )
+            transcript = _write_jsonl(root / "t.jsonl", [{"step_index": 0, "type": "USER_INPUT", "content": "Hi"}])
+
+            # 1. --once-state must NEVER invoke jarvis-provider.py
+            once_env = {k: v for k, v in os.environ.items() if k != "JARVIS_AGY_QUOTA_REFRESH_MIN"}
+            res = subprocess.run(
+                [
+                    sys.executable, "-I", "-B", str(SCRIPT),
+                    "--repo", str(repo),
+                    "--jarvis-home", str(jhome),
+                    "--jarvis-bin", str(fake_jarvis),
+                    "--transcript", str(transcript),
+                    "--once-state",
+                ],
+                env=once_env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=True,
+            )
+            snap = json.loads(res.stdout)
+            self.assertTrue(snap["quota"]["agy"]["stale"])
+            self.assertEqual(self._read_calls(log_path), [])
+
+            # 2. Live server GET /api/state triggers background refresh and next read sees fresh quota
+            old_env = os.environ.pop("JARVIS_AGY_QUOTA_REFRESH_MIN", None)
+            cfg = UI.UIConfig(
+                repo_dir=repo,
+                port=0,
+                transcript=transcript,
+                jarvis_home=jhome,
+                jarvis_bin=fake_jarvis,
+                provider_bin=fake_provider,
+                token="tok-refresh-test",
+                quota_refresh=True,
+            )
+            srv = UI.create_server(cfg, poll_interval=0.1)
+            th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            th.start()
+            try:
+                conn = HTTPConnection("127.0.0.1", srv.bound_port, timeout=5)
+                try:
+                    conn.request("GET", "/api/state", headers={"X-Jarvis-Token": cfg.token})
+                    resp = conn.getresponse()
+                    self.assertEqual(resp.status, 200)
+                    first = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(first["quota"]["agy"]["stale"])
+                finally:
+                    conn.close()
+
+                srv.quota_refresher.wait(timeout=5.0)
+                self.assertEqual(
+                    self._read_calls(log_path),
+                    [["--home", str(jhome.resolve()), "--refresh-agy-quota"]],
+                )
+
+                conn2 = HTTPConnection("127.0.0.1", srv.bound_port, timeout=5)
+                try:
+                    conn2.request("GET", "/api/state", headers={"X-Jarvis-Token": cfg.token})
+                    resp2 = conn2.getresponse()
+                    self.assertEqual(resp2.status, 200)
+                    second = json.loads(resp2.read().decode("utf-8"))
+                    self.assertFalse(second["quota"]["agy"]["stale"])
+                    self.assertEqual(second["quota"]["agy"]["band"], "green")
+                    self.assertEqual(second["quota"]["agy"]["five_hour"]["remaining_pct"], 72)
+                    self.assertEqual(second["quota"]["agy"]["weekly"]["remaining_pct"], 81)
+                finally:
+                    conn2.close()
+            finally:
+                srv.stop()
+                th.join(timeout=3.0)
+                if old_env is not None:
+                    os.environ["JARVIS_AGY_QUOTA_REFRESH_MIN"] = old_env
+                else:
+                    os.environ.pop("JARVIS_AGY_QUOTA_REFRESH_MIN", None)
 
 
 class TestJarvisUICliAndLead(unittest.TestCase):
@@ -1270,6 +1507,7 @@ class TestJarvisUICliAndLead(unittest.TestCase):
             "HOME": str(root / "home"),
             "JARVIS_HOME": str(root / "jh"),
             "CLAUDE_CONFIG_DIR": str(root / "cc"),
+            "JARVIS_AGY_QUOTA_REFRESH_MIN": "0",
             "PATH": str(bin_dir) + os.pathsep + base_env.get("PATH", ""),
         })
         return repo, base_env, rex_log, codex_log

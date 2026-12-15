@@ -72,6 +72,9 @@ SSE_POLL_SEC = 1.0
 SSE_KEEPALIVE_SEC = 15.0
 AGY_FRESH_MIN = 60
 CLAUDE_FRESH_MIN = 30
+AGY_QUOTA_REFRESH_DEFAULT_MIN = 15
+AGY_QUOTA_REFRESH_RETRY_SEC = 60.0
+AGY_QUOTA_REFRESH_TIMEOUT_SEC = 15
 AGY_CONTEXT_LIMIT = 1_000_000
 CLAUDE_CONTEXT_LIMIT = 200_000
 COOKIE_NAME = "jarvis_ui_token"
@@ -1374,6 +1377,8 @@ class UIConfig:
         token: Optional[str] = None,
         open_rex: bool = False,
         max_messages: int = DEFAULT_MAX_MESSAGES,
+        quota_refresh: bool = True,
+        provider_bin: Optional[Path] = None,
     ) -> None:
         self.repo_dir = repo_dir.resolve()
         self.port = port
@@ -1398,6 +1403,129 @@ class UIConfig:
         self.token = token if token is not None else secrets.token_urlsafe(32)
         self.open_rex = open_rex
         self.max_messages = max_messages
+        self.quota_refresh = bool(quota_refresh)
+        self.provider_bin = (
+            provider_bin.resolve()
+            if provider_bin is not None
+            else (self.jarvis_bin.parent / "jarvis-provider.py")
+        )
+
+
+def resolve_agy_quota_refresh_min(
+    conf: Dict[str, str],
+    env: Optional[Dict[str, str]] = None,
+) -> int:
+    """Resolve JARVIS_AGY_QUOTA_REFRESH_MIN from jarvis.conf/local conf or env (0–1440, default 15)."""
+    env_map = os.environ if env is None else env
+    raw = conf.get("JARVIS_AGY_QUOTA_REFRESH_MIN")
+    if raw is None or raw == "":
+        raw = env_map.get("JARVIS_AGY_QUOTA_REFRESH_MIN")
+    if raw is None or raw == "":
+        return AGY_QUOTA_REFRESH_DEFAULT_MIN
+    s = str(raw).strip()
+    if re.fullmatch(r"[0-9]{1,4}", s) and int(s) <= 1440:
+        return int(s)
+    return AGY_QUOTA_REFRESH_DEFAULT_MIN
+
+
+class AgyQuotaRefresher:
+    """Thread-safe non-blocking background refresher for ~/.jarvis/agy-quota.json."""
+
+    def __init__(
+        self,
+        cfg: UIConfig,
+        retry_sec: float = AGY_QUOTA_REFRESH_RETRY_SEC,
+        timeout_sec: int = AGY_QUOTA_REFRESH_TIMEOUT_SEC,
+        clock=time.monotonic,
+        wall_clock=time.time,
+    ) -> None:
+        self.cfg = cfg
+        self.retry_sec = retry_sec
+        self.timeout_sec = timeout_sec
+        self.clock = clock
+        self.wall_clock = wall_clock
+        self._lock = threading.Lock()
+        self._running = False
+        self._last_attempt: Optional[float] = None
+        self._thread: Optional[threading.Thread] = None
+
+    def _tried_is_recent(self, refresh_min: int, now_s: int) -> bool:
+        tried_path = self.cfg.jarvis_home / "agy-quota.tried"
+        try:
+            lines = tried_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            first = lines[0].strip() if lines else ""
+        except OSError:
+            return False
+        if not re.fullmatch(r"[0-9]+", first):
+            return False
+        tried_ts = int(first)
+        return tried_ts <= now_s and (now_s - tried_ts) < refresh_min * 60
+
+    def maybe_trigger(
+        self,
+        lead_agent: str,
+        conf: Optional[Dict[str, str]] = None,
+    ) -> bool:
+        """Spawn a background refresh when agy leads and a refresh is due. Never blocks."""
+        if not self.cfg.quota_refresh:
+            return False
+        if (lead_agent or "").lower() != "agy":
+            return False
+        provider_bin = self.cfg.provider_bin
+        if provider_bin is None or not provider_bin.is_file():
+            return False
+
+        conf_map = parse_conf(self.cfg.repo_dir) if conf is None else conf
+        refresh_min = resolve_agy_quota_refresh_min(conf_map)
+        if refresh_min <= 0:
+            return False
+
+        now_s = int(self.wall_clock())
+        if self._tried_is_recent(refresh_min, now_s):
+            return False
+
+        with self._lock:
+            if self._running:
+                return False
+            now_m = self.clock()
+            if self._last_attempt is not None and (now_m - self._last_attempt) < self.retry_sec:
+                return False
+            self._running = True
+            self._last_attempt = now_m
+            cmd = [
+                sys.executable,
+                "-I",
+                "-B",
+                str(provider_bin),
+                "--home",
+                str(self.cfg.jarvis_home),
+                "--refresh-agy-quota",
+            ]
+            t = threading.Thread(target=self._run, args=(cmd,), daemon=True)
+            self._thread = t
+            t.start()
+            return True
+
+    def _run(self, cmd: List[str]) -> None:
+        try:
+            subprocess.run(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=self.timeout_sec,
+            )
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+        finally:
+            with self._lock:
+                self._running = False
+
+    def wait(self, timeout: float = 5.0) -> None:
+        """Wait for the most recently spawned refresh thread (for deterministic tests)."""
+        with self._lock:
+            t = self._thread
+        if t is not None:
+            t.join(timeout=timeout)
 
 
 def build_state(cfg: UIConfig) -> Dict[str, Any]:
@@ -1681,19 +1809,50 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .pill.green { color: var(--green); background: var(--green-bg); border-color: transparent; }
   .pill.amber { color: var(--amber); background: var(--amber-bg); border-color: transparent; }
   .pill.red { color: var(--red); background: var(--red-bg); border-color: transparent; }
-  .ctx-bar {
-    width: 34px;
-    height: 4px;
-    border-radius: 99px;
-    background: var(--border-strong);
-    overflow: hidden;
+  .pill.stale {
+    color: var(--ink-soft);
+    background: var(--subtle);
+    border-color: var(--border);
+    opacity: 0.78;
   }
-  .ctx-fill {
+  .ctx-bar, .q-bar {
+    display: inline-flex;
+    width: 34px;
+    height: 5px;
+    border-radius: 99px;
+    background: rgba(127, 127, 127, 0.22);
+    overflow: hidden;
+    flex: 0 0 auto;
+  }
+  .q-bar { width: 28px; }
+  .ctx-fill, .q-fill {
+    display: block;
     height: 100%;
     background: var(--ink-muted);
     border-radius: 99px;
-    transition: width 0.25s ease;
+    transition: width 0.25s ease, background-color 0.2s ease;
   }
+  .ctx-fill.green, .q-fill.green { background: var(--green); }
+  .ctx-fill.amber, .q-fill.amber { background: var(--amber); }
+  .ctx-fill.red, .q-fill.red { background: var(--red); }
+  .q-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .q-item.green { color: var(--green); }
+  .q-item.amber { color: var(--amber); }
+  .q-item.red { color: var(--red); }
+  .q-sep {
+    color: var(--ink-soft);
+    opacity: 0.65;
+  }
+  .q-stale {
+    color: var(--ink-soft);
+    font-size: 11px;
+  }
+  .pill.stale .q-item { color: var(--ink-soft); }
+  .pill.stale .q-fill { background: var(--ink-soft); }
 
   .btn-icon {
     display: inline-flex;
@@ -2381,6 +2540,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
     .topbar { padding: 0 10px; gap: 8px; }
     .top-left, .top-right { gap: 6px; }
     #leadBadge { max-width: 140px; }
+    .pill { padding: 2px 7px; gap: 5px; }
+  }
+  @media (max-width: 760px) {
     .pill.hide-sm { display: none; }
   }
   @media (max-width: 640px) {
@@ -2831,6 +2993,66 @@ INDEX_HTML = r"""<!DOCTYPE html>
     el.connDot.title = state === "live" ? "Connected (live)" : (state === "reconnecting" ? "Reconnecting…" : "Disconnected");
   }
 
+  function clampPct(n) {
+    const v = Number(n);
+    if (!isFinite(v)) return 0;
+    return Math.max(0, Math.min(100, Math.round(v)));
+  }
+
+  function usedBarLevel(pct) {
+    if (pct >= 75) return "red";
+    if (pct >= 50) return "amber";
+    return "green";
+  }
+
+  function agyRemainingLevel(pct, windowKind) {
+    if (windowKind === "7d") {
+      if (pct <= 15) return "red";
+      if (pct <= 40) return "amber";
+      return "green";
+    }
+    if (pct <= 20) return "red";
+    if (pct <= 50) return "amber";
+    return "green";
+  }
+
+  function worstLevel(levels) {
+    const rank = { green: 1, amber: 2, red: 3 };
+    let best = "";
+    for (let i = 0; i < levels.length; i++) {
+      const lv = levels[i];
+      if (rank[lv] && (!best || rank[lv] > rank[best])) best = lv;
+    }
+    return best;
+  }
+
+  function fmtAgeMin(ageMin) {
+    if (ageMin == null || !isFinite(Number(ageMin))) return "";
+    const m = Math.max(0, Math.floor(Number(ageMin)));
+    if (m < 1) return "<1m ago";
+    if (m < 60) return m + "m ago";
+    if (m < 1440) {
+      const h = Math.floor(m / 60);
+      const rem = m % 60;
+      return rem ? (h + "h " + rem + "m ago") : (h + "h ago");
+    }
+    const d = Math.floor(m / 1440);
+    const h = Math.floor((m % 1440) / 60);
+    return h ? (d + "d " + h + "h ago") : (d + "d ago");
+  }
+
+  function renderQuotaBarItem(label, pct, suffix, level) {
+    const p = clampPct(pct);
+    const cls = (level === "green" || level === "amber" || level === "red") ? level : "";
+    return (
+      '<span class="q-item' + (cls ? " " + cls : "") + '">' +
+        "<span>" + escapeHtml(label) + "</span>" +
+        '<span class="q-bar"><span class="q-fill' + (cls ? " " + cls : "") + '" style="width:' + p + '%"></span></span>' +
+        "<span>" + escapeHtml(String(p) + (suffix || "%")) + "</span>" +
+      "</span>"
+    );
+  }
+
   function renderHeader(st) {
     const repo = (st.repo && st.repo.name) || "Jarvis";
     el.repoName.textContent = repo;
@@ -2847,30 +3069,93 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
     const ctx = st.context || {};
     if (ctx.used_tokens != null && ctx.limit_tokens) {
-      const pct = Math.min(100, Math.round((ctx.used_tokens / ctx.limit_tokens) * 100));
+      const pct = clampPct((ctx.used_tokens / ctx.limit_tokens) * 100);
+      const ctxLevel = usedBarLevel(pct);
       el.ctxText.textContent = fmtTokens(ctx.used_tokens) + " / " + fmtTokens(ctx.limit_tokens) + " · " + pct + "%";
       el.ctxFill.style.width = pct + "%";
-      el.ctxBadge.classList.remove("hidden");
+      el.ctxFill.className = "ctx-fill " + ctxLevel;
+      el.ctxBadge.className = "pill mono hide-sm " + ctxLevel;
+      el.ctxBadge.title =
+        "Context: " + Number(ctx.used_tokens).toLocaleString() +
+        " / " + Number(ctx.limit_tokens).toLocaleString() +
+        " tokens (" + pct + "%)";
     } else {
-      el.ctxBadge.classList.add("hidden");
+      el.ctxBadge.className = "pill mono hide-sm hidden";
+      el.ctxFill.className = "ctx-fill";
+      el.ctxFill.style.width = "0%";
+      el.ctxBadge.title = "";
     }
 
     // Quota badge
     const q = st.quota || {};
     el.quotaBadge.className = "pill mono hide-sm";
+    el.quotaBadge.title = "";
     if (lead.agent === "agy" && q.agy) {
-      const bits = [];
-      if (q.agy.five_hour) bits.push("5h " + q.agy.five_hour.remaining_pct + "%");
-      if (q.agy.weekly) bits.push("7d " + q.agy.weekly.remaining_pct + "%");
-      el.quotaBadge.textContent = "quota " + bits.join(" · ") + (q.agy.stale ? " (stale)" : "");
-      if (q.agy.band) el.quotaBadge.classList.add(q.agy.band);
+      const items = [];
+      const levels = [];
+      const tipParts = [];
+      if (q.agy.five_hour) {
+        const p5 = clampPct(q.agy.five_hour.remaining_pct);
+        const l5 = agyRemainingLevel(p5, "5h");
+        items.push(renderQuotaBarItem("5h", p5, "%", l5));
+        levels.push(l5);
+        tipParts.push("5h: " + p5 + "% left" + (q.agy.five_hour.resets ? " (resets " + q.agy.five_hour.resets + ")" : ""));
+      }
+      if (q.agy.weekly) {
+        const p7 = clampPct(q.agy.weekly.remaining_pct);
+        const l7 = agyRemainingLevel(p7, "7d");
+        items.push(renderQuotaBarItem("7d", p7, "%", l7));
+        levels.push(l7);
+        tipParts.push("7d: " + p7 + "% left" + (q.agy.weekly.resets ? " (resets " + q.agy.weekly.resets + ")" : ""));
+      }
+      const staleSuffix = q.agy.stale ? '<span class="q-stale">(stale)</span>' : "";
+      el.quotaBadge.innerHTML = items.join('<span class="q-sep">·</span>') + staleSuffix;
+      if (q.agy.stale) {
+        el.quotaBadge.classList.add("stale");
+      } else {
+        const badgeBand = (q.agy.band === "green" || q.agy.band === "amber" || q.agy.band === "red")
+          ? q.agy.band
+          : worstLevel(levels);
+        if (badgeBand) el.quotaBadge.classList.add(badgeBand);
+      }
+      const ageStr = fmtAgeMin(q.agy.age_min);
+      const head = "Agy quota" + (ageStr ? " (" + ageStr + (q.agy.stale ? ", stale" : "") + ")" : (q.agy.stale ? " (stale)" : ""));
+      el.quotaBadge.title = tipParts.length ? (head + " — " + tipParts.join(" · ")) : head;
     } else if (q.claude) {
-      el.quotaBadge.textContent = "5h " + q.claude.five_hour_used_pct + "% used" + (q.claude.stale ? " (stale)" : "");
-      if (lead.usage_band) el.quotaBadge.classList.add(lead.usage_band);
+      const items = [];
+      const levels = [];
+      const tipParts = [];
+      const p5 = clampPct(q.claude.five_hour_used_pct);
+      const l5 = usedBarLevel(p5);
+      items.push(renderQuotaBarItem("5h", p5, "% used", l5));
+      levels.push(l5);
+      tipParts.push("5h: " + p5 + "% used");
+      if (q.claude.seven_day_used_pct != null) {
+        const p7 = clampPct(q.claude.seven_day_used_pct);
+        const l7 = usedBarLevel(p7);
+        items.push(renderQuotaBarItem("7d", p7, "% used", l7));
+        levels.push(l7);
+        tipParts.push("7d: " + p7 + "% used");
+      }
+      const staleSuffix = q.claude.stale ? '<span class="q-stale">(stale)</span>' : "";
+      el.quotaBadge.innerHTML = items.join('<span class="q-sep">·</span>') + staleSuffix;
+      if (q.claude.stale) {
+        el.quotaBadge.classList.add("stale");
+      } else {
+        const badgeBand = worstLevel(levels);
+        if (badgeBand) el.quotaBadge.classList.add(badgeBand);
+      }
+      const ageStr = fmtAgeMin(q.claude.age_min);
+      const head = "Claude usage" + (ageStr ? " (" + ageStr + (q.claude.stale ? ", stale" : "") + ")" : (q.claude.stale ? " (stale)" : ""));
+      el.quotaBadge.title = head + " — " + tipParts.join(" · ");
     } else if (lead.usage_band) {
       el.quotaBadge.textContent = lead.usage_band;
-      el.quotaBadge.classList.add(lead.usage_band);
+      if (lead.usage_band === "green" || lead.usage_band === "amber" || lead.usage_band === "red") {
+        el.quotaBadge.classList.add(lead.usage_band);
+      }
+      if (lead.usage_band_raw) el.quotaBadge.title = "Usage band: " + lead.usage_band_raw;
     } else {
+      el.quotaBadge.textContent = "";
       el.quotaBadge.classList.add("hidden");
     }
 
@@ -3705,10 +3990,30 @@ class JarvisUIServer(ThreadingHTTPServer):
         self.cfg = cfg
         self.poll_interval = poll_interval
         self.shutdown_event = threading.Event()
+        self.quota_refresher = AgyQuotaRefresher(cfg)
         super().__init__(("127.0.0.1", cfg.port), JarvisUIHandler)
         self.bound_port = int(self.server_address[1])
         self.origin = f"http://127.0.0.1:{self.bound_port}"
         self.url = f"{self.origin}/?token={cfg.token}"
+
+    def build_live_state(self) -> Dict[str, Any]:
+        state = build_state(self.cfg)
+        lead_agent = str((state.get("lead") or {}).get("agent") or "")
+        self.quota_refresher.maybe_trigger(lead_agent=lead_agent)
+        return state
+
+    def maybe_refresh_quota(self) -> bool:
+        if not self.cfg.quota_refresh:
+            return False
+        open_info = parse_open_md(self.cfg.repo_dir / "handoffs" / "OPEN.md")
+        lead_owner = read_lead_owner(self.cfg.repo_dir)
+        conf = parse_conf(self.cfg.repo_dir)
+        lead_agent = (
+            str(lead_owner.get("agent") or "")
+            or open_info["agent"]
+            or conf.get("JARVIS_LEAD_AGENT", "")
+        )
+        return self.quota_refresher.maybe_trigger(lead_agent=lead_agent, conf=conf)
 
     def stop(self) -> None:
         self.shutdown_event.set()
@@ -3816,7 +4121,7 @@ class JarvisUIHandler(BaseHTTPRequestHandler):
             if not self._is_authenticated():
                 self._send_json(403, {"error": "forbidden"})
                 return
-            state = build_state(self.server.cfg)  # type: ignore[attr-defined]
+            state = self.server.build_live_state()  # type: ignore[attr-defined]
             self._send_json(200, state)
             return
 
@@ -4122,7 +4427,7 @@ class JarvisUIHandler(BaseHTTPRequestHandler):
 
         try:
             last_fp = state_fingerprint(srv.cfg)
-            data = json.dumps(build_state(srv.cfg), ensure_ascii=False)
+            data = json.dumps(srv.build_live_state(), ensure_ascii=False)
             self.wfile.write(f"event: state\ndata: {data}\n\n".encode("utf-8"))
             self.wfile.flush()
             last_sent = time.monotonic()
@@ -4132,11 +4437,12 @@ class JarvisUIHandler(BaseHTTPRequestHandler):
                 now_m = time.monotonic()
                 if fp != last_fp:
                     last_fp = fp
-                    data = json.dumps(build_state(srv.cfg), ensure_ascii=False)
+                    data = json.dumps(srv.build_live_state(), ensure_ascii=False)
                     self.wfile.write(f"event: state\ndata: {data}\n\n".encode("utf-8"))
                     self.wfile.flush()
                     last_sent = now_m
                 elif now_m - last_sent >= SSE_KEEPALIVE_SEC:
+                    srv.maybe_refresh_quota()
                     self.wfile.write(b": keepalive\n\n")
                     self.wfile.flush()
                     last_sent = now_m
@@ -4240,6 +4546,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--open-rex", action="store_true", help="Open UI in Rex's WebKit browser pane after binding")
     p.add_argument("--once-state", action="store_true", help="Print JSON state snapshot once and exit")
     p.add_argument("--max-messages", type=int, default=DEFAULT_MAX_MESSAGES, help="Max chat messages returned")
+    p.add_argument("--no-quota-refresh", action="store_true", help="Disable automatic background agy quota refresh")
     return p.parse_args(argv)
 
 
@@ -4256,6 +4563,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         token=args.token,
         open_rex=args.open_rex,
         max_messages=args.max_messages,
+        quota_refresh=not args.no_quota_refresh,
     )
 
     if args.once_state:
