@@ -78,8 +78,14 @@ jobs:
       - name: Install packages (macOS)
         if: runner.os == 'macOS'
         run: brew install jq tmux shellcheck
+      # one child suite per CPU: the default 8 at once on a 3-CPU macOS runner starves the
+      # suites' timing checks (kill grace, stall alerts, read budgets) into failing at random
       - name: selftest
-        run: ${{ matrix.bash }} eval/selftest.sh
+        run: |
+          SELFTEST_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
+          export SELFTEST_JOBS
+          echo "SELFTEST_JOBS=$SELFTEST_JOBS"
+          ${{ matrix.bash }} eval/selftest.sh
 
   suites:
     name: suites (${{ matrix.os }})

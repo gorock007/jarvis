@@ -99,10 +99,12 @@ gone: codex gpt-5.6-terra — still mapped to light in jarvis.conf; accept a rep
 
     # the refresh from status: in the background, never waited on, at most every N hours
     printf 'gemini-6-neon-high\tx\n' > "$md/agy.ids"
-    printf '#!/bin/sh\n[ "$1" = models ] || exit 2\nsleep 3\necho ran >> "$MD/agy.bg"\ncat "$MD/agy.ids"\n' > "$md/agy"; chmod +x "$md/agy"
+    # the fake CLI takes 8 s: status returning before it has written agy.bg is what shows it didn't wait
+    # (a 3 s bound on status itself failed on loaded macOS runners, where status alone can take that long)
+    printf '#!/bin/sh\n[ "$1" = models ] || exit 2\nsleep 8\necho ran >> "$MD/agy.bg"\ncat "$MD/agy.ids"\n' > "$md/agy"; chmod +x "$md/agy"
     rm -f handoffs/.jarvis/models.checked; s=$(date +%s)
     out=$(JARVIS_MODELS_REFRESH_H=24 $J status 2>&1); rc=$?
-    [ $rc = 0 ] && [ $(( $(date +%s) - s )) -lt 3 ] && [ -f handoffs/.jarvis/models.checked ]; check "status starts a refresh and doesn't wait for it" $?
+    [ $rc = 0 ] && [ ! -f "$md/agy.bg" ] && [ $(( $(date +%s) - s )) -lt 8 ] && [ -f handoffs/.jarvis/models.checked ]; check "status starts a refresh and doesn't wait for it" $?
     i=0; while [ $i -lt 100 ] && { [ ! -f "$md/agy.bg" ] || [ -d handoffs/.jarvis/models.lock ] || ! grep -q gemini-6-neon-high handoffs/.jarvis/models.seen; }; do sleep 0.2; i=$((i + 1)); done
     grep -q "gemini-6-neon-high$(printf '\t')new" handoffs/.jarvis/models.seen \
       && JARVIS_MODELS_REFRESH_H=24 $J status 2>&1 | grep -qx 'models: 4 new, 5 gone — jarvis models check'; check "…which records the new id for the next status" $?

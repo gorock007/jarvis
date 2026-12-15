@@ -1329,11 +1329,29 @@ class Verify:
 
     def supervise(self, argv, env, log, marker, b):
         """(exit code, ok | timeout | queue | nolease, seconds run) of one check in its own process group."""
-        with open(log, "wb") as out:
-            p = subprocess.Popen(argv, cwd=self.tree, env=env, stdin=subprocess.DEVNULL, stdout=out,
-                                 stderr=subprocess.STDOUT, start_new_session=True)
-        self.child = (p, p.pid)
-        self.save_owner(phase="check %d" % b["n"], pgid=p.pid, pgid_start=lstart_of(p.pid))
+        # The check waits at a gate (a sh that reads one line from a pipe, then execs it) until its
+        # group is in the owner record: a verifier killed before that (KILL can't be caught) would leave
+        # its watchdog no group to stop, and the check running. If the verifier dies first, the gate
+        # reads EOF and the check never starts. exec keeps the PID, so the group and start time hold.
+        gate_r, gate_w = os.pipe()
+        gate = ["/bin/sh", "-c", 'read -r _ <&%d || exit 125; exec %d<&-; exec "$@"' % (gate_r, gate_r),
+                "jarvis-verify-gate"]
+        try:
+            with open(log, "wb") as out:
+                p = subprocess.Popen(gate + list(argv), cwd=self.tree, env=env, stdin=subprocess.DEVNULL,
+                                     stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+                                     pass_fds=(gate_r,))
+        except BaseException:
+            os.close(gate_w)
+            raise
+        finally:
+            os.close(gate_r)
+        try:
+            self.child = (p, p.pid)
+            self.save_owner(phase="check %d" % b["n"], pgid=p.pid, pgid_start=lstart_of(p.pid))
+            os.write(gate_w, b"go\n")
+        finally:
+            os.close(gate_w)
         started = None
         queue_limit = time.time() + self.a.lock_wait + 30
         while True:
