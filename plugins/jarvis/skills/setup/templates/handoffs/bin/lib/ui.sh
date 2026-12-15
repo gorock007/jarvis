@@ -1,9 +1,9 @@
 # shellcheck shell=bash
 # Sourced by bin/jarvis; not run on its own.
 
-# Local web chat UI (jarvis-ui.py): background lifecycle under $STATE/ui.{pid,url,log}
+# Local web chat UI (jarvis-ui.py): background lifecycle under $STATE/ui.{pid,url,log,block}
 # with 0600 permissions (ui.url holds the secret auth token), PID+start-time verification
-# via lib/runs.sh's lstart_of/same_proc, and fail-open Rex browser pane opening.
+# via lib/runs.sh's lstart_of/same_proc, and fail-open Rex browser pane opening & auto-zoom.
 
 UI_PID=""
 UI_START=""
@@ -38,18 +38,108 @@ ui_port_from_url() { # $1 = url -> prints port digits only (never echoes the sec
   esac
 }
 
-ui_open_in_rex() { # $1 = url; non-fatal warning on failure
-  local url=$1 out="" rc=0
+_ui_rex() { # run rex via $JARVIS_REX_BIN, rex_cli, or rex on PATH
   if [ -n "${JARVIS_REX_BIN:-}" ]; then
-    out=$("$JARVIS_REX_BIN" "do" leaf_browser "url=$url" 2>&1) || rc=$?
+    "$JARVIS_REX_BIN" "$@"
   elif type rex_cli >/dev/null 2>&1; then
-    out=$(rex_cli "do" leaf_browser "url=$url" 2>&1) || rc=$?
+    rex_cli "$@"
   else
-    out=$(rex "do" leaf_browser "url=$url" 2>&1) || rc=$?
+    rex "$@"
   fi
+}
+
+_ui_rex_blocks_query() { # $1 = browsers|has|new_browser, $2 = optional arg; reads JSON on stdin
+  local mode=$1 arg=${2:-}
+  if have python3; then
+    python3 -I -B -c '
+import json, sys
+mode = sys.argv[1]
+arg = sys.argv[2] if len(sys.argv) > 2 else ""
+try:
+    data = json.loads(sys.stdin.read())
+except Exception:
+    sys.exit(1)
+if not isinstance(data, dict) or not isinstance(data.get("blocks"), list):
+    sys.exit(1)
+blocks = data["blocks"]
+if mode == "has":
+    found = any(isinstance(b, dict) and b.get("block_id") == arg for b in blocks)
+    sys.exit(0 if found else 1)
+browsers = [
+    b["block_id"] for b in blocks
+    if isinstance(b, dict) and b.get("label") == "browser"
+    and isinstance(b.get("block_id"), str) and b["block_id"]
+]
+if mode == "browsers":
+    if browsers:
+        sys.stdout.write("\n".join(browsers) + "\n")
+    sys.exit(0)
+if mode == "new_browser":
+    before = {line for line in arg.splitlines() if line}
+    for bid in reversed(browsers):
+        if bid not in before:
+            sys.stdout.write(bid + "\n")
+            sys.exit(0)
+    sys.exit(1)
+sys.exit(1)
+' "$mode" "$arg"
+    return $?
+  fi
+  if have jq; then
+    case "$mode" in
+      has)
+        jq -e --arg id "$arg" '(.blocks | type == "array") and any(.blocks[]; (.block_id // "") == $id)' >/dev/null ;;
+      browsers)
+        jq -r 'if (.blocks | type) == "array" then ([.blocks[] | select(.label == "browser" and (.block_id | type == "string") and (.block_id | length > 0)) | .block_id] | join("\n")) else error("bad") end' ;;
+      new_browser)
+        jq -er --arg before "$arg" '
+          if (.blocks | type) != "array" then error("bad") else
+            ($before | split("\n") | map(select(length > 0))) as $b |
+            [.blocks[] | select(.label == "browser" and (.block_id | type == "string") and (.block_id | length > 0) and (($b | index(.block_id)) | not)) | .block_id] |
+            if length > 0 then last else empty end
+          end' ;;
+      *) return 1 ;;
+    esac
+    return $?
+  fi
+  return 1
+}
+
+ui_open_in_rex() { # $1 = url; reuse/zoom existing browser block or open + zoom new one (fail-open)
+  local url=$1 out="" rc=0 blocks_json="" saved_blk="" before_blks="" have_ls=0 new_blk="" n=0
+  blocks_json=$(_ui_rex block ls --json 2>/dev/null) || blocks_json=""
+  if [ -n "$blocks_json" ] && before_blks=$(printf '%s' "$blocks_json" | _ui_rex_blocks_query browsers 2>/dev/null); then
+    have_ls=1
+    if [ -f "$STATE/ui.block" ]; then
+      saved_blk=$(head -n 1 "$STATE/ui.block" 2>/dev/null | tr -d '[:space:]')
+      if [ -n "$saved_blk" ] && printf '%s' "$blocks_json" | _ui_rex_blocks_query has "$saved_blk" >/dev/null 2>&1; then
+        if _ui_rex focus "$saved_blk" >/dev/null 2>&1; then
+          _ui_rex zoom "$saved_blk" --on >/dev/null 2>&1 || true
+          return 0
+        fi
+      fi
+      rm -f "$STATE/ui.block" 2>/dev/null || true
+    fi
+  fi
+
+  out=$(_ui_rex "do" leaf_browser "url=$url" 2>&1) || rc=$?
   if [ "$rc" != 0 ]; then
     echo "jarvis ui: warning: failed to open in Rex (${out:-exit $rc})" >&2
     return 1
+  fi
+
+  if [ "$have_ls" = 1 ]; then
+    while [ "$n" -lt 15 ]; do
+      blocks_json=$(_ui_rex block ls --json 2>/dev/null) || break
+      new_blk=$(printf '%s' "$blocks_json" | _ui_rex_blocks_query new_browser "$before_blks" 2>/dev/null || true)
+      if [ -n "$new_blk" ]; then
+        ( umask 077; mkdir -p "$STATE" && printf '%s\n' "$new_blk" > "$STATE/ui.block" && chmod 600 "$STATE/ui.block" ) 2>/dev/null || true
+        _ui_rex zoom "$new_blk" --on >/dev/null 2>&1 || true
+        break
+      fi
+      n=$((n + 1))
+      [ "$n" -lt 15 ] && sleep 0.1
+    done
   fi
   return 0
 }
@@ -70,7 +160,7 @@ ui_start_bg() { # $1 = no_open (0 or 1, default 0)
 
   (
     umask 077
-    mkdir -p "$STATE" && rm -f "$STATE/ui.pid" "$STATE/ui.url" "$STATE/ui.log"
+    mkdir -p "$STATE" && rm -f "$STATE/ui.pid" "$STATE/ui.url" "$STATE/ui.log" "$STATE/ui.block"
   ) || {
     echo "jarvis ui: can't prepare $STATE" >&2
     return 1
@@ -174,11 +264,11 @@ ui_stop() {
       echo "jarvis ui: pid $UI_PID did not exit within 3s" >&2
       return 1
     fi
-    rm -f "$STATE/ui.pid" "$STATE/ui.url"
+    rm -f "$STATE/ui.pid" "$STATE/ui.url" "$STATE/ui.block"
     echo "jarvis ui: stopped"
     return 0
   fi
-  rm -f "$STATE/ui.pid" "$STATE/ui.url"
+  rm -f "$STATE/ui.pid" "$STATE/ui.url" "$STATE/ui.block"
   echo "jarvis ui: not running"
   return 0
 }

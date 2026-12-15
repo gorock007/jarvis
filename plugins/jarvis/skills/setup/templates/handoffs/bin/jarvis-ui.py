@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import html as html_mod
+from html.parser import HTMLParser
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -40,6 +41,33 @@ MAX_SEND_BYTES = 16384
 MAX_BODY_BYTES = 65536
 SEND_TIMEOUT_SEC = 15
 REX_TIMEOUT_SEC = 10
+TERMINAL_CAPTURE_TIMEOUT_SEC = 5
+TERMINAL_MAX_LINES = 250
+ALLOWED_SEND_KEYS = frozenset({"enter", "esc", "ctrl+c", "up", "down", "tab", "shift+tab"})
+_DROP_CONTENT_TAGS = frozenset({"script", "style"})
+_ALLOWED_STYLE_PROPS = frozenset({
+    "color",
+    "background-color",
+    "font-weight",
+    "font-style",
+    "text-decoration",
+    "white-space",
+    "font-family",
+})
+_UNSAFE_STYLE_TOKENS = (
+    "url(",
+    "expression(",
+    "javascript:",
+    "@import",
+    ";",
+    "<",
+    ">",
+    '"',
+    "'",
+    "\\",
+    "/*",
+    "*/",
+)
 SSE_POLL_SEC = 1.0
 SSE_KEEPALIVE_SEC = 15.0
 AGY_FRESH_MIN = 60
@@ -1102,6 +1130,172 @@ def render_markdown_safe(text: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Strict HTML sanitizer for `rex capture --format=html`
+# ---------------------------------------------------------------------------
+
+def _sanitize_style(raw_style: str) -> str:
+    if not raw_style:
+        return ""
+    safe_parts: List[str] = []
+    for decl in raw_style.split(";"):
+        decl = decl.strip()
+        if not decl or ":" not in decl:
+            continue
+        prop, val = decl.split(":", 1)
+        prop_clean = prop.strip().lower()
+        val_clean = val.strip()
+        if prop_clean not in _ALLOWED_STYLE_PROPS or not val_clean:
+            continue
+        val_low = val_clean.lower()
+        if any(tok in val_low for tok in _UNSAFE_STYLE_TOKENS):
+            continue
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in val_clean):
+            continue
+        safe_parts.append(f"{prop_clean}: {val_clean}")
+    return "; ".join(safe_parts)
+
+
+class _TerminalHTMLSanitizer(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._drop_depth = 0
+        self._open_stack: List[Tuple[str, str]] = []
+        # Each line: [start_stack_copy, parts_list, sep_after, has_content]
+        self._lines: List[List[Any]] = [[[], [], "", False]]
+        self._pending_div_break = False
+
+    def _flush_pending_break(self) -> None:
+        if self._pending_div_break:
+            self._pending_div_break = False
+            self._lines.append([list(self._open_stack), [], "", False])
+
+    def _emit_open(self, tag: str, rendered: str) -> None:
+        self._flush_pending_break()
+        self._lines[-1][1].append(rendered)
+        self._lines[-1][3] = True
+        self._open_stack.append((tag, rendered))
+
+    def _emit_close_until(self, tag: str) -> None:
+        idx = -1
+        for i in range(len(self._open_stack) - 1, -1, -1):
+            if self._open_stack[i][0] == tag:
+                idx = i
+                break
+        if idx == -1:
+            return
+        while len(self._open_stack) > idx:
+            popped_tag, _ = self._open_stack.pop()
+            self._lines[-1][1].append(f"</{popped_tag}>")
+        if tag == "div":
+            self._pending_div_break = True
+
+    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        t = tag.lower()
+        if t in _DROP_CONTENT_TAGS:
+            self._drop_depth += 1
+            return
+        if self._drop_depth > 0:
+            return
+        if t == "br":
+            self._flush_pending_break()
+            self._lines[-1][2] = "<br>"
+            self._lines.append([list(self._open_stack), [], "", False])
+            return
+        if t not in ("div", "span"):
+            return
+        clean_style = ""
+        for k, v in attrs:
+            if k.lower() == "style" and v is not None:
+                clean_style = _sanitize_style(v)
+                break
+        if clean_style:
+            rendered = f'<{t} style="{html_mod.escape(clean_style, quote=True)}">'
+        else:
+            rendered = f"<{t}>"
+        self._emit_open(t, rendered)
+
+    def handle_startendtag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        t = tag.lower()
+        if t in _DROP_CONTENT_TAGS:
+            return
+        if self._drop_depth > 0:
+            return
+        if t == "br":
+            self._flush_pending_break()
+            self._lines[-1][2] = "<br>"
+            self._lines.append([list(self._open_stack), [], "", False])
+            return
+        if t in ("div", "span"):
+            self.handle_starttag(t, attrs)
+            self.handle_endtag(t)
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in _DROP_CONTENT_TAGS:
+            if self._drop_depth > 0:
+                self._drop_depth -= 1
+            return
+        if self._drop_depth > 0:
+            return
+        if t in ("div", "span"):
+            self._emit_close_until(t)
+
+    def handle_data(self, data: str) -> None:
+        if self._drop_depth > 0 or not data:
+            return
+        normalized = data.replace("\r\n", "\n").replace("\r", "\n")
+        if self._pending_div_break:
+            if normalized.startswith("\n"):
+                self._pending_div_break = False
+            else:
+                self._flush_pending_break()
+        chunks = normalized.split("\n")
+        for i, chunk in enumerate(chunks):
+            if i > 0:
+                self._lines[-1][2] = "\n"
+                self._lines.append([list(self._open_stack), [], "", False])
+            if chunk:
+                self._lines[-1][1].append(html_mod.escape(chunk, quote=True))
+                self._lines[-1][3] = True
+
+    def finish(self, max_lines: int) -> str:
+        while self._open_stack:
+            popped_tag, _ = self._open_stack.pop()
+            self._lines[-1][1].append(f"</{popped_tag}>")
+
+        lines = self._lines
+        if len(lines) > 1 and not lines[-1][3]:
+            tail_parts = lines[-1][1]
+            lines.pop()
+            lines[-1][1].extend(tail_parts)
+            lines[-1][2] = ""
+
+        if max_lines > 0 and len(lines) > max_lines:
+            kept = lines[-max_lines:]
+            prefix = "".join(rendered for _, rendered in kept[0][0])
+        else:
+            kept = lines
+            prefix = ""
+
+        out_chunks: List[str] = [prefix] if prefix else []
+        for idx, entry in enumerate(kept):
+            out_chunks.extend(entry[1])
+            if idx < len(kept) - 1 and entry[2]:
+                out_chunks.append(entry[2])
+        return "".join(out_chunks)
+
+
+def sanitize_terminal_html(raw: str, max_lines: int = TERMINAL_MAX_LINES) -> str:
+    """Allow only div/span/br + safe inline style props, dropping scripts/events, capped to tail max_lines."""
+    if not raw:
+        return ""
+    parser = _TerminalHTMLSanitizer()
+    parser.feed(raw)
+    parser.close()
+    return parser.finish(max_lines=max_lines)
+
+
+# ---------------------------------------------------------------------------
 # State aggregation & change fingerprint
 # ---------------------------------------------------------------------------
 
@@ -1143,6 +1337,28 @@ def _resolve_allowed_handoff(repo_dir: Path, file_name: Any) -> Tuple[Optional[P
         return (None, "handoff not found")
 
     return (target_real, None)
+
+
+def _resolve_terminal_target(repo_dir: Path, target: Any) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """Resolve 'lead' or a running worker terminal from handoffs/OPEN.md."""
+    if target is None or target == "":
+        norm = "lead"
+    elif isinstance(target, str):
+        norm = target.strip() or "lead"
+    else:
+        return (None, None, "invalid terminal target")
+
+    open_info = parse_open_md(repo_dir / "handoffs" / "OPEN.md")
+    if norm == "lead":
+        terminal = open_info["terminal"]
+        if not terminal:
+            return (None, None, "no active Jarvis terminal in OPEN.md")
+        return ("lead", terminal, None)
+
+    running_terms = {w["terminal"] for w in open_info["workers"] if w.get("terminal")}
+    if norm not in running_terms:
+        return (None, None, "terminal not listed in OPEN.md")
+    return (norm, norm, None)
 
 
 class UIConfig:
@@ -1483,6 +1699,192 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .btn-icon:not(:disabled):hover { background: var(--subtle); }
   .btn-icon:disabled { opacity: 0.4; cursor: not-allowed; }
   .btn-icon.active { background: var(--subtle); border-color: var(--border-strong); }
+
+  .view-switch {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--subtle);
+    gap: 2px;
+  }
+  .seg-btn {
+    height: 24px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink-muted);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .seg-btn:hover { color: var(--ink); }
+  .seg-btn.active {
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  }
+
+  /* Terminal pane */
+  .terminal-pane {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    background: #111110;
+  }
+  .term-subbar {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 14px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .term-targets {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .term-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--subtle);
+    color: var(--ink-muted);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .term-pill:hover { color: var(--ink); background: var(--subtle-hover); }
+  .term-pill.active {
+    background: var(--accent);
+    color: var(--accent-ink);
+    border-color: var(--accent);
+  }
+  .term-subbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+  }
+  .term-live-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--green);
+    flex: 0 0 auto;
+  }
+  .term-live-dot.paused { background: var(--amber); }
+  .term-screen-wrap {
+    flex: 1 1 auto;
+    min-height: 0;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    background: #111110;
+  }
+  .term-screen {
+    flex: 1 1 auto;
+    overflow: auto;
+    padding: 14px 16px;
+    background: #111110;
+    color: #eceae4;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.45;
+    white-space: pre;
+    tab-size: 4;
+  }
+  .term-empty {
+    color: #8f8b82;
+    font-family: var(--font-sans);
+    font-size: 13px;
+    white-space: normal;
+  }
+  .term-jump-btn { bottom: 16px; }
+  .term-controls {
+    flex: 0 0 auto;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+    padding: 10px 16px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .term-keys {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .term-key-btn {
+    height: 28px;
+    min-width: 34px;
+    padding: 0 9px;
+    border-radius: 7px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .term-key-btn:not(:disabled):hover { background: var(--subtle); }
+  .term-key-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .term-input-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .term-input-row input {
+    flex: 1 1 auto;
+    height: 32px;
+    padding: 0 11px;
+    border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    outline: none;
+  }
+  .term-input-row input:focus { border-color: var(--ink-muted); }
+  .term-input-row input:disabled { opacity: 0.5; cursor: not-allowed; }
+  .term-readonly {
+    font-size: 12.5px;
+    color: var(--ink-muted);
+    padding: 2px 0;
+  }
+  .term-status {
+    min-height: 16px;
+    font-size: 11.5px;
+    color: var(--ink-soft);
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    font-variant-numeric: tabular-nums;
+  }
+  .term-status .err { color: var(--red); }
+  .term-status .ok { color: var(--green); }
 
   .conn-dot {
     width: 8px;
@@ -1931,8 +2333,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <span class="pill mono hide-sm hidden" id="quotaBadge"></span>
     </div>
     <div class="top-right">
+      <div class="view-switch hidden" id="viewSwitch" role="tablist" aria-label="View mode">
+        <button class="seg-btn active" id="chatBtn" type="button" role="tab" aria-selected="true">Chat</button>
+        <button class="seg-btn" id="termBtn" type="button" role="tab" aria-selected="false">Terminal</button>
+      </div>
       <button class="btn-icon hidden" id="diffBtn" type="button" title="Open branch diff in Rex">Diff</button>
-      <button class="btn-icon hidden" id="termBtn" type="button" title="Focus Jarvis terminal in Rex">Terminal</button>
       <button class="btn-icon" id="drawerBtn" type="button">Status</button>
       <button class="btn-icon" id="themeBtn" type="button" title="Toggle light/dark theme">Theme</button>
       <span class="conn-dot" id="connDot" title="Disconnected"></span>
@@ -1940,7 +2345,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   </header>
 
   <div class="workspace">
-    <main class="chat-pane">
+    <main class="chat-pane" id="chatPane">
       <div class="timeline-scroll" id="timelineScroll">
         <div class="timeline" id="timeline">
           <div class="empty-state">
@@ -1965,6 +2370,50 @@ INDEX_HTML = r"""<!DOCTYPE html>
         </div>
       </div>
     </main>
+
+    <section class="terminal-pane hidden" id="terminalPane" aria-label="Live terminal">
+      <div class="term-subbar">
+        <div class="term-targets" id="termTargets"></div>
+        <div class="term-subbar-right">
+          <button class="btn-icon" id="termPauseBtn" type="button" title="Pause or resume live terminal polling">
+            <span class="term-live-dot" id="termLiveDot"></span>
+            <span id="termPauseText">Live</span>
+          </button>
+          <button class="btn-icon" id="nativeRexBtn" type="button" title="Pop out to native Rex terminal">Native Rex</button>
+        </div>
+      </div>
+
+      <div class="term-screen-wrap">
+        <div class="term-screen" id="term-screen">
+          <div class="term-empty">Loading terminal…</div>
+        </div>
+        <button class="jump-btn term-jump-btn hidden" id="termJumpBtn" type="button">Jump to bottom ↓</button>
+      </div>
+
+      <div class="term-controls" id="termControls">
+        <div id="termLeadControls">
+          <div class="term-keys" id="termKeys">
+            <button class="term-key-btn" type="button" data-send-key="enter">Enter</button>
+            <button class="term-key-btn" type="button" data-send-key="esc">Esc</button>
+            <button class="term-key-btn" type="button" data-send-key="ctrl+c">Ctrl-C</button>
+            <button class="term-key-btn" type="button" data-send-key="up">↑</button>
+            <button class="term-key-btn" type="button" data-send-key="down">↓</button>
+            <button class="term-key-btn" type="button" data-send-key="tab">Tab</button>
+          </div>
+          <div class="term-input-row">
+            <input type="text" id="termInput" placeholder="Send text to Jarvis… (Enter to send)" autocomplete="off">
+            <button class="send-btn" id="termSendBtn" type="button">Send</button>
+          </div>
+        </div>
+        <div class="term-readonly hidden" id="termReadonlyNote">
+          Read-only worker view — use Native Rex above to interact directly.
+        </div>
+        <div class="term-status">
+          <span id="termStatus"></span>
+          <span id="termMeta"></span>
+        </div>
+      </div>
+    </section>
 
     <aside class="side-panel" id="sidePanel">
       <section class="panel-section">
@@ -1998,11 +2447,29 @@ INDEX_HTML = r"""<!DOCTYPE html>
     ctxText: document.getElementById("ctxText"),
     ctxFill: document.getElementById("ctxFill"),
     quotaBadge: document.getElementById("quotaBadge"),
-    diffBtn: document.getElementById("diffBtn"),
+    viewSwitch: document.getElementById("viewSwitch"),
+    chatBtn: document.getElementById("chatBtn"),
     termBtn: document.getElementById("termBtn"),
+    diffBtn: document.getElementById("diffBtn"),
     drawerBtn: document.getElementById("drawerBtn"),
     themeBtn: document.getElementById("themeBtn"),
     connDot: document.getElementById("connDot"),
+    chatPane: document.getElementById("chatPane"),
+    terminalPane: document.getElementById("terminalPane"),
+    termTargets: document.getElementById("termTargets"),
+    termPauseBtn: document.getElementById("termPauseBtn"),
+    termLiveDot: document.getElementById("termLiveDot"),
+    termPauseText: document.getElementById("termPauseText"),
+    nativeRexBtn: document.getElementById("nativeRexBtn"),
+    termScreen: document.getElementById("term-screen"),
+    termJumpBtn: document.getElementById("termJumpBtn"),
+    termLeadControls: document.getElementById("termLeadControls"),
+    termKeys: document.getElementById("termKeys"),
+    termInput: document.getElementById("termInput"),
+    termSendBtn: document.getElementById("termSendBtn"),
+    termReadonlyNote: document.getElementById("termReadonlyNote"),
+    termStatus: document.getElementById("termStatus"),
+    termMeta: document.getElementById("termMeta"),
     timelineScroll: document.getElementById("timelineScroll"),
     timeline: document.getElementById("timeline"),
     jumpBtn: document.getElementById("jumpBtn"),
@@ -2027,7 +2494,18 @@ INDEX_HTML = r"""<!DOCTYPE html>
   let pendingSend = null;
   let followBottom = true;
   let statusTimer = null;
-  const topActionBusy = { diff: false, term: false };
+  let activeView = "chat";
+  let termTarget = "lead";
+  let termPaused = false;
+  let termTimer = null;
+  let termRefreshTimer = null;
+  let termInFlight = false;
+  let termKeyBusy = false;
+  let termSendBusy = false;
+  let lastTermHtml = null;
+  let termFollowBottom = true;
+  let termStatusTimer = null;
+  const topActionBusy = { diff: false, nativeRex: false };
   const workerFocusBusy = new Set();
   const handoffActionState = new Map();
   const expandedTools = new Set();
@@ -2300,13 +2778,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
     if (hLen) summaryBits.push(hLen + (hLen === 1 ? " handoff" : " handoffs"));
     el.drawerBtn.textContent = summaryBits.length ? "Status · " + summaryBits.join(" · ") : "Status";
 
-    // Top bar Rex actions
+    // Top bar Rex actions & Chat | Terminal switch
     const hasTerm = Boolean(lead.terminal);
     const rexAvail = Boolean(st.rex_available);
+    el.viewSwitch.classList.toggle("hidden", !rexAvail);
     el.diffBtn.classList.toggle("hidden", !rexAvail);
-    el.termBtn.classList.toggle("hidden", !rexAvail);
     el.diffBtn.disabled = !rexAvail || topActionBusy.diff;
-    el.termBtn.disabled = !rexAvail || !hasTerm || topActionBusy.term;
+    el.chatBtn.classList.toggle("active", activeView === "chat");
+    el.chatBtn.setAttribute("aria-selected", activeView === "chat" ? "true" : "false");
+    el.termBtn.classList.toggle("active", activeView === "terminal");
+    el.termBtn.setAttribute("aria-selected", activeView === "terminal" ? "true" : "false");
 
     // Composer enabled state
     el.composer.disabled = !hasTerm || sending;
@@ -2583,10 +3064,322 @@ INDEX_HTML = r"""<!DOCTYPE html>
       if (!activeNames.has(key)) handoffActionState.delete(key);
     });
     currentState = st;
+    if (!st.rex_available && activeView === "terminal") {
+      setActiveView("chat");
+    }
     renderHeader(st);
     renderTimeline(st);
     renderSidePanel(st);
+    if (activeView === "terminal") {
+      renderTerminalChrome();
+    }
   }
+
+  // On-demand Terminal view (zero timers when in Chat view or hidden)
+  function setTermStatus(msg, cls) {
+    if (termStatusTimer) clearTimeout(termStatusTimer);
+    el.termStatus.textContent = msg || "";
+    el.termStatus.className = cls || "";
+    if (msg && cls === "ok") {
+      termStatusTimer = setTimeout(function() {
+        el.termStatus.textContent = "";
+        el.termStatus.className = "";
+      }, 3000);
+    }
+  }
+
+  function isTermNearBottom() {
+    const s = el.termScreen;
+    return (s.scrollHeight - s.scrollTop - s.clientHeight) < 48;
+  }
+
+  function scrollTermToBottom() {
+    el.termScreen.scrollTop = el.termScreen.scrollHeight;
+    termFollowBottom = true;
+    el.termJumpBtn.classList.add("hidden");
+  }
+
+  function stopTermPolling() {
+    if (termTimer !== null) {
+      clearInterval(termTimer);
+      termTimer = null;
+    }
+    if (termRefreshTimer !== null) {
+      clearTimeout(termRefreshTimer);
+      termRefreshTimer = null;
+    }
+  }
+
+  function shouldPollTerminal() {
+    return (
+      activeView === "terminal" &&
+      !termPaused &&
+      document.visibilityState === "visible" &&
+      Boolean(currentState && currentState.rex_available)
+    );
+  }
+
+  function scheduleTermRefresh(delayMs) {
+    if (termRefreshTimer !== null) {
+      clearTimeout(termRefreshTimer);
+      termRefreshTimer = null;
+    }
+    if (!shouldPollTerminal()) return;
+    termRefreshTimer = setTimeout(function() {
+      termRefreshTimer = null;
+      fetchTerminalOnce();
+    }, delayMs);
+  }
+
+  function resolveSelectedTerminalId() {
+    if (!currentState) return "";
+    if (termTarget === "lead") {
+      return (currentState.lead && currentState.lead.terminal) || "";
+    }
+    const ws = currentState.workers || [];
+    for (let i = 0; i < ws.length; i++) {
+      if (ws[i].terminal === termTarget) return termTarget;
+    }
+    return "";
+  }
+
+  function renderTerminalChrome() {
+    const st = currentState || {};
+    const rexAvail = Boolean(st.rex_available);
+    const leadTerm = (st.lead && st.lead.terminal) || "";
+    const workers = (st.workers || []).filter(function(w) { return Boolean(w && w.terminal); });
+
+    if (termTarget !== "lead") {
+      const stillRunning = workers.some(function(w) { return w.terminal === termTarget; });
+      if (!stillRunning) {
+        termTarget = "lead";
+        lastTermHtml = null;
+      }
+    }
+
+    const pills = [
+      '<button class="term-pill' + (termTarget === "lead" ? " active" : "") +
+      '" type="button" data-term-target="lead">Jarvis (lead)</button>'
+    ];
+    for (let i = 0; i < workers.length; i++) {
+      const w = workers[i];
+      const label = w.slug || w.terminal.slice(0, 10);
+      pills.push(
+        '<button class="term-pill' + (termTarget === w.terminal ? " active" : "") +
+        '" type="button" data-term-target="' + escapeHtml(w.terminal) + '">' +
+        escapeHtml(label) + "</button>"
+      );
+    }
+    el.termTargets.innerHTML = pills.join("");
+
+    el.termLiveDot.classList.toggle("paused", termPaused);
+    el.termPauseText.textContent = termPaused ? "Paused" : "Live";
+    el.termPauseBtn.classList.toggle("active", termPaused);
+
+    const activeTermId = resolveSelectedTerminalId();
+    el.nativeRexBtn.disabled = !rexAvail || !activeTermId || topActionBusy.nativeRex;
+
+    const isLead = termTarget === "lead";
+    el.termLeadControls.classList.toggle("hidden", !isLead);
+    el.termReadonlyNote.classList.toggle("hidden", isLead);
+
+    const keyButtons = el.termKeys.querySelectorAll("[data-send-key]");
+    for (let i = 0; i < keyButtons.length; i++) {
+      keyButtons[i].disabled = !isLead || !leadTerm || termKeyBusy;
+    }
+    el.termInput.disabled = !isLead || !leadTerm || termSendBusy;
+    el.termSendBtn.disabled = !isLead || !leadTerm || termSendBusy;
+    el.termMeta.textContent = activeTermId ? ("term " + activeTermId.slice(0, 12)) : "no active terminal";
+  }
+
+  async function fetchTerminalOnce() {
+    if (!shouldPollTerminal() || termInFlight) return;
+    const reqTarget = termTarget;
+    const activeTermId = resolveSelectedTerminalId();
+    if (!activeTermId) {
+      const msg = reqTarget === "lead"
+        ? "No active Jarvis terminal recorded in handoffs/OPEN.md."
+        : "Selected worker terminal is no longer running.";
+      el.termScreen.innerHTML = '<div class="term-empty">' + escapeHtml(msg) + "</div>";
+      lastTermHtml = null;
+      return;
+    }
+    termInFlight = true;
+    try {
+      const res = await fetch("/api/terminal?target=" + encodeURIComponent(reqTarget));
+      const data = await res.json().catch(function() { return {}; });
+      if (activeView !== "terminal" || reqTarget !== termTarget) return;
+      if (!res.ok || data.ok === false) {
+        setTermStatus(data.error || ("Capture failed (" + res.status + ")"), "err");
+        return;
+      }
+      const nextHtml = typeof data.html === "string" ? data.html : "";
+      if (nextHtml !== lastTermHtml) {
+        lastTermHtml = nextHtml;
+        el.termScreen.innerHTML = nextHtml || '<div class="term-empty">(empty terminal)</div>';
+        if (termFollowBottom) {
+          el.termScreen.scrollTop = el.termScreen.scrollHeight;
+        }
+      }
+      const ts = fmtTime(data.captured_at);
+      if (el.termStatus.className !== "ok") {
+        el.termStatus.textContent = ts ? ("Live · updated " + ts) : "Live";
+        el.termStatus.className = "";
+      }
+    } catch (_) {
+      if (activeView === "terminal" && reqTarget === termTarget) {
+        setTermStatus("Network error capturing terminal", "err");
+      }
+    } finally {
+      termInFlight = false;
+    }
+  }
+
+  function syncTermPolling(fetchNow) {
+    stopTermPolling();
+    if (!shouldPollTerminal()) return;
+    if (fetchNow) {
+      fetchTerminalOnce();
+    }
+    termTimer = setInterval(fetchTerminalOnce, 1000);
+  }
+
+  function setActiveView(view) {
+    const canTerm = Boolean(currentState && currentState.rex_available);
+    const next = (view === "terminal" && canTerm) ? "terminal" : "chat";
+    activeView = next;
+    el.chatPane.classList.toggle("hidden", activeView !== "chat");
+    el.terminalPane.classList.toggle("hidden", activeView !== "terminal");
+    if (currentState) {
+      renderHeader(currentState);
+    }
+    if (activeView === "terminal") {
+      lastTermHtml = null;
+      termFollowBottom = true;
+      el.termJumpBtn.classList.add("hidden");
+      el.termScreen.innerHTML = '<div class="term-empty">Loading terminal…</div>';
+      renderTerminalChrome();
+      syncTermPolling(true);
+    } else {
+      stopTermPolling();
+    }
+  }
+
+  document.addEventListener("visibilitychange", function() {
+    if (document.visibilityState === "visible") {
+      syncTermPolling(true);
+    } else {
+      stopTermPolling();
+    }
+  });
+
+  el.chatBtn.addEventListener("click", function() {
+    setActiveView("chat");
+  });
+
+  el.termBtn.addEventListener("click", function() {
+    setActiveView("terminal");
+  });
+
+  el.termScreen.addEventListener("scroll", function() {
+    const near = isTermNearBottom();
+    termFollowBottom = near;
+    el.termJumpBtn.classList.toggle("hidden", near);
+  });
+
+  el.termJumpBtn.addEventListener("click", scrollTermToBottom);
+
+  el.termPauseBtn.addEventListener("click", function() {
+    termPaused = !termPaused;
+    renderTerminalChrome();
+    if (termPaused) {
+      stopTermPolling();
+      setTermStatus("Paused", "");
+    } else {
+      syncTermPolling(true);
+    }
+  });
+
+  el.termTargets.addEventListener("click", function(ev) {
+    const btn = ev.target.closest("[data-term-target]");
+    if (!btn) return;
+    const nextTarget = btn.getAttribute("data-term-target") || "lead";
+    if (nextTarget === termTarget) return;
+    termTarget = nextTarget;
+    lastTermHtml = null;
+    termFollowBottom = true;
+    el.termJumpBtn.classList.add("hidden");
+    el.termScreen.innerHTML = '<div class="term-empty">Loading terminal…</div>';
+    renderTerminalChrome();
+    syncTermPolling(true);
+  });
+
+  el.nativeRexBtn.addEventListener("click", async function() {
+    if (topActionBusy.nativeRex || el.nativeRexBtn.disabled) return;
+    topActionBusy.nativeRex = true;
+    renderTerminalChrome();
+    const payload = termTarget === "lead"
+      ? { action: "focus_lead" }
+      : { action: "focus_worker", terminal: termTarget };
+    const res = await postAction(payload);
+    topActionBusy.nativeRex = false;
+    renderTerminalChrome();
+    setTermStatus(res.ok ? "Popped out to native Rex" : res.error, res.ok ? "ok" : "err");
+  });
+
+  el.termKeys.addEventListener("click", async function(ev) {
+    const btn = ev.target.closest("[data-send-key]");
+    if (!btn || btn.disabled || termTarget !== "lead" || termKeyBusy) return;
+    const key = btn.getAttribute("data-send-key");
+    if (!key) return;
+    termKeyBusy = true;
+    renderTerminalChrome();
+    const res = await postAction({ action: "send_key", key: key, target: "lead" });
+    termKeyBusy = false;
+    renderTerminalChrome();
+    setTermStatus(res.ok ? ("Sent key: " + key) : res.error, res.ok ? "ok" : "err");
+    if (res.ok) {
+      scheduleTermRefresh(200);
+    }
+  });
+
+  async function sendTermInput() {
+    if (termSendBusy || el.termInput.disabled || termTarget !== "lead") return;
+    const text = el.termInput.value;
+    if (!text.trim()) return;
+    termSendBusy = true;
+    renderTerminalChrome();
+    setTermStatus("Sending…", "");
+    try {
+      const res = await fetch("/api/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: text }),
+      });
+      const data = await res.json().catch(function() { return {}; });
+      if (!res.ok) {
+        setTermStatus(data.error || ("Send failed (" + res.status + ")"), "err");
+      } else {
+        el.termInput.value = "";
+        setTermStatus("Sent to Jarvis", "ok");
+        scheduleTermRefresh(300);
+      }
+    } catch (_) {
+      setTermStatus("Network error while sending", "err");
+    } finally {
+      termSendBusy = false;
+      renderTerminalChrome();
+      el.termInput.focus();
+    }
+  }
+
+  el.termSendBtn.addEventListener("click", sendTermInput);
+  el.termInput.addEventListener("keydown", function(ev) {
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+      ev.preventDefault();
+      sendTermInput();
+    }
+  });
 
   // Delegate clicks on collapsible tool chips & watcher dividers
   el.timeline.addEventListener("click", function(ev) {
@@ -2614,6 +3407,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const idx = parseInt(btn.getAttribute("data-answer-idx"), 10);
     const q = (currentState.questions || [])[idx];
     if (!q) return;
+    if (activeView !== "chat") setActiveView("chat");
     const prefix = q.slug ? ("Re: " + q.slug + " — ") : "Re: question — ";
     el.composer.value = prefix + (el.composer.value || "");
     autoGrow();
@@ -2629,16 +3423,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
     topActionBusy.diff = false;
     renderHeader(currentState || {});
     setStatus(res.ok ? "Opened branch diff in Rex" : res.error, res.ok ? "ok" : "err");
-  });
-
-  el.termBtn.addEventListener("click", async function() {
-    if (topActionBusy.term || el.termBtn.disabled) return;
-    topActionBusy.term = true;
-    renderHeader(currentState || {});
-    const res = await postAction({ action: "focus_lead" });
-    topActionBusy.term = false;
-    renderHeader(currentState || {});
-    setStatus(res.ok ? "Focused Jarvis terminal" : res.error, res.ok ? "ok" : "err");
   });
 
   // Delegate "Focus tab" on worker cards
@@ -2937,6 +3721,13 @@ class JarvisUIHandler(BaseHTTPRequestHandler):
             self._handle_sse()
             return
 
+        if route == "/api/terminal":
+            if not self._is_authenticated():
+                self._send_json(403, {"ok": False, "error": "forbidden"})
+                return
+            self._handle_terminal(parsed.query)
+            return
+
         self._send_json(404, {"error": "not found"})
 
     def _read_post_json(self) -> Optional[Dict[str, Any]]:
@@ -3023,6 +3814,51 @@ class JarvisUIHandler(BaseHTTPRequestHandler):
         cmd = [str(cfg.jarvis_bin), "send", terminal, text]
         self._run_subprocess(cmd, SEND_TIMEOUT_SEC, "jarvis send", {"terminal": terminal})
 
+    def _handle_terminal(self, query: str) -> None:
+        cfg: UIConfig = self.server.cfg  # type: ignore[attr-defined]
+        qs = parse_qs(query, keep_blank_values=True)
+        raw_target = qs["target"][0] if "target" in qs and qs["target"] else "lead"
+        target, terminal, err = _resolve_terminal_target(cfg.repo_dir, raw_target)
+        if terminal is None or target is None:
+            self._send_json(400, {"ok": False, "error": err or "invalid terminal target"})
+            return
+
+        cmd = [cfg.rex_bin, "capture", "-b", terminal, "--format=html", "--trim"]
+        try:
+            proc = subprocess.run(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=TERMINAL_CAPTURE_TIMEOUT_SEC,
+            )
+        except FileNotFoundError:
+            self._send_json(500, {"ok": False, "error": f"binary not found: {cmd[0]}"})
+            return
+        except subprocess.TimeoutExpired:
+            self._send_json(504, {"ok": False, "error": "terminal capture timed out"})
+            return
+        except OSError as exc:
+            self._send_json(500, {"ok": False, "error": f"terminal capture failed: {exc}"})
+            return
+
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip() or f"exit {proc.returncode}"
+            self._send_json(502, {"ok": False, "error": detail})
+            return
+
+        clean_html = sanitize_terminal_html(proc.stdout or "", max_lines=TERMINAL_MAX_LINES)
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "target": target,
+                "terminal": terminal,
+                "html": clean_html,
+                "captured_at": _now_iso(),
+            },
+        )
+
     def _handle_action(self, payload: Dict[str, Any]) -> None:
         action = payload.get("action")
         if not isinstance(action, str) or not action:
@@ -3037,11 +3873,56 @@ class JarvisUIHandler(BaseHTTPRequestHandler):
             if not terminal:
                 self._send_json(400, {"ok": False, "error": "no active Jarvis terminal in OPEN.md"})
                 return
+            cmd = [cfg.rex_bin, "focus", terminal]
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=REX_TIMEOUT_SEC,
+                )
+            except FileNotFoundError:
+                self._send_json(500, {"ok": False, "error": f"binary not found: {cmd[0]}"})
+                return
+            except subprocess.TimeoutExpired:
+                self._send_json(504, {"ok": False, "error": "focus_lead timed out"})
+                return
+            except OSError as exc:
+                self._send_json(500, {"ok": False, "error": f"focus_lead failed: {exc}"})
+                return
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout or "").strip() or f"exit {proc.returncode}"
+                self._send_json(502, {"ok": False, "error": detail})
+                return
+            # Best-effort zoom so popping out from a zoomed browser pane lands full-screen on lead.
+            try:
+                subprocess.run(
+                    [cfg.rex_bin, "zoom", terminal, "--on"],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=REX_TIMEOUT_SEC,
+                )
+            except (subprocess.SubprocessError, OSError):
+                pass
+            self._send_json(200, {"ok": True, "action": action, "terminal": terminal})
+            return
+
+        if action == "send_key":
+            key = payload.get("key")
+            if not isinstance(key, str) or key not in ALLOWED_SEND_KEYS:
+                self._send_json(400, {"ok": False, "error": "unsupported key"})
+                return
+            target, terminal, err = _resolve_terminal_target(cfg.repo_dir, payload.get("target"))
+            if terminal is None or target is None:
+                self._send_json(400, {"ok": False, "error": err or "invalid terminal target"})
+                return
             self._run_subprocess(
-                [cfg.rex_bin, "focus", terminal],
+                [cfg.rex_bin, "send-key", "-b", terminal, key],
                 REX_TIMEOUT_SEC,
-                "focus_lead",
-                {"action": action, "terminal": terminal},
+                "send_key",
+                {"action": action, "target": target, "terminal": terminal, "key": key},
             )
             return
 
@@ -3157,8 +4038,39 @@ class JarvisUIHandler(BaseHTTPRequestHandler):
             return
 
 
+def _rex_list_browser_blocks(rex_bin: str) -> Optional[List[str]]:
+    """Return current Rex browser block IDs, or None if `rex block ls --json` is unavailable."""
+    try:
+        proc = subprocess.run(
+            [rex_bin, "block", "ls", "--json"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        data = json.loads(proc.stdout or "")
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("blocks"), list):
+        return None
+    return [
+        b["block_id"]
+        for b in data["blocks"]
+        if isinstance(b, dict)
+        and b.get("label") == "browser"
+        and isinstance(b.get("block_id"), str)
+        and b["block_id"]
+    ]
+
+
 def open_in_rex(url: str, rex_bin: str = "rex") -> bool:
-    """Open the UI URL inside Rex's built-in browser pane without shell interpolation."""
+    """Open the UI URL inside Rex's built-in browser pane and best-effort zoom it."""
+    before_browsers = _rex_list_browser_blocks(rex_bin)
     try:
         proc = subprocess.run(
             [rex_bin, "do", "leaf_browser", f"url={url}"],
@@ -3181,6 +4093,27 @@ def open_in_rex(url: str, rex_bin: str = "rex") -> bool:
             flush=True,
         )
         return False
+    if before_browsers is not None:
+        before_set = set(before_browsers)
+        for attempt in range(15):
+            after_browsers = _rex_list_browser_blocks(rex_bin)
+            if after_browsers is None:
+                break
+            new_blk = next((bid for bid in reversed(after_browsers) if bid not in before_set), None)
+            if new_blk:
+                try:
+                    subprocess.run(
+                        [rex_bin, "zoom", new_blk, "--on"],
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        timeout=REX_TIMEOUT_SEC,
+                    )
+                except (subprocess.SubprocessError, OSError):
+                    pass
+                break
+            if attempt < 14:
+                time.sleep(0.1)
     return True
 
 

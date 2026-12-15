@@ -380,6 +380,7 @@ class TestHTTPServerAndSecurity(unittest.TestCase):
         self.home = self.root / "jarvis-home"
         self.send_log = self.root / "send-argv.json"
         self.rex_log = self.root / "rex-argv.json"
+        self.rex_calls_log = self.root / "rex-calls.jsonl"
         self.fake_jarvis = self.root / "fake-jarvis"
         self.fake_rex = self.root / "fake-rex"
         self.transcript = self.root / "live.jsonl"
@@ -413,13 +414,22 @@ class TestHTTPServerAndSecurity(unittest.TestCase):
         )
         os.chmod(self.fake_jarvis, os.stat(self.fake_jarvis).st_mode | stat.S_IXUSR)
 
-        # Fake rex binary that records exact argv to JSON
+        # Fake rex binary that records exact argv to JSON and JSONL, and supports capture
         _write(
             self.fake_rex,
             f"#!{sys.executable}\n"
             "import json, sys\n"
             f"with open({str(self.rex_log)!r}, 'w', encoding='utf-8') as f:\n"
-            "    json.dump(sys.argv, f)\n",
+            "    json.dump(sys.argv, f)\n"
+            f"with open({str(self.rex_calls_log)!r}, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv) + '\\n')\n"
+            "if len(sys.argv) >= 2 and sys.argv[1] == 'capture':\n"
+            "    sys.stdout.write(\n"
+            "        '<div style=\"font-family: monospace; white-space: pre;\" onclick=\"evil()\">'\n"
+            "        '<span style=\"color: #61b581\">ready</span>'\n"
+            "        '<script>alert(1)</script><img src=x onerror=alert(2)>'\n"
+            "        '\\nline 2</div>'\n"
+            "    )\n",
         )
         os.chmod(self.fake_rex, os.stat(self.fake_rex).st_mode | stat.S_IXUSR)
 
@@ -648,11 +658,22 @@ class TestHTTPServerAndSecurity(unittest.TestCase):
             "Sec-Fetch-Site": "same-origin",
         }
 
-        # 1. focus_lead
+        # 1. focus_lead: focuses lead terminal and best-effort zooms it
         st, _, data = self._req("POST", "/api/action", headers=hdrs, body=json.dumps({"action": "focus_lead"}).encode())
         self.assertEqual(st, 200)
         self.assertTrue(json.loads(data.decode())["ok"])
-        self.assertEqual(json.loads(self.rex_log.read_text()), [str(self.fake_rex), "focus", "term-live-42"])
+        rex_calls = [
+            json.loads(line)
+            for line in self.rex_calls_log.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        self.assertEqual(
+            rex_calls[-2:],
+            [
+                [str(self.fake_rex), "focus", "term-live-42"],
+                [str(self.fake_rex), "zoom", "term-live-42", "--on"],
+            ],
+        )
 
         # 2. focus_worker
         st, _, data = self._req(
@@ -721,6 +742,133 @@ class TestHTTPServerAndSecurity(unittest.TestCase):
         st, _, data = self._req("POST", "/api/action", headers=hdrs, body=json.dumps({"action": "open_diff"}).encode())
         self.assertEqual(st, 500)
         self.assertFalse(json.loads(data.decode())["ok"])
+
+    def test_terminal_capture_endpoint_auth_allowlist_and_not_in_state(self):
+        auth_hdr = {"X-Jarvis-Token": self.token}
+
+        # 1. Unauthenticated returns 403 and never invokes rex
+        st, _, _ = self._req("GET", "/api/terminal")
+        self.assertEqual(st, 403)
+        self.assertFalse(self.rex_calls_log.exists())
+
+        # 2. /api/state must NEVER invoke rex capture
+        st, _, _ = self._req("GET", "/api/state", headers=auth_hdr)
+        self.assertEqual(st, 200)
+        self.assertFalse(self.rex_calls_log.exists())
+
+        # 3. Default target=lead captures lead terminal and sanitizes HTML
+        st, _, data = self._req("GET", "/api/terminal", headers=auth_hdr)
+        self.assertEqual(st, 200)
+        body = json.loads(data.decode("utf-8"))
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["target"], "lead")
+        self.assertEqual(body["terminal"], "term-live-42")
+        self.assertRegex(body["captured_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+        self.assertEqual(
+            json.loads(self.rex_log.read_text(encoding="utf-8")),
+            [str(self.fake_rex), "capture", "-b", "term-live-42", "--format=html", "--trim"],
+        )
+        self.assertIn('<span style="color: #61b581">ready</span>', body["html"])
+        self.assertIn("line 2", body["html"])
+        self.assertNotIn("<script", body["html"].lower())
+        self.assertNotIn("alert(1)", body["html"])
+        self.assertNotIn("<img", body["html"].lower())
+        self.assertNotIn("onclick", body["html"].lower())
+        self.assertNotIn("onerror", body["html"].lower())
+
+        # 4. Listed running worker target succeeds
+        st, _, data = self._req("GET", "/api/terminal?target=w-term-1", headers=auth_hdr)
+        self.assertEqual(st, 200)
+        body_w = json.loads(data.decode("utf-8"))
+        self.assertTrue(body_w["ok"])
+        self.assertEqual(body_w["target"], "w-term-1")
+        self.assertEqual(body_w["terminal"], "w-term-1")
+        self.assertEqual(
+            json.loads(self.rex_log.read_text(encoding="utf-8")),
+            [str(self.fake_rex), "capture", "-b", "w-term-1", "--format=html", "--trim"],
+        )
+
+        # 5. Unlisted worker target is rejected with 400 (no rex invocation)
+        calls_before = len(self.rex_calls_log.read_text(encoding="utf-8").splitlines())
+        st, _, _ = self._req("GET", "/api/terminal?target=unlisted-term-99", headers=auth_hdr)
+        self.assertEqual(st, 400)
+        self.assertEqual(len(self.rex_calls_log.read_text(encoding="utf-8").splitlines()), calls_before)
+
+        # 6. Non-zero rex capture returns 502
+        _write(self.fake_rex, f"#!{sys.executable}\nimport sys\nsys.stderr.write('capture err\\n')\nsys.exit(3)\n")
+        os.chmod(self.fake_rex, os.stat(self.fake_rex).st_mode | stat.S_IXUSR)
+        st, _, data = self._req("GET", "/api/terminal?target=lead", headers=auth_hdr)
+        self.assertEqual(st, 502)
+        self.assertIn("capture err", json.loads(data.decode("utf-8"))["error"])
+
+        # 7. Missing lead terminal returns 400
+        _write(self.repo / "handoffs/OPEN.md", "Jarvis session: external · agy/gemini-4-neon-high\n")
+        st, _, _ = self._req("GET", "/api/terminal?target=lead", headers=auth_hdr)
+        self.assertEqual(st, 400)
+
+    def test_action_send_key_allowlist_and_targets(self):
+        hdrs = {
+            "X-Jarvis-Token": self.token,
+            "Content-Type": "application/json",
+            "Origin": f"http://127.0.0.1:{self.port}",
+            "Sec-Fetch-Site": "same-origin",
+        }
+
+        # All allowlisted keys succeed on default lead target
+        for key in ("enter", "esc", "ctrl+c", "up", "down", "tab", "shift+tab"):
+            st, _, data = self._req(
+                "POST",
+                "/api/action",
+                headers=hdrs,
+                body=json.dumps({"action": "send_key", "key": key}).encode("utf-8"),
+            )
+            self.assertEqual(st, 200, f"expected 200 for key={key!r}")
+            body = json.loads(data.decode("utf-8"))
+            self.assertTrue(body["ok"])
+            self.assertEqual(body["target"], "lead")
+            self.assertEqual(body["terminal"], "term-live-42")
+            self.assertEqual(
+                json.loads(self.rex_log.read_text(encoding="utf-8")),
+                [str(self.fake_rex), "send-key", "-b", "term-live-42", key],
+            )
+
+        # Listed worker target succeeds
+        st, _, data = self._req(
+            "POST",
+            "/api/action",
+            headers=hdrs,
+            body=json.dumps({"action": "send_key", "key": "enter", "target": "w-term-1"}).encode("utf-8"),
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(
+            json.loads(self.rex_log.read_text(encoding="utf-8")),
+            [str(self.fake_rex), "send-key", "-b", "w-term-1", "enter"],
+        )
+
+        # Disallowed keys and unlisted targets are rejected with 400 without invoking rex
+        calls_before = len(self.rex_calls_log.read_text(encoding="utf-8").splitlines())
+        for bad in (
+            {"action": "send_key"},
+            {"action": "send_key", "key": ""},
+            {"action": "send_key", "key": "ctrl+d"},
+            {"action": "send_key", "key": "a"},
+            {"action": "send_key", "key": "enter; rm -rf /"},
+            {"action": "send_key", "key": "enter", "target": "not-listed-worker"},
+            {"action": "send_key", "key": "enter", "target": 123},
+        ):
+            st, _, _ = self._req("POST", "/api/action", headers=hdrs, body=json.dumps(bad).encode("utf-8"))
+            self.assertEqual(st, 400, f"expected 400 for {bad!r}, got {st}")
+        self.assertEqual(len(self.rex_calls_log.read_text(encoding="utf-8").splitlines()), calls_before)
+
+        # Missing lead terminal returns 400
+        _write(self.repo / "handoffs/OPEN.md", "Jarvis session: external · agy/gemini-4-neon-high\n")
+        st, _, _ = self._req(
+            "POST",
+            "/api/action",
+            headers=hdrs,
+            body=json.dumps({"action": "send_key", "key": "enter"}).encode("utf-8"),
+        )
+        self.assertEqual(st, 400)
 
     def test_sse_delivers_initial_and_live_update_without_blocking(self):
         conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
@@ -814,6 +962,41 @@ class TestCLIAndShutdown(unittest.TestCase):
             finally:
                 os.environ["PATH"] = old_path
 
+    def test_open_in_rex_auto_zooms_new_browser_block(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            calls_log = root / "rex-calls.jsonl"
+            state_file = root / "blocks.json"
+            state_file.write_text(
+                json.dumps({"blocks": [{"block_id": "block:term-0", "label": "terminal"}]}),
+                encoding="utf-8",
+            )
+            fake_rex = root / "fake-rex"
+            _write(
+                fake_rex,
+                f"#!{sys.executable}\n"
+                "import json, sys\n"
+                f"with open({str(calls_log)!r}, 'a', encoding='utf-8') as f:\n"
+                "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                f"state_path = {str(state_file)!r}\n"
+                "if sys.argv[1:3] == ['block', 'ls']:\n"
+                "    with open(state_path, encoding='utf-8') as f:\n"
+                "        sys.stdout.write(f.read())\n"
+                "elif sys.argv[1:3] == ['do', 'leaf_browser']:\n"
+                "    with open(state_path, encoding='utf-8') as f:\n"
+                "        data = json.load(f)\n"
+                "    data['blocks'].append({'block_id': 'block:browser-fg-1', 'label': 'browser'})\n"
+                "    with open(state_path, 'w', encoding='utf-8') as f:\n"
+                "        json.dump(data, f)\n",
+            )
+            os.chmod(fake_rex, os.stat(fake_rex).st_mode | stat.S_IXUSR)
+
+            url = "http://127.0.0.1:43211/?token=tok_fg"
+            self.assertTrue(UI.open_in_rex(url, rex_bin=str(fake_rex)))
+            calls = [json.loads(line) for line in calls_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertIn(["do", "leaf_browser", f"url={url}"], calls)
+            self.assertIn(["zoom", "block:browser-fg-1", "--on"], calls)
+
     def test_once_state_and_sigterm_clean_exit(self):
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td) / "cli-repo"
@@ -890,14 +1073,91 @@ class TestXSSSafety(unittest.TestCase):
         self.assertIn("<strong>bold</strong>", rendered)
         self.assertIn("<em>italic</em>", rendered)
 
+    def test_sanitize_terminal_html_allowlist_and_max_lines(self):
+        raw = (
+            '<div style="font-family: monospace; white-space: pre; background: url(https://evil/x); '
+            'color: #eceae4" class="bad" id="x" onclick="alert(1)">'
+            '<span style="color: #61b581; background-color: #111; font-weight: bold; '
+            'font-style: italic; text-decoration: underline" onmouseover="bad()">ok</span><br>'
+            '<span style="color: expression(alert(2)); background-color: javascript:alert(3); '
+            'font-family: @import evil; color: &#117;rl(https://evil/y)">styled-stripped</span>'
+            '<script>window.pwned = 1;</script>'
+            '<style>body { display: none; }</style>'
+            '<img src=x onerror="alert(4)">'
+            '<a href="javascript:alert(5)">linktext</a>'
+            '</div>'
+        )
+        clean = UI.sanitize_terminal_html(raw)
+        self.assertIn('<div style="font-family: monospace; white-space: pre; color: #eceae4">', clean)
+        self.assertIn(
+            '<span style="color: #61b581; background-color: #111; font-weight: bold; '
+            'font-style: italic; text-decoration: underline">ok</span><br>',
+            clean,
+        )
+        self.assertIn("<span>styled-stripped</span>", clean)
+        self.assertIn("linktext", clean)
+        for forbidden in (
+            "<script",
+            "window.pwned",
+            "<style",
+            "display: none",
+            "<img",
+            "<a ",
+            "onclick",
+            "onerror",
+            "onmouseover",
+            "class=",
+            "id=",
+            "url(",
+            "javascript:",
+            "expression(",
+            "@import",
+        ):
+            self.assertNotIn(forbidden, clean.lower())
+
+        # Tail capping preserves outer wrapper and cross-line spans
+        many = (
+            '<div style="font-family: monospace; white-space: pre;">'
+            "line 1\n"
+            '<span style="color: #e0a444">line 2\n'
+            "line 3</span>\n"
+            "line 4\n"
+            "line 5</div>"
+        )
+        capped = UI.sanitize_terminal_html(many, max_lines=3)
+        self.assertEqual(
+            capped,
+            '<div style="font-family: monospace; white-space: pre">'
+            '<span style="color: #e0a444">line 3</span>\n'
+            "line 4\n"
+            "line 5</div>",
+        )
+        # Verify balanced tags
+        self.assertEqual(capped.count("<div"), capped.count("</div>"))
+        self.assertEqual(capped.count("<span"), capped.count("</span>"))
+
+        # Verify large line count caps cleanly to tail max_lines
+        big = '<div style="white-space: pre;">' + "\n".join(f"row-{i}" for i in range(1, 301)) + "</div>"
+        big_capped = UI.sanitize_terminal_html(big, max_lines=250)
+        self.assertNotIn("row-50\n", big_capped)
+        self.assertIn("row-51\n", big_capped)
+        self.assertIn("row-300</div>", big_capped)
+        self.assertEqual(big_capped.count("\n"), 249)
+
     def test_embedded_html_js_escapes_first_and_restricts_links(self):
         html_src = UI.INDEX_HTML
         self.assertIn("function escapeHtml(", html_src)
         self.assertIn("const escaped = escapeHtml(raw);", html_src)
         self.assertIn("/^https?:\\/\\//i.test(url)", html_src)
-        # Step 2 UI controls & polish present
+        # Step 2 + Option B UI controls & polish present
         self.assertIn('id="diffBtn"', html_src)
+        self.assertIn('id="chatBtn"', html_src)
         self.assertIn('id="termBtn"', html_src)
+        self.assertIn('id="term-screen"', html_src)
+        self.assertIn('id="nativeRexBtn"', html_src)
+        self.assertIn("/api/terminal", html_src)
+        self.assertIn("send_key", html_src)
+        self.assertIn("visibilitychange", html_src)
         self.assertIn("data-focus-worker=", html_src)
         self.assertIn("data-open-handoff=", html_src)
         self.assertIn("data-ask-merge=", html_src)
@@ -1336,6 +1596,71 @@ class TestJarvisUICliAndLead(unittest.TestCase):
                         wrapper.stdout.close()
                     if wrapper.stderr:
                         wrapper.stderr.close()
+                self._force_cleanup_ui(repo, env)
+
+    def test_jarvis_ui_auto_zoom_and_reuse_browser_block(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo, env, rex_log, _ = self._make_repo(td)
+            root = Path(td)
+            blocks_state = root / "rex-blocks.json"
+            blocks_state.write_text(
+                json.dumps({"blocks": [{"block_id": "block:lead-term-1", "label": "terminal"}]}),
+                encoding="utf-8",
+            )
+            fake_rex = root / "bin" / "rex"
+            _write(
+                fake_rex,
+                f"#!{sys.executable}\n"
+                "import json, sys\n"
+                f"with open({str(rex_log)!r}, 'a', encoding='utf-8') as f:\n"
+                "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                f"state_path = {str(blocks_state)!r}\n"
+                "if sys.argv[1:3] == ['block', 'ls']:\n"
+                "    with open(state_path, encoding='utf-8') as f:\n"
+                "        sys.stdout.write(f.read())\n"
+                "elif sys.argv[1:3] == ['do', 'leaf_browser']:\n"
+                "    with open(state_path, encoding='utf-8') as f:\n"
+                "        data = json.load(f)\n"
+                "    idx = sum(1 for b in data['blocks'] if b.get('label') == 'browser') + 1\n"
+                "    data['blocks'].append({'block_id': f'block:browser-{idx}', 'label': 'browser'})\n"
+                "    with open(state_path, 'w', encoding='utf-8') as f:\n"
+                "        json.dump(data, f)\n",
+            )
+            os.chmod(fake_rex, os.stat(fake_rex).st_mode | stat.S_IXUSR)
+
+            rex_env = {"REX_BLOCK": "block:lead-term-1"}
+            block_file = repo / "handoffs/.jarvis/ui.block"
+            try:
+                # 1. jarvis ui --start opens browser, saves 0600 ui.block, and zooms it
+                r1 = self._run_jarvis(repo, env, "ui", "--start", extra_env=rex_env)
+                self.assertEqual(r1.returncode, 0, r1.stderr)
+                self.assertTrue(block_file.is_file())
+                self.assertEqual(stat.S_IMODE(block_file.stat().st_mode), 0o600)
+                self.assertEqual(block_file.read_text(encoding="utf-8").strip(), "block:browser-1")
+
+                calls1 = self._read_jsonl(rex_log)
+                browser_calls1 = [c for c in calls1 if c[:2] == ["do", "leaf_browser"]]
+                self.assertEqual(len(browser_calls1), 1)
+                self.assertIn(["zoom", "block:browser-1", "--on"], calls1)
+
+                # 2. Subsequent jarvis ui --open reuses existing ui.block (focus + zoom) without leaf_browser
+                before_open_count = len(calls1)
+                r2 = self._run_jarvis(repo, env, "ui", "--open", extra_env=rex_env)
+                self.assertEqual(r2.returncode, 0, r2.stderr)
+
+                calls2 = self._read_jsonl(rex_log)
+                open_calls = calls2[before_open_count:]
+                self.assertEqual([c for c in open_calls if c[:2] == ["do", "leaf_browser"]], [])
+                self.assertIn(["focus", "block:browser-1"], open_calls)
+                self.assertIn(["zoom", "block:browser-1", "--on"], open_calls)
+
+                # 3. jarvis ui --stop removes ui.block along with ui.pid and ui.url
+                stop = self._run_jarvis(repo, env, "ui", "--stop")
+                self.assertEqual(stop.returncode, 0, stop.stderr)
+                self.assertFalse(block_file.exists())
+                self.assertFalse((repo / "handoffs/.jarvis/ui.pid").exists())
+                self.assertFalse((repo / "handoffs/.jarvis/ui.url").exists())
+            finally:
                 self._force_cleanup_ui(repo, env)
 
 
