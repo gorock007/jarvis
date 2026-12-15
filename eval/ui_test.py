@@ -1239,6 +1239,11 @@ class TestXSSSafety(unittest.TestCase):
         html_src = UI.INDEX_HTML
         self.assertIn("function escapeHtml(", html_src)
         self.assertIn("const escaped = escapeHtml(raw);", html_src)
+        # Crisp typography: integer font sizes, no forced thinning, AA-contrast ink
+        self.assertIsNone(re.search(r"font-size:\s*[0-9]+\.[0-9]+(px|em)", html_src))
+        self.assertNotIn("-webkit-font-smoothing: antialiased", html_src)
+        self.assertIn("#f4f3ef", html_src)
+        self.assertIn("#949087", html_src)
         self.assertIn("/^https?:\\/\\//i.test(url)", html_src)
         # Step 2 + Option B UI controls & polish present
         self.assertIn('id="diffBtn"', html_src)
