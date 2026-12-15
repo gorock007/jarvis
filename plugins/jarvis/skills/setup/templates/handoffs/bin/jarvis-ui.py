@@ -31,7 +31,7 @@ import sys
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 sys.dont_write_bytecode = True
 
@@ -1342,6 +1342,63 @@ def _resolve_allowed_handoff(repo_dir: Path, file_name: Any) -> Tuple[Optional[P
     return (target_real, None)
 
 
+def _resolve_allowed_repo_file(repo_dir: Path, raw_path: Any) -> Tuple[Optional[Path], Optional[str]]:
+    """Validate a repo-relative path or file:// URL to a regular file inside repo_dir (never .git/)."""
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return (None, "file path is required")
+    if "\x00" in raw_path:
+        return (None, "invalid file path")
+    path_str = raw_path.strip()
+    if path_str.startswith("-"):
+        return (None, "invalid file path")
+
+    is_url = path_str.lower().startswith("file://")
+    if is_url:
+        path_str = path_str[len("file://"):]
+        if path_str.lower().startswith("localhost/"):
+            path_str = path_str[len("localhost"):]
+    if "#" in path_str:
+        path_str = path_str.split("#", 1)[0]
+    if is_url:
+        path_str = unquote(path_str)
+    if not path_str or "\x00" in path_str or path_str.startswith("-"):
+        return (None, "invalid file path")
+
+    try:
+        repo_real = repo_dir.resolve()
+    except OSError:
+        return (None, "repo not found")
+
+    candidate = Path(path_str)
+    if candidate.is_absolute():
+        try:
+            rel = candidate.relative_to(repo_real)
+        except ValueError:
+            try:
+                rel = candidate.relative_to(repo_dir.absolute())
+            except ValueError:
+                return (None, "file is outside the repo")
+    elif is_url:
+        return (None, "invalid file URL")
+    else:
+        rel = candidate
+
+    parts = rel.parts
+    if not parts or ".." in parts or parts[0] == ".git":
+        return (None, "invalid file path")
+
+    try:
+        target_real = (repo_real / rel).resolve()
+        rel_real = target_real.relative_to(repo_real)
+    except (OSError, ValueError):
+        return (None, "file is outside the repo")
+    if rel_real.parts and rel_real.parts[0] == ".git":
+        return (None, "invalid file path")
+    if not target_real.is_file():
+        return (None, "file not found")
+    return (target_real, None)
+
+
 def _resolve_terminal_target(repo_dir: Path, target: Any) -> Tuple[Optional[str], Optional[str], Optional[str]]:
     """Resolve 'lead' or a running worker terminal from handoffs/OPEN.md."""
     if target is None or target == "":
@@ -1570,6 +1627,7 @@ def build_state(cfg: UIConfig) -> Dict[str, Any]:
     return {
         "repo": {
             "name": cfg.repo_dir.name,
+            "path": str(cfg.repo_dir.resolve()),
         },
         "lead": {
             "agent": lead_agent,
@@ -2108,7 +2166,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     padding: 24px 20px 32px;
   }
   .timeline {
-    max-width: 74ch;
+    max-width: 78ch;
     margin: 0 auto;
     display: flex;
     flex-direction: column;
@@ -2151,6 +2209,29 @@ INDEX_HTML = r"""<!DOCTYPE html>
     align-self: stretch;
     padding: 2px 0;
   }
+  .msg-assistant + .msg-assistant {
+    border-top: 1px solid var(--border);
+    padding-top: 16px;
+  }
+  .msg-assistant .prose { line-height: 1.65; }
+  .msg-copy-btn {
+    margin-left: auto;
+    padding: 1px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink-soft);
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.12s ease, background 0.12s ease;
+  }
+  .msg-assistant:hover .msg-copy-btn,
+  .msg-copy-btn:focus-visible,
+  .msg-copy-btn.copied { opacity: 1; }
+  .msg-copy-btn:hover { background: var(--subtle); color: var(--ink-muted); }
+  @media (hover: none) { .msg-copy-btn { opacity: 1; } }
   .msg-meta {
     display: flex;
     align-items: center;
@@ -2172,18 +2253,31 @@ INDEX_HTML = r"""<!DOCTYPE html>
     flex-direction: column;
     align-items: center;
     gap: 6px;
-    margin: 2px 0;
+    margin: 0;
+  }
+  .watcher-rule {
+    align-self: stretch;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .watcher-rule::before,
+  .watcher-rule::after {
+    content: "";
+    flex: 1 1 auto;
+    height: 1px;
+    background: var(--border);
   }
   .watcher-btn {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 3px 11px;
+    padding: 2px 9px;
     border-radius: 999px;
-    border: 1px solid var(--border);
-    background: var(--surface);
+    border: 0;
+    background: transparent;
     color: var(--ink-soft);
-    font-size: 11.5px;
+    font-size: 11px;
     cursor: pointer;
   }
   .watcher-btn:hover { background: var(--subtle); color: var(--ink-muted); }
@@ -2217,26 +2311,37 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .tool-block {
     margin: 4px 0 10px;
   }
-  .tool-pill {
+  .tool-toggle {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: var(--subtle);
-    color: var(--ink-muted);
+    gap: 5px;
+    padding: 1px 6px 1px 2px;
+    margin-left: -2px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink-soft);
+    font: inherit;
     font-size: 12px;
     cursor: pointer;
   }
-  .tool-pill:hover { background: var(--subtle-hover); color: var(--ink); }
+  .tool-toggle:hover { color: var(--ink-muted); background: var(--subtle); }
+  .tool-toggle .chev {
+    display: inline-block;
+    width: 10px;
+    font-size: 10px;
+    transition: transform 0.15s ease;
+  }
+  .tool-toggle[aria-expanded="true"] .chev { transform: rotate(90deg); }
   .tool-list {
-    margin: 6px 0 0 4px;
-    padding: 8px 12px;
-    border-left: 2px solid var(--border-strong);
+    margin: 6px 0 0 5px;
+    padding: 2px 0 2px 12px;
+    border-left: 1px solid var(--border-strong);
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 3px;
+    max-height: 280px;
+    overflow-y: auto;
     font-size: 12.5px;
     color: var(--ink-muted);
   }
@@ -2244,18 +2349,34 @@ INDEX_HTML = r"""<!DOCTYPE html>
     display: flex;
     align-items: baseline;
     gap: 8px;
+    min-width: 0;
   }
-  .tool-item .t-name {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    color: var(--ink-soft);
+  .tool-item .t-badge {
     flex: 0 0 auto;
+    min-width: 46px;
+    padding: 0 6px;
+    border-radius: 4px;
+    background: var(--subtle);
+    color: var(--ink-soft);
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    text-align: center;
+  }
+  .tool-item .t-badge.b-edit,
+  .tool-item .t-badge.b-write { color: var(--amber); background: var(--amber-bg); }
+  .tool-item .t-badge.b-run { color: var(--green); background: var(--green-bg); }
+  .tool-item .t-sum {
+    min-width: 0;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    overflow-wrap: anywhere;
   }
 
   /* Markdown prose */
   .prose > *:first-child { margin-top: 0; }
   .prose > *:last-child { margin-bottom: 0; }
-  .prose p { margin: 0 0 10px; }
+  .prose p { margin: 0 0 11px; }
   .prose h1, .prose h2, .prose h3, .prose h4 {
     margin: 14px 0 6px;
     font-weight: 600;
@@ -2265,29 +2386,140 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .prose h1 { font-size: 17px; }
   .prose h2 { font-size: 15.5px; }
   .prose h3 { font-size: 14.5px; }
-  .prose ul { margin: 0 0 10px; padding-left: 20px; }
-  .prose li { margin: 2px 0; }
+  .prose ul, .prose ol { margin: 0 0 11px; padding-left: 22px; }
+  .prose li { margin: 5px 0; }
+  .prose li > ul, .prose li > ol { margin: 4px 0 0; }
+  .prose li::marker { color: var(--ink-soft); }
+  .prose ol > li::marker { font-variant-numeric: tabular-nums; font-size: 0.92em; }
+  .prose .prose-section {
+    margin: 14px 0 6px;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--ink);
+  }
   .prose code {
     font-family: var(--font-mono);
-    font-size: 12.5px;
+    font-size: 0.86em;
     padding: 1px 5px;
     border-radius: 5px;
-    background: var(--code-bg);
+    border: 1px solid var(--border);
+    background: var(--subtle);
+    color: var(--ink);
   }
   .prose pre {
-    margin: 8px 0 12px;
+    margin: 0;
     padding: 10px 12px;
-    border-radius: 8px;
-    border: 1px solid var(--border);
     background: var(--code-bg);
     overflow-x: auto;
   }
   .prose pre code {
+    display: block;
     padding: 0;
+    border: 0;
     background: transparent;
     font-size: 12.5px;
     line-height: 1.5;
+    white-space: pre;
   }
+  .prose .code-block {
+    margin: 8px 0 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--code-bg);
+    overflow: hidden;
+  }
+  .prose .code-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 3px 6px 3px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--subtle);
+    font-size: 11px;
+    color: var(--ink-soft);
+  }
+  .prose .code-lang { font-family: var(--font-mono); text-transform: lowercase; }
+  .code-copy-btn {
+    padding: 1px 8px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--ink-soft);
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .code-copy-btn:hover { background: var(--subtle-hover); color: var(--ink); }
+  .prose .diff-add { display: inline-block; min-width: 100%; color: var(--green); background: var(--green-bg); }
+  .prose .diff-del { display: inline-block; min-width: 100%; color: var(--red); background: var(--red-bg); }
+  .prose .diff-hunk { color: var(--ink-soft); }
+  .prose .md-table-wrap {
+    margin: 8px 0 12px;
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  .prose .md-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
+  }
+  .prose .md-table th,
+  .prose .md-table td {
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    vertical-align: top;
+  }
+  .prose .md-table th {
+    background: var(--subtle);
+    font-weight: 600;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+  .prose .md-table tbody tr:last-child td { border-bottom: 0; }
+  .prose .md-table .al-c { text-align: center; }
+  .prose .md-table .al-r { text-align: right; }
+  .prose blockquote {
+    margin: 8px 0 12px;
+    padding: 6px 12px;
+    border-left: 3px solid var(--border-strong);
+    border-radius: 0 6px 6px 0;
+    background: var(--subtle);
+    color: var(--ink-muted);
+  }
+  .prose .md-hr {
+    margin: 14px 0;
+    border: 0;
+    border-top: 1px solid var(--border);
+  }
+  .prose .file-chip {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 4px;
+    max-width: 100%;
+    padding: 0 6px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-family: var(--font-mono);
+    font-size: 0.86em;
+    line-height: 1.5;
+    vertical-align: baseline;
+    overflow-wrap: anywhere;
+    text-align: left;
+  }
+  .prose button.file-chip { cursor: pointer; }
+  .prose button.file-chip:hover { background: var(--subtle); border-color: var(--border-strong); }
+  .prose .file-chip svg { flex: 0 0 auto; align-self: center; color: var(--ink-soft); }
+  .prose .file-chip .fc-line { color: var(--ink-soft); }
+  .prose .file-chip code { padding: 0; border: 0; background: transparent; font-size: 1em; }
   .prose a {
     color: var(--ink);
     text-decoration: underline;
@@ -2813,84 +3045,305 @@ INDEX_HTML = r"""<!DOCTYPE html>
       .replace(/'/g, "&#39;");
   }
 
-  function renderInline(escaped) {
-    const codeSlots = [];
-    let s = escaped.replace(/`([^`]+)`/g, function(_, code) {
-      const idx = codeSlots.length;
-      codeSlots.push("<code>" + code + "</code>");
-      return "\u0000CODE" + idx + "\u0000";
-    });
-    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, function(_, label, url) {
-      if (/^https?:\/\//i.test(url)) {
-        return '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + label + "</a>";
-      }
-      return label;
-    });
+  function unescapeHtml(str) {
+    return String(str)
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&amp;/g, "&");
+  }
+
+  // Render context for links and copy buttons; renderTimeline refreshes it.
+  const mdCtx = { repoPath: "", rexAvail: false };
+  const copyStore = new Map();
+  const copiedKeys = new Set();
+  let mdCodeCounter = 0;
+  const FILE_ICON_SVG =
+    '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">' +
+    '<path d="M4 1.75h5.25L12.5 5v9.25H4z"/><path d="M9 1.75V5.25h3.5"/></svg>';
+
+  // Turn a markdown link target into a file chip, or null when it isn't a file link.
+  function renderFileChip(labelHtml, escapedUrl) {
+    let url = unescapeHtml(escapedUrl);
+    if (/^[a-z][a-z0-9+.-]*:/i.test(url) && !/^file:\/\//i.test(url)) return null;
+    if (url.charAt(0) === "#") return null;
+    let isFileUrl = false;
+    if (/^file:\/\//i.test(url)) {
+      isFileUrl = true;
+      url = url.replace(/^file:\/\/(localhost)?/i, "");
+    }
+    let frag = "";
+    const hashAt = url.indexOf("#");
+    if (hashAt >= 0) {
+      frag = url.slice(hashAt + 1);
+      url = url.slice(0, hashAt);
+    }
+    try { url = decodeURIComponent(url); } catch (_) { /* keep raw */ }
+    if (!url || url.indexOf("\u0000") >= 0) return null;
+
+    let suffix = "";
+    const lm = /^L(\d+)(?:-L?(\d+))?$/.exec(frag);
+    if (lm) suffix = ":" + lm[1] + (lm[2] ? "-" + lm[2] : "");
+
+    const root = (mdCtx.repoPath || "").replace(/\/+$/, "");
+    let rel = null;
+    if (url.charAt(0) === "/") {
+      if (root && url.indexOf(root + "/") === 0) rel = url.slice(root.length + 1);
+    } else if (!isFileUrl) {
+      rel = url.replace(/^\.\//, "");
+    }
+    if (rel !== null) {
+      const parts = rel.split("/");
+      if (!rel || parts.indexOf("..") >= 0 || parts[0] === ".git" || rel.charAt(0) === "-") rel = null;
+    }
+
+    const plainLabel = unescapeHtml(labelHtml.replace(/<[^>]*>/g, ""));
+    const showSuffix = suffix && !plainLabel.endsWith(suffix) ? '<span class="fc-line">' + suffix + "</span>" : "";
+    const inner = FILE_ICON_SVG + "<span>" + labelHtml + "</span>" + showSuffix;
+    if (rel !== null && mdCtx.rexAvail) {
+      const relEsc = escapeHtml(rel);
+      return '<button type="button" class="file-chip" data-open-file="' + relEsc + '" title="Open ' + relEsc + ' in Rex">' + inner + "</button>";
+    }
+    return '<span class="file-chip" title="' + escapeHtml(rel !== null ? rel : url) + '">' + inner + "</span>";
+  }
+
+  function renderEmphasis(s) {
     s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     s = s.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, "$1<em>$2</em>");
-    for (let i = 0; i < codeSlots.length; i++) {
-      s = s.split("\u0000CODE" + i + "\u0000").join(codeSlots[i]);
+    return s;
+  }
+
+  function renderInline(escaped) {
+    const slots = [];
+    function slot(htmlStr) {
+      slots.push(htmlStr);
+      return "\u0000S" + (slots.length - 1) + "\u0000";
+    }
+    let s = escaped.replace(/`([^`]+)`/g, function(_, code) {
+      return slot("<code>" + code + "</code>");
+    });
+    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, function(_, label, url) {
+      const labelHtml = renderEmphasis(label);
+      if (/^https?:\/\//i.test(url)) {
+        return slot('<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + labelHtml + "</a>");
+      }
+      const chip = renderFileChip(labelHtml, url);
+      return chip ? slot(chip) : labelHtml;
+    });
+    s = renderEmphasis(s);
+    // Slots may nest (code inside a link label), so expand until none remain.
+    for (let pass = 0; pass < 3 && s.indexOf("\u0000S") >= 0; pass++) {
+      s = s.replace(/\u0000S(\d+)\u0000/g, function(_, n) { return slots[Number(n)] || ""; });
     }
     return s;
   }
 
-  function renderMarkdown(raw) {
-    const escaped = escapeHtml(raw);
-    const lines = escaped.split("\n");
-    const out = [];
-    let inCode = false;
-    let codeBuf = [];
-    let inList = false;
+  function renderCodeBlock(lang, escapedLines, keyPrefix) {
+    const key = keyPrefix + ":code" + (mdCodeCounter++);
+    copyStore.set(key, unescapeHtml(escapedLines.join("\n")));
+    let body;
+    if (lang.toLowerCase() === "diff" || lang.toLowerCase() === "patch") {
+      body = escapedLines.map(function(l) {
+        if (l.indexOf("@@") === 0) return '<span class="diff-hunk">' + l + "</span>";
+        if (l.charAt(0) === "+") return '<span class="diff-add">' + l + "</span>";
+        if (l.charAt(0) === "-") return '<span class="diff-del">' + l + "</span>";
+        return l;
+      }).join("\n");
+    } else {
+      body = escapedLines.join("\n");
+    }
+    return (
+      '<div class="code-block"><div class="code-head"><span class="code-lang">' + escapeHtml(lang || "text") + "</span>" +
+      '<button class="code-copy-btn" type="button" data-copy-code="' + escapeHtml(key) + '">' +
+      (copiedKeys.has(key) ? "Copied" : "Copy") + "</button></div>" +
+      "<pre><code>" + body + "</code></pre></div>"
+    );
+  }
 
-    function closeList() {
-      if (inList) {
-        out.push("</ul>");
-        inList = false;
+  function splitTableRow(line) {
+    let t = line.trim();
+    if (t.charAt(0) === "|") t = t.slice(1);
+    if (t.endsWith("|") && !t.endsWith("\\|")) t = t.slice(0, -1);
+    return t.replace(/\\\|/g, "\u0001").split("|").map(function(c) {
+      return c.trim().replace(/\u0001/g, "|");
+    });
+  }
+
+  const TABLE_SEP_RE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
+  const HR_RE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
+  const FENCE_RE = /^\s*```\s*([A-Za-z0-9_+#.-]+)?/;
+  const LIST_RE = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
+  const QUOTE_RE = /^\s{0,3}&gt;\s?(.*)$/;
+  const SECTION_RE = /^\*\*([^*]+)\*\*:?$/;
+
+  function indentWidth(ws) {
+    return ws.replace(/\t/g, "    ").length;
+  }
+
+  // Block renderer over already-escaped lines.
+  function renderBlocks(lines, keyPrefix) {
+    const out = [];
+    const listStack = [];
+    let para = [];
+
+    function flushPara() {
+      if (!para.length) return;
+      if (para.length === 1) {
+        const sm = SECTION_RE.exec(para[0].trim());
+        if (sm) {
+          out.push('<div class="prose-section">' + renderInline(sm[1]) + "</div>");
+          para = [];
+          return;
+        }
       }
+      out.push("<p>" + para.map(function(l) { return renderInline(l.trim()); }).join("<br>") + "</p>");
+      para = [];
+    }
+    function closeLists(toDepth) {
+      while (listStack.length > toDepth) {
+        const top = listStack.pop();
+        out.push("</li></" + top.type + ">");
+      }
+    }
+    function nextNonBlank(from) {
+      for (let k = from; k < lines.length; k++) if (lines[k].trim()) return lines[k];
+      return null;
     }
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
-      if (line.startsWith("```")) {
-        closeList();
-        if (inCode) {
-          out.push("<pre><code>" + codeBuf.join("\n") + "</code></pre>");
-          codeBuf = [];
-          inCode = false;
-        } else {
-          inCode = true;
+
+      const fm = FENCE_RE.exec(line);
+      if (fm) {
+        flushPara();
+        const inList = listStack.length > 0 && indentWidth(/^\s*/.exec(line)[0]) > 0;
+        if (!inList) closeLists(0);
+        const buf = [];
+        let j = i + 1;
+        while (j < lines.length && !/^\s*```\s*$/.test(lines[j])) {
+          buf.push(lines[j]);
+          j++;
+        }
+        out.push(renderCodeBlock(fm[1] || "", buf, keyPrefix));
+        i = j;
+        continue;
+      }
+
+      if (!line.trim()) {
+        flushPara();
+        const nxt = nextNonBlank(i + 1);
+        if (listStack.length && !(nxt !== null && (LIST_RE.test(nxt) || /^\s+\S/.test(nxt) || FENCE_RE.test(nxt)))) {
+          closeLists(0);
         }
         continue;
       }
-      if (inCode) {
-        codeBuf.push(line);
+
+      if (HR_RE.test(line)) {
+        flushPara();
+        closeLists(0);
+        out.push('<hr class="md-hr">');
         continue;
       }
-      const hm = /^(#{1,4})\s+(.*)$/.exec(line);
+
+      const hm = /^(#{1,6})\s+(.*)$/.exec(line);
       if (hm) {
-        closeList();
+        flushPara();
+        closeLists(0);
         const lvl = Math.min(4, hm[1].length);
         out.push("<h" + lvl + ">" + renderInline(hm[2]) + "</h" + lvl + ">");
         continue;
       }
-      const lm = /^\s*[-*]\s+(.*)$/.exec(line);
-      if (lm) {
-        if (!inList) {
-          out.push("<ul>");
-          inList = true;
+
+      if (line.indexOf("|") >= 0 && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1]) && lines[i + 1].indexOf("|") >= 0) {
+        flushPara();
+        closeLists(0);
+        const head = splitTableRow(line);
+        const aligns = splitTableRow(lines[i + 1]).map(function(c) {
+          const l = c.charAt(0) === ":";
+          const r = c.endsWith(":");
+          return l && r ? "al-c" : r ? "al-r" : "";
+        });
+        function cell(tag, txt, idx) {
+          const al = aligns[idx] ? ' class="' + aligns[idx] + '"' : "";
+          return "<" + tag + al + ">" + renderInline(txt) + "</" + tag + ">";
         }
-        out.push("<li>" + renderInline(lm[1]) + "</li>");
+        const rows = [];
+        let j = i + 2;
+        while (j < lines.length && lines[j].trim() && lines[j].indexOf("|") >= 0) {
+          rows.push(splitTableRow(lines[j]));
+          j++;
+        }
+        const th = head.map(function(c, idx) { return cell("th", c, idx); }).join("");
+        const tb = rows.map(function(r) {
+          const cells = [];
+          for (let c = 0; c < head.length; c++) cells.push(cell("td", r[c] || "", c));
+          return "<tr>" + cells.join("") + "</tr>";
+        }).join("");
+        out.push(
+          '<div class="md-table-wrap"><table class="md-table"><thead><tr>' + th +
+          "</tr></thead><tbody>" + tb + "</tbody></table></div>"
+        );
+        i = j - 1;
         continue;
       }
-      closeList();
-      if (!line.trim()) continue;
-      out.push("<p>" + renderInline(line) + "</p>");
+
+      if (QUOTE_RE.test(line)) {
+        flushPara();
+        closeLists(0);
+        const inner = [];
+        let j = i;
+        while (j < lines.length && QUOTE_RE.test(lines[j])) {
+          inner.push(QUOTE_RE.exec(lines[j])[1]);
+          j++;
+        }
+        out.push("<blockquote>" + renderBlocks(inner, keyPrefix) + "</blockquote>");
+        i = j - 1;
+        continue;
+      }
+
+      const lm = LIST_RE.exec(line);
+      if (lm) {
+        flushPara();
+        const indent = indentWidth(lm[1]);
+        const ordered = /\d/.test(lm[2]);
+        const type = ordered ? "ol" : "ul";
+        while (listStack.length && listStack[listStack.length - 1].indent > indent) {
+          closeLists(listStack.length - 1);
+        }
+        let top = listStack[listStack.length - 1];
+        if (top && top.indent === indent && top.type !== type) {
+          closeLists(listStack.length - 1);
+          top = listStack[listStack.length - 1];
+        }
+        if (!top || indent > top.indent) {
+          const start = ordered ? parseInt(lm[2], 10) : 1;
+          out.push(ordered ? (start !== 1 ? '<ol start="' + start + '"><li>' : "<ol><li>") : "<ul><li>");
+          listStack.push({ type: type, indent: indent });
+        } else {
+          out.push("</li><li>");
+        }
+        out.push(renderInline(lm[3]));
+        continue;
+      }
+
+      if (listStack.length && /^\s+\S/.test(line)) {
+        out.push("<br>" + renderInline(line.trim()));
+        continue;
+      }
+
+      closeLists(0);
+      para.push(line);
     }
-    if (inCode) {
-      out.push("<pre><code>" + codeBuf.join("\n") + "</code></pre>");
-    }
-    closeList();
-    return out.join("\n");
+    flushPara();
+    closeLists(0);
+    return out.join("");
+  }
+
+  function renderMarkdown(raw, keyPrefix) {
+    const escaped = escapeHtml(raw);
+    mdCodeCounter = 0;
+    return renderBlocks(escaped.split("\n"), keyPrefix || "md");
   }
 
   function fmtTokens(n) {
@@ -3193,9 +3646,29 @@ INDEX_HTML = r"""<!DOCTYPE html>
     }
   }
 
+  // Step badge for the tool timeline; the verb moves from the summary into the badge.
+  function toolBadge(t) {
+    const cat = String(t.category || "");
+    const low = String(t.name || "").toLowerCase();
+    const sum = String(t.summary || t.name || "");
+    let label = "Tool";
+    if (cat === "command") label = "Run";
+    else if (cat === "file_read") label = "Read";
+    else if (cat === "file_edit") label = /^write/.test(low) || /^Write\b/.test(sum) || low === "notebookedit" ? "Write" : "Edit";
+    else if (cat === "search") label = "Search";
+    else if (cat === "agent") label = "Agent";
+    let text = sum;
+    const verb = new RegExp("^" + label + "(:\\s*|\\s+)");
+    if (label !== "Tool" && label !== "Run" && verb.test(sum)) text = sum.replace(verb, "");
+    return { label: label, cls: "b-" + label.toLowerCase(), text: text || sum };
+  }
+
   function renderTimeline(st) {
     const msgs = st.messages || [];
     const html = [];
+    mdCtx.repoPath = (st.repo && st.repo.path) || "";
+    mdCtx.rexAvail = Boolean(st.rex_available);
+    copyStore.clear();
 
     if (!msgs.length && !st.working && !pendingSend) {
       const src = st.transcript_source || {};
@@ -3219,12 +3692,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
             const wKey = String(m.id || ("m-" + i));
             const isOpen = expandedWatchers.has(wKey);
             const timeStr = fmtTime(m.ts);
-            html.push('<div class="msg-watcher">');
+            html.push('<div class="msg-watcher"><div class="watcher-rule">');
             html.push(
-              '<button class="watcher-btn" type="button" data-watcher="' + escapeHtml(wKey) + '">' +
+              '<button class="watcher-btn" type="button" data-watcher="' + escapeHtml(wKey) + '" aria-expanded="' + isOpen + '">' +
               "Watcher update" + (timeStr ? " · " + escapeHtml(timeStr) : "") +
               (isOpen ? " ▾" : " ▸") +
-              "</button>"
+              "</button></div>"
             );
             if (isOpen) {
               html.push('<div class="watcher-body">' + escapeHtml(m.text) + "</div>");
@@ -3233,11 +3706,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
           } else {
             const gKey = "wg:" + String(group[0].id || i);
             const isOpen = expandedWatchers.has(gKey);
-            html.push('<div class="msg-watcher">');
+            html.push('<div class="msg-watcher"><div class="watcher-rule">');
             html.push(
-              '<button class="watcher-btn" type="button" data-watcher="' + escapeHtml(gKey) + '">' +
+              '<button class="watcher-btn" type="button" data-watcher="' + escapeHtml(gKey) + '" aria-expanded="' + isOpen + '">' +
               group.length + " watcher updates" + (isOpen ? " ▾" : " ▸") +
-              "</button>"
+              "</button></div>"
             );
             if (isOpen) {
               html.push('<div class="watcher-group-list">');
@@ -3266,7 +3739,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
           if (timeStr) {
             html.push('<div class="msg-meta"><span class="role">You</span><span>' + escapeHtml(timeStr) + "</span></div>");
           }
-          html.push('<div class="prose">' + renderMarkdown(m.text) + "</div>");
+          html.push('<div class="prose">' + renderMarkdown(m.text, "u:" + mid) + "</div>");
           html.push("</div>");
           continue;
         }
@@ -3278,6 +3751,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
         if (m.usage && m.usage.context_tokens) {
           html.push("<span>" + escapeHtml(fmtTokens(m.usage.context_tokens)) + " ctx</span>");
         }
+        const msgKey = "msg:" + mid;
+        copyStore.set(msgKey, String(m.text || ""));
+        html.push(
+          '<button class="msg-copy-btn' + (copiedKeys.has(msgKey) ? " copied" : "") +
+          '" type="button" data-copy-msg="' + escapeHtml(msgKey) + '" title="Copy message as Markdown">' +
+          (copiedKeys.has(msgKey) ? "Copied" : "Copy") + "</button>"
+        );
         html.push("</div>");
 
         if (m.tools && m.tools.length) {
@@ -3285,17 +3765,18 @@ INDEX_HTML = r"""<!DOCTYPE html>
           const label = m.tools_summary || (m.tools.length + " steps");
           html.push('<div class="tool-block">');
           html.push(
-            '<button class="tool-pill" type="button" data-tools="' + mid + '">' +
-            escapeHtml(label) + (isOpen ? " ▾" : " ▸") +
+            '<button class="tool-toggle" type="button" data-tools="' + mid + '" aria-expanded="' + isOpen + '">' +
+            '<span class="chev">▸</span><span>' + escapeHtml(label) + "</span>" +
             "</button>"
           );
           if (isOpen) {
             html.push('<div class="tool-list">');
             for (let j = 0; j < m.tools.length; j++) {
               const t = m.tools[j];
+              const b = toolBadge(t);
               html.push(
-                '<div class="tool-item"><span class="t-name">' + escapeHtml(t.name) +
-                "</span><span>" + escapeHtml(t.summary) + "</span></div>"
+                '<div class="tool-item" title="' + escapeHtml(t.name) + '"><span class="t-badge ' + b.cls + '">' +
+                escapeHtml(b.label) + '</span><span class="t-sum">' + escapeHtml(b.text) + "</span></div>"
               );
             }
             html.push("</div>");
@@ -3303,7 +3784,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
           html.push("</div>");
         }
 
-        html.push('<div class="prose">' + renderMarkdown(m.text) + "</div>");
+        html.push('<div class="prose">' + renderMarkdown(m.text, "a:" + mid) + "</div>");
         html.push("</article>");
       }
 
@@ -3316,7 +3797,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
           '<div class="msg-meta"><span class="role">You</span>' +
           '<span class="pending-pill">' + escapeHtml(pendingLabel) + "</span></div>"
         );
-        html.push('<div class="prose">' + renderMarkdown(pendingSend.text) + "</div>");
+        html.push('<div class="prose">' + renderMarkdown(pendingSend.text, "pending") + "</div>");
         html.push("</div>");
       }
 
@@ -3771,8 +4252,67 @@ INDEX_HTML = r"""<!DOCTYPE html>
     }
   });
 
-  // Delegate clicks on collapsible tool chips & watcher dividers
-  el.timeline.addEventListener("click", function(ev) {
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) { /* fall back below */ }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function handleCopyClick(btn, key) {
+    if (!copyStore.has(key)) return;
+    const ok = await copyText(copyStore.get(key));
+    if (!ok) {
+      setStatus("Copy failed", "err");
+      return;
+    }
+    copiedKeys.add(key);
+    btn.textContent = "Copied";
+    btn.classList.add("copied");
+    setTimeout(function() {
+      copiedKeys.delete(key);
+      const live = el.timeline.querySelector('[data-copy-msg="' + CSS.escape(key) + '"], [data-copy-code="' + CSS.escape(key) + '"]');
+      if (live) {
+        live.textContent = "Copy";
+        live.classList.remove("copied");
+      }
+    }, 1500);
+  }
+
+  // Delegate clicks on collapsible tool steps, watcher dividers, copy buttons & file chips
+  el.timeline.addEventListener("click", async function(ev) {
+    const copyBtn = ev.target.closest("[data-copy-msg], [data-copy-code]");
+    if (copyBtn) {
+      const key = copyBtn.getAttribute("data-copy-msg") || copyBtn.getAttribute("data-copy-code");
+      if (key) await handleCopyClick(copyBtn, key);
+      return;
+    }
+    const fileBtn = ev.target.closest("[data-open-file]");
+    if (fileBtn) {
+      const rel = fileBtn.getAttribute("data-open-file");
+      if (!rel || fileBtn.disabled) return;
+      fileBtn.disabled = true;
+      const res = await postAction({ action: "open_file", path: rel });
+      fileBtn.disabled = false;
+      setStatus(res.ok ? ("Opened " + rel + " in Rex") : res.error, res.ok ? "ok" : "err");
+      return;
+    }
     const tBtn = ev.target.closest("[data-tools]");
     if (tBtn) {
       const id = tBtn.getAttribute("data-tools");
@@ -4375,6 +4915,21 @@ class JarvisUIHandler(BaseHTTPRequestHandler):
                 REX_TIMEOUT_SEC,
                 "open_handoff",
                 {"action": action, "file": file_arg},
+            )
+            return
+
+        if action == "open_file":
+            path_arg = payload.get("path")
+            target_real, err = _resolve_allowed_repo_file(cfg.repo_dir, path_arg)
+            if target_real is None:
+                self._send_json(400, {"ok": False, "error": err or "invalid file"})
+                return
+            rel = str(target_real.relative_to(cfg.repo_dir.resolve()))
+            self._run_subprocess(
+                [cfg.rex_bin, "do", "leaf_open", f"target={target_real}"],
+                REX_TIMEOUT_SEC,
+                "open_file",
+                {"action": action, "path": rel},
             )
             return
 

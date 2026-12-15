@@ -931,6 +931,95 @@ class TestHTTPServerAndSecurity(unittest.TestCase):
         self.assertLessEqual(threading.active_count(), before)
 
 
+    def test_open_file_action_confined_to_repo(self):
+        hdrs = {
+            "X-Jarvis-Token": self.token,
+            "Content-Type": "application/json",
+            "Origin": f"http://127.0.0.1:{self.port}",
+            "Sec-Fetch-Site": "same-origin",
+        }
+        doc = _write(self.repo / "docs/hosts.md", "# Hosts\n")
+        _write(self.repo / ".git/HEAD", "ref: refs/heads/main\n")
+        (self.repo / "docs/escape.md").symlink_to(_write(self.root / "outside.md", "secret\n"))
+
+        st, _, data = self._req("GET", "/api/state", headers={"X-Jarvis-Token": self.token})
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(data.decode())["repo"]["path"], str(self.repo.resolve()))
+
+        for path_arg in ("docs/hosts.md", f"file://{self.repo.resolve()}/docs/hosts.md#L10-L20"):
+            if self.rex_log.exists():
+                self.rex_log.unlink()
+            st, _, data = self._req(
+                "POST", "/api/action", headers=hdrs,
+                body=json.dumps({"action": "open_file", "path": path_arg}).encode(),
+            )
+            self.assertEqual(st, 200, path_arg)
+            self.assertEqual(json.loads(data.decode())["path"], "docs/hosts.md")
+            self.assertEqual(
+                json.loads(self.rex_log.read_text()),
+                [str(self.fake_rex), "do", "leaf_open", f"target={doc.resolve()}"],
+            )
+
+        self.rex_log.unlink()
+        for bad in (
+            "../outside.md",
+            "docs/../../outside.md",
+            str(self.root / "outside.md"),
+            f"file://{self.root}/outside.md",
+            "docs/escape.md",
+            ".git/HEAD",
+            "docs/missing.md",
+            "docs",
+            "-rf",
+            "",
+            None,
+            "docs/hosts.md\x00",
+        ):
+            st, _, _ = self._req(
+                "POST", "/api/action", headers=hdrs,
+                body=json.dumps({"action": "open_file", "path": bad}).encode(),
+            )
+            self.assertEqual(st, 400, f"expected 400 for {bad!r}")
+        self.assertFalse(self.rex_log.exists())
+
+
+class TestResolveAllowedRepoFile(unittest.TestCase):
+    def test_accepts_repo_files_and_rejects_escapes(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            target = _write(repo / "src/app.py", "print(1)\n")
+            spaced = _write(repo / "docs/a b.md", "x\n")
+            _write(repo / ".git/config", "[core]\n")
+            outside = _write(root / "outside.txt", "secret\n")
+            (repo / "link-out.txt").symlink_to(outside)
+            (repo / "link-git").symlink_to(repo / ".git/config")
+            (repo / "link-in.py").symlink_to(target)
+            real = repo.resolve()
+
+            for ok_arg, want in (
+                ("src/app.py", target),
+                ("./src/app.py", target),
+                (f"{real}/src/app.py", target),
+                (f"file://{real}/src/app.py#L10-L20", target),
+                (f"file://localhost{real}/src/app.py#L3", target),
+                (f"file://{real}/docs/a%20b.md", spaced),
+                ("link-in.py", target),
+            ):
+                got, err = UI._resolve_allowed_repo_file(repo, ok_arg)
+                self.assertIsNone(err, ok_arg)
+                self.assertEqual(got, want.resolve(), ok_arg)
+
+            for bad_arg in (
+                None, 7, "", "   ", "-x", "a\x00b", "../outside.txt", "src/../../outside.txt",
+                str(outside), f"file://{outside}", "file://src/app.py", "link-out.txt", "link-git",
+                ".git/config", ".git", "src", "src/missing.py",
+            ):
+                got, err = UI._resolve_allowed_repo_file(repo, bad_arg)
+                self.assertIsNone(got, repr(bad_arg))
+                self.assertTrue(err, repr(bad_arg))
+
+
 class TestCLIAndShutdown(unittest.TestCase):
     def test_open_in_rex_exact_argv_and_missing_warning(self):
         with tempfile.TemporaryDirectory() as td:
@@ -1184,6 +1273,18 @@ class TestXSSSafety(unittest.TestCase):
         self.assertIn('return "amber";', html_src)
         self.assertIn('return "red";', html_src)
         self.assertIn('<span class="q-bar"><span class="q-fill', html_src)
+        # Codex / T3 Code-style readable responses
+        for marker in (
+            ".md-table", "md-table-wrap", ".code-block", "code-head", ".code-copy-btn", "data-copy-code=",
+            ".file-chip", "data-open-file=", ".prose-section", ".msg-copy-btn", "data-copy-msg=",
+            ".tool-toggle", ".t-badge", "max-height: 280px", '"open_file"', "<ol>", "<blockquote>",
+            'class="md-hr"', "diff-add", "diff-del", "diff-hunk", "::marker", "max-width: 78ch",
+            "watcher-rule", "function unescapeHtml(", "function renderFileChip(", "function toolBadge(",
+        ):
+            self.assertTrue(marker in html_src, f"missing marker {marker!r}")
+        self.assertNotIn("tool-pill", html_src)
+        # Language tokens are restricted before they reach the code header
+        self.assertIn("([A-Za-z0-9_+#.-]+)?", html_src)
 
 
 class TestAgyQuotaRefresher(unittest.TestCase):
