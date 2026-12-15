@@ -21,9 +21,11 @@ JARVIS_RED_7D=95         # 7-day weekly % used that turns it red
 JARVIS_PROVIDER_COOLDOWN_MIN=15
 JARVIS_PROVIDER_QUOTA_COOLDOWN_MIN=60
 JARVIS_PROVIDER_DECAY_MIN=30
-# Gemini quota: `agy -p /quota` cached in $JARVIS_HOME/agy-quota.json (no model call).
+# Gemini quota: `agy usage --json` (Antigravity 1.5.22+), falling back to `agy -p /quota`, cached in
+# $JARVIS_HOME/agy-quota.json (no model call). Refreshed by status and band, by jarvis watch while
+# agy leads or is the handover target, and by jarvis-ui.py while agy leads.
 # Amber warns; a fresh red reading refuses `worker: agy` unless --force (never affects Claude caps).
-JARVIS_AGY_QUOTA_REFRESH_MIN=${JARVIS_AGY_QUOTA_REFRESH_MIN:-15}  # status/band refresh it in the background at most this often (minutes, 0–1440); 0 = never
+JARVIS_AGY_QUOTA_REFRESH_MIN=${JARVIS_AGY_QUOTA_REFRESH_MIN:-15}  # each refresher runs it at most this often (minutes, 0–1440); 0 = never
 JARVIS_AGY_QUOTA_AMBER_5H=50  # 5-hour % remaining at or below this turns agy's route amber
 JARVIS_AGY_QUOTA_RED_5H=20    # …red
 JARVIS_AGY_QUOTA_AMBER_7D=40  # weekly % remaining at or below this turns it amber

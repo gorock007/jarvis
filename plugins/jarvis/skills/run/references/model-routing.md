@@ -256,13 +256,18 @@ only the files it lists, never run git commands that change state").
   `gemini-4-neon`, the brief's effort is passed. The suffixes are `-low`,
   `-medium`, `-high`, `-xhigh` and `-max`.
 - **Superset needs setup first** (`references/hosts.md`); tmux doesn't.
-- `agy -p /quota` shows what is left of the Gemini quota. `jarvis status`,
-  `band`, `OPEN.md` and `spawn` surface its cached 5-hour and weekly
-  remaining % and reset countdown on `agy:google:default` (stale after 60
-  min). Amber warns; a fresh **red** reading (`JARVIS_AGY_QUOTA_RED_5H=20` or
-  `JARVIS_AGY_QUOTA_RED_7D=15`) refuses new `worker: agy` spawns and names
-  Codex as fallback — pass `--force` (logged in `audit.log`) only if a brief
-  truly needs Gemini.
+- **Gemini quota.** It is read with `agy usage --json` (Antigravity 1.5.22+),
+  or `agy -p /quota` when that fails, with no model call. `jarvis status`,
+  `band`, the watcher (while agy leads or is the handover target) and the GUI
+  chat (while agy leads) refresh it. `status`, `band`, `OPEN.md` and `spawn`
+  show its cached 5-hour and weekly remaining % and reset countdown on
+  `agy:google:default` (stale after 60 min).
+  - Amber warns.
+  - A fresh **red** reading (`JARVIS_AGY_QUOTA_RED_5H=20` or
+    `JARVIS_AGY_QUOTA_RED_7D=15`) refuses new `worker: agy` spawns and names
+    Codex as the fallback. That keeps Gemini quota for an agy Jarvis. Pass
+    `--force` (logged in `audit.log`) only if a brief truly needs Gemini.
+  - It never changes the Claude caps.
 - **A 429 isn't a crash.** Google can answer `RESOURCE_EXHAUSTED` (429) with
   quota left; the worker idles at its prompt and `jarvis status` shows it as
   crashed. Retry later or route the brief elsewhere.
@@ -281,8 +286,19 @@ writing or green-quota overflow — never as a default just because Jarvis
 itself runs on agy. The band and caps are still the Claude fleet's, and a
 non-Claude Jarvis doesn't count toward them. 3c's sole-review ruling
 names a Neon Jarvis; it gives no free model sole review.
-Setup, what it loses, and its quota notice: `references/hosts.md`, "Jarvis
-on another agent".
+
+**Lead handover.** A managed lead, agy or Claude started with `jarvis lead`,
+can hand the lead to the other in the same terminal. You can do it with
+`jarvis handover`, or the watcher does it when the lead has
+`JARVIS_LEAD_HANDOVER_PCT` (default 5) % or less left in its 5h or 7d window.
+The target needs fresh readings above PCT + `JARVIS_LEAD_HANDOVER_HYSTERESIS_PCT`
+(default 10) in both windows. It never switches back on its own: `jarvis lead
+--primary` asks for `jarvis.conf`'s lead back. An incoming lead routes the
+workers by this file too, checking both 5h and 7d quotas, and never mirrors
+its own CLI. Codex and OpenCode leads are never handed over.
+
+Setup, what it loses, its quota notice and the handover:
+`references/hosts.md`, "Jarvis on another agent" and "Lead handover".
 
 ## 3d. Which id is which tier: `jarvis models`
 

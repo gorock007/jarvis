@@ -99,13 +99,14 @@ provider_report() { # $1 format, $2 legacy band line, remaining query flags
     --agy-amber-7d="${JARVIS_AGY_QUOTA_AMBER_7D-40}" --agy-red-7d="${JARVIS_AGY_QUOTA_RED_7D-15}" "$@"
 }
 
-provider_agy_refresh() { # `agy -p /quota` into $JHOME/agy-quota.json; no model call
+provider_agy_refresh() { # `agy usage --json`, else `agy -p /quota`, into $JHOME/agy-quota.json; no model call
   have python3 && [ -f "${JARVIS_LIB%/lib}/jarvis-provider.py" ] || return 0
   python3 -I -B "${JARVIS_LIB%/lib}/jarvis-provider.py" --refresh-agy-quota --home "$JHOME"
 }
 
-# Starts a refresh in the background, at most once per JARVIS_AGY_QUOTA_REFRESH_MIN, and only
-# when agy is in use here (the lead, a running worker) or a reading already exists. Never waits.
+# Starts that refresh (`agy usage --json`, falling back to `agy -p /quota`) in the background,
+# at most once per JARVIS_AGY_QUOTA_REFRESH_MIN, and only when agy is in use here (the lead, a
+# running worker) or a reading already exists. Never waits.
 provider_agy_refresh_bg() {
   local m=${JARVIS_AGY_QUOTA_REFRESH_MIN-15} t
   case "$m" in ''|*[!0-9]*) m=x ;; esac
