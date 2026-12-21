@@ -122,7 +122,7 @@ valid answer.
 - **Usage bands**: amber at 50%, or when on pace to use the whole 5-hour
   window; red at 75%. The tool's defaults.
 - **Jarvis runs on**: Claude Code on `claude-opus-5-5` (recommended). Or,
-  per repo, `JARVIS_LEAD_AGENT=agy` (Neon, `gemini-4-neon-high`),
+  per repo, `JARVIS_LEAD_AGENT=agy` (Helium, `gemini-helium-high`),
   `codex` (`gpt-6.3-astra`, effort
   `JARVIS_LEAD_EFFORT`, default high) or `opencode` (ask for its
   `provider/model`: it has no default). Never Fable. Then step 4 gives

@@ -40,11 +40,11 @@ never gives it top- or workhorse-tier work. Free models are run by third
 parties, so it never sees real credentials or user data. If OpenCode gets a
 task wrong, Jarvis gives it one correction, then moves the task to `sonnet`.
 
-**agy (Gemini 4 Neon) runs on Google quota** and never counts toward the Claude
+**agy (Gemini Helium) runs on Google quota** and never counts toward the Claude
 caps, even when running a `claude-*` model. Routine technical docs (`README`s,
 `docs/*.md`, changelogs, release notes) go to Claude Sonnet 5.5, which protects
 Gemini's weekly quota. agy is for creative and original writing (website
-content, blog posts, marketing copy) on `gemini-4-neon-high`, and for amber/red
+content, blog posts, marketing copy) on `gemini-helium-high`, and for amber/red
 overflow alongside Codex while that quota is healthy. Quota tracking is
 advisory: `jarvis band --refresh` reads it on demand, and it never blocks a
 `worker: agy` launch. Keep agent-facing text (`SKILL.md`,

@@ -201,7 +201,7 @@ class SettingsTest(unittest.TestCase):
 
     def test_auto_maps_both_directions_with_pinned_defaults(self):
         self.assertEqual(S.target_for("agy"), ({"agent": "claude", "model": "claude-opus-5-5", "effort": "high"}, None))
-        self.assertEqual(S.target_for("claude"), ({"agent": "agy", "model": "gemini-4-neon-high", "effort": ""}, None))
+        self.assertEqual(S.target_for("claude"), ({"agent": "agy", "model": "gemini-helium-high", "effort": ""}, None))
         self.assertEqual(S.target_for("codex"), (None, "unsupported-source: codex"))
         self.assertEqual(S.target_for("opencode")[1], "unsupported-source: opencode")
 
@@ -2151,7 +2151,7 @@ class AcceptCancelRetryTest(CliTemp):
 
 class RequestStatusTest(CliTemp):
     def test_requests(self):
-        self.start_sup()
+        self.start_sup(model=lead_quota.AGY_MODEL)  # agy's default, so "--to agy" names the running lead
         self.wait_state(lambda d: d["phase"] == "active", "active")
         self.assertEqual(self.handover(self.as_user(), "--to", "claude", "--model", "claude-fable-5-1")[0], 2, "Fable never leads")
         self.assertEqual(self.handover(self.as_user(), "--model", "x")[0], 2)

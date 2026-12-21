@@ -441,7 +441,7 @@ Pick the lead in `handoffs/jarvis.conf`:
 | Key | Values |
 | --- | --- |
 | `JARVIS_LEAD_AGENT` | `claude` (default), `agy`, `codex` or `opencode`. Anything else is counted as Claude, `jarvis status` warns, and `jarvis lead` refuses it. |
-| `JARVIS_LEAD_MODEL` | Empty means agy `gemini-4-neon-high` (its effort is in the id) or codex `gpt-6.3-astra`. OpenCode has no default: give `provider/model` (`opencode models` lists them). Any Fable id is refused, in any case and behind a provider, `--force` included. |
+| `JARVIS_LEAD_MODEL` | Empty means agy `gemini-helium-high` (its effort is in the id) or codex `gpt-6.3-astra`. OpenCode has no default: give `provider/model` (`opencode models` lists them). Any Fable id is refused, in any case and behind a provider, `--force` included. |
 | `JARVIS_LEAD_EFFORT` | Codex only; empty means `high`. agy and OpenCode refuse any value. |
 | `JARVIS_LEAD_PERMISSIONS` | `full` (default) or `ask`, below. |
 
@@ -637,7 +637,7 @@ watcher:
 | --- | --- | --- |
 | `JARVIS_LEAD_HANDOVER_PCT` | `5` | % left in either the 5-hour or the 7-day window that starts one, 0–50; `0` turns it off |
 | `JARVIS_LEAD_FAILOVER_AGENT` | `auto` | the other of agy and Claude; or `claude`, `agy` or `none` |
-| `JARVIS_LEAD_FAILOVER_MODEL` | empty | with an explicit agent only; empty means `claude-opus-5-5` or `gemini-4-neon-high` |
+| `JARVIS_LEAD_FAILOVER_MODEL` | empty | with an explicit agent only; empty means `claude-opus-5-5` or `gemini-helium-high` |
 | `JARVIS_LEAD_FAILOVER_EFFORT` | empty | with an explicit `claude` only: `low`, `medium` or `high`; empty means `high` |
 | `JARVIS_LEAD_HANDOVER_COOLDOWN_MIN` | `60` | minutes between automatic attempts in either direction, 1–10080 |
 | `JARVIS_LEAD_HANDOVER_HYSTERESIS_PCT` | `10` | the target needs more than PCT + this left in both windows, 1–49 |

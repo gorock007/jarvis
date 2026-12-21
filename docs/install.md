@@ -62,7 +62,7 @@ uses, copies the run skill a Codex or OpenCode Jarvis reads to
 | Flag | What it sets |
 | --- | --- |
 | `--lead claude\|agy\|codex\|opencode` | The agent Jarvis runs on. Default: `claude` if it's installed, else `codex`, `agy`, `opencode`, in that order. |
-| `--lead-model <id>` | Jarvis's model. Defaults: claude `claude-opus-5-5`, agy `gemini-4-neon-high`, codex `gpt-6.3-astra`. OpenCode has none: give `provider/model`. |
+| `--lead-model <id>` | Jarvis's model. Defaults: claude `claude-opus-5-5`, agy `gemini-helium-high`, codex `gpt-6.3-astra`. OpenCode has none: give `provider/model`. |
 | `--workers a,b` | The agents workers may run on, comma-separated. |
 | `--host superset\|ultron\|tmux\|headless` | The host the workers run on. Default order: `superset`, `ultron`, `tmux` (3.0+), then `headless` as fallback when `python3`, `perl` and `jq` are on `PATH`. |
 | `--checks "<cmd>"` | The checks workers run before handing off. |

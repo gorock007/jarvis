@@ -74,7 +74,7 @@ JARVIS_HOST=""           # superset | ultron | rex | tmux | headless | <name> wi
 JARVIS_FABLE_TTL_MIN=120 # minutes a `jarvis fable allow` stays usable
 JARVIS_FABLE_SUPERSET_AGENT=""  # a Superset agent config id that lifts the backstop; empty = no Fable on Superset
 JARVIS_LEAD_AGENT=claude # the agent Jarvis itself runs on: claude, or agy, codex or opencode (started with `handoffs/bin/jarvis lead`)
-JARVIS_LEAD_MODEL=""     # a non-Claude Jarvis's model; empty = agy gemini-4-neon-high, codex gpt-6.3-astra; opencode needs provider/model
+JARVIS_LEAD_MODEL=""     # a non-Claude Jarvis's model; empty = agy gemini-helium-high, codex gpt-6.3-astra; opencode needs provider/model
 JARVIS_LEAD_EFFORT=""    # a codex Jarvis's effort; empty = high. agy and opencode take none
 JARVIS_LEAD_PERMISSIONS=full  # full: the lead skips its CLI's permission prompts, as workers do; ask: it asks
 JARVIS_UI=${JARVIS_UI:-auto}  # auto = open GUI chat automatically on jarvis lead when running on Rex; 1 = always start UI on jarvis lead; 0 = off
@@ -84,7 +84,7 @@ JARVIS_UI=${JARVIS_UI:-auto}  # auto = open GUI chat automatically on jarvis lea
 # automatic requests off (said once) and never stop worker watching.
 JARVIS_LEAD_HANDOVER_PCT=${JARVIS_LEAD_HANDOVER_PCT:-5}                      # % left in either 5h or 7d window that starts a handover, 0-50; 0 = off
 JARVIS_LEAD_FAILOVER_AGENT=${JARVIS_LEAD_FAILOVER_AGENT:-auto}               # auto (the other of agy/claude), claude, agy or none
-JARVIS_LEAD_FAILOVER_MODEL=${JARVIS_LEAD_FAILOVER_MODEL-}                    # explicit agent only; empty = claude-opus-5-5 or gemini-4-neon-high
+JARVIS_LEAD_FAILOVER_MODEL=${JARVIS_LEAD_FAILOVER_MODEL-}                    # explicit agent only; empty = claude-opus-5-5 or gemini-helium-high
 JARVIS_LEAD_FAILOVER_EFFORT=${JARVIS_LEAD_FAILOVER_EFFORT-}                  # explicit claude only: low, medium, high; empty = high
 JARVIS_LEAD_HANDOVER_COOLDOWN_MIN=${JARVIS_LEAD_HANDOVER_COOLDOWN_MIN:-60}   # minutes between automatic attempts, either direction, 1-10080
 JARVIS_LEAD_HANDOVER_HYSTERESIS_PCT=${JARVIS_LEAD_HANDOVER_HYSTERESIS_PCT:-10}  # a target needs over PCT + this in both windows, 1-49
@@ -102,7 +102,7 @@ JARVIS_TIER_top_codex=gpt-6.3-astra
 JARVIS_TIER_workhorse_codex=gpt-6.2-sol
 JARVIS_TIER_light_codex=gpt-6.1-terra
 JARVIS_TIER_trivial_codex=gpt-6-luna
-JARVIS_TIER_workhorse_agy=gemini-4-neon-high
+JARVIS_TIER_workhorse_agy=gemini-helium-high
 # opencode: no free id pinned, the free list rotates (model-routing.md 3b); `models accept` sets one
 # The ids a CLI offers when it can't be listed: Claude Code has no list command (its ids
 # are read out of the installed program, this list only when that fails); JARVIS_MODELS_codex

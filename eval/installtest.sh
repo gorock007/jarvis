@@ -228,13 +228,13 @@ grep -q 'gpt-6.3-astra' "$tmp/lp" && grep -q 'You are Jarvis, on codex' "$tmp/lp
 echo "agy lead"
 F=$(fakes agy tmux); newrepo "Cargo.toml=[package]"
 inst "$F" --yes
-[ $RC = 0 ] && conf JARVIS_LEAD_AGENT=agy && grep -q '^JARVIS_LEAD_MODEL=gemini-4-neon-high ' "$R/handoffs/jarvis.conf" && conf JARVIS_HOST=tmux; check "agy only: lead agy/gemini-4-neon-high, host tmux" $?
-said "gemini-4-neon-high (recommended)"; check "the model is shown as recommended" $?
+[ $RC = 0 ] && conf JARVIS_LEAD_AGENT=agy && grep -q '^JARVIS_LEAD_MODEL=gemini-helium-high ' "$R/handoffs/jarvis.conf" && conf JARVIS_HOST=tmux; check "agy only: lead agy/gemini-helium-high, host tmux" $?
+said "gemini-helium-high (recommended)"; check "the model is shown as recommended" $?
 said "agy plugin install $root/plugins/jarvis" && ! grep -q 'plugin install' "$FAKE_LOG"; check "prints agy plugin install <the plugin folder>, doesn't run it" $?
 grep -qF '`cargo test`' "$R/AGENTS.md"; check "checks inferred from Cargo.toml: cargo test" $?
 [ ! -e "$R/handoffs/skills" ] && [ ! -e "$R/.claude" ]; check "no skill copy (agy reads the plugin) and no .claude/" $?
 only_listings && home_clean && no_paths; check "no model called, home untouched, no local paths" $?
-J lead --print > "$tmp/lp" 2>&1 && grep -q 'JARVIS_MODEL=gemini-4-neon-high' "$tmp/lp" && grep -q 'You are Jarvis, on agy' "$tmp/lp"; check "jarvis lead --print accepts the agy setup" $?
+J lead --print > "$tmp/lp" 2>&1 && grep -q 'JARVIS_MODEL=gemini-helium-high' "$tmp/lp" && grep -q 'You are Jarvis, on agy' "$tmp/lp"; check "jarvis lead --print accepts the agy setup" $?
 
 echo "opencode lead"
 F=$(fakes opencode tmux); newrepo "pyproject.toml=[tool.pytest.ini_options]"
@@ -424,7 +424,7 @@ for k in $(sed -n 's/^\(# \)\{0,1\}\(JARVIS_[A-Za-z0-9_]*\)=.*/\2/p' "$TPL/hando
 done; check "…and every key of the template's is there now" $?
 [ "$(grep -c '^JARVIS_MAX_CLAUDE=' "$R/handoffs/jarvis.conf")" = 1 ] && [ "$(grep -cE '^(# )?JARVIS_ACTIVE_MIN=' "$R/handoffs/jarvis.conf")" = 1 ] \
   && grep -q '^# JARVIS_SPAWN_WAIT=120' "$R/handoffs/jarvis.conf" && grep -q '^# JARVIS_TIER_top_claude=' "$R/handoffs/jarvis.conf"; check "…none twice: a block it had in part gets only its missing keys" $?
-conf JARVIS_LEAD_AGENT=agy && grep -q '^JARVIS_LEAD_MODEL=gemini-4-neon-high ' "$R/handoffs/jarvis.conf" && conf "JARVIS_PLUGIN_VERSION=$VER"; check "--lead agy: lead agy/gemini-4-neon-high, and the version marker $VER" $?
+conf JARVIS_LEAD_AGENT=agy && grep -q '^JARVIS_LEAD_MODEL=gemini-helium-high ' "$R/handoffs/jarvis.conf" && conf "JARVIS_PLUGIN_VERSION=$VER"; check "--lead agy: lead agy/gemini-helium-high, and the version marker $VER" $?
 v=$(cd "$R" && sh -c '. handoffs/jarvis.conf; printf "%s %s %s" "$JARVIS_MAX_CLAUDE" "$JARVIS_LEAD_AGENT" "$JARVIS_LOCK_e2e"'); [ "$v" = "5 agy host 2" ]; check "…and it still sources as shell" $?
 grep -qF -- "$(sed -n 4p "$TPL/AGENTS.md")" "$R/AGENTS.md" && ! grep -q 'you are always a worker' "$R/AGENTS.md" \
   && grep -q '^- Never edit vendor/: it is generated\.$' "$R/AGENTS.md" && [ "$(grep -c '^This repo runs the Jarvis workflow' "$R/AGENTS.md")" = 1 ]; check "AGENTS.md: the role paragraph is the template's now; the project rule kept" $?
@@ -439,7 +439,7 @@ awk '/\*\*Jarvis on another agent\*\*/ { p = NR } /^## Budget rules/ { b = NR } 
 [ "$(changed_list)" = "$(git_list)" ] && [ -n "$(git_list)" ]; check "the file list it prints is exactly what git status shows" $?
 changed_list | grep -qx 'handoffs/bin/lib/retired.sh' && said 'handoffs/bin/lib/retired.sh — deleted' && said 'handoffs/bin/lib/lead.sh — created'; check "…each marked created, modified or deleted" $?
 said "agy plugin install $root/plugins/jarvis" && ! grep -q 'plugin install' "$FAKE_LOG"; check "prints agy plugin install, doesn't run it" $?
-lead_line | grep -q '^jarvis: agy/gemini-4-neon-high'; check "ends with jarvis status's line: agy/gemini-4-neon-high" $?
+lead_line | grep -q '^jarvis: agy/gemini-helium-high'; check "ends with jarvis status's line: agy/gemini-helium-high" $?
 ! printf '%s\n' "$OUT" | grep '^jarvis: ' | grep -qv '^jarvis: agy/\|idle unknown'; check "…and no config error on it" $?
 [ ! -e "$R/handoffs/skills" ]; check "no run-skill copy for an agy lead" $?
 ! grep -qE '^(claude|codex|agy|opencode) ' "$FAKE_LOG"; check "no agent CLI was run" $?

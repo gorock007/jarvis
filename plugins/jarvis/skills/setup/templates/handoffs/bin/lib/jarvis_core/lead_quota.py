@@ -36,7 +36,7 @@ from jarvis_core import lead_state  # noqa: E402
 
 CLAUDE_MODEL = "claude-opus-5-5"
 CLAUDE_EFFORT = "high"
-AGY_MODEL = "gemini-4-neon-high"
+AGY_MODEL = "gemini-helium-high"
 PROVIDERS = {"claude": "anthropic", "agy": "google"}
 AGY_FRESH_S = 60 * 60          # jarvis-provider.py's AGY_FRESH, in seconds
 QUOTA_MAX = 64 * 1024          # one quota file, read at most

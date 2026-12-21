@@ -649,6 +649,7 @@ class ModelsParseTest(unittest.TestCase):
             "gpt-6-astra": ("gpt-astra", "6", ""), "gpt-5.6-sol": ("gpt-sol", "5.6", ""),
             "gpt-5.6-luna": ("gpt-luna", "5.6", ""), "gpt-5.6-sol-high": ("gpt-sol", "5.6", "high"),
             "gemini-4-neon-high": ("gemini-neon", "4", "high"), "gemini-4-neon-xhigh": ("gemini-neon", "4", "xhigh"),
+            "gemini-helium-high": ("gemini-helium", "", "high"), "gemini-2-helium-high": ("gemini-helium", "2", "high"),
             "opencode/beam-free": ("beam-free", "", ""), "openrouter/anthropic/claude-sonnet-5-5": ("claude-sonnet", "5.5", ""),
             "a--b-1": ("a--b", "1", ""), "x-max-high": ("x-max", "", "high"), "7": ("", "7", ""), "": ("", "", ""),
         }
@@ -678,15 +679,15 @@ class ModelsParseTest(unittest.TestCase):
         self.assertEqual(tm.suggest("claude", "claude-opus-4-8"), "")  # older
         self.assertEqual(tm.suggest("codex", "gpt-6.3-sol"), "workhorse")
         self.assertEqual(tm.suggest("codex", "gpt-6.3-sol-high"), "")  # another effort
-        self.assertEqual(tm.suggest("agy", "gemini-5-neon-high"), "workhorse")
-        self.assertEqual(tm.suggest("agy", "gemini-5-neon-low"), "")
+        self.assertEqual(tm.suggest("agy", "gemini-2-helium-high"), "workhorse")
+        self.assertEqual(tm.suggest("agy", "gemini-2-helium-low"), "")
         self.assertEqual(tm.suggest("opencode", "opencode/tidepool-free"), "free")
         for f in ("claude-fable-6", "CLAUDE-FABLE-5-1", "anthropic/claude-Fable-7", "opencode/fable"):
             self.assertEqual(tm.suggest("claude", f), "gated", f)
             self.assertEqual(tm.note("claude", f, "new"), "gated: jarvis fable allow")
         self.assertEqual(tm.note("codex", "gpt-6.3-sol", "new"), "new — suggest tier workhorse?")
         self.assertEqual(tm.note("codex", "gpt-6.3-sol", "seen"), "unmapped")
-        self.assertEqual(tm.note("agy", "gemini-5-neon-low", "new"), "new — suggest ignore? (no mapped family)")
+        self.assertEqual(tm.note("agy", "gemini-2-helium-low", "new"), "new — suggest ignore? (no mapped family)")
         self.assertEqual(tm.note("codex", "gpt-6.2-sol", "new"), "workhorse")
 
     def test_well_formed(self):
