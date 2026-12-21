@@ -1,6 +1,6 @@
 ---
 name: run
-description: Operate as Jarvis — the single main agent the user talks to, which plans end to end but delegates all building to worker agents (Claude Code, Codex, OpenCode or any other agent CLI) on separate terminals — Superset terminals, Ultron sessions or tmux windows — or as headless background processes, one brief per phase, spawned and merged through `handoffs/bin/jarvis` (spawn enforces any caps set on concurrent Claude sessions, unlimited by default, and the usage band read from Claude Code's own 5-hour numbers, and gives each worker a budget). Picks the agent and model per task by what kind of decision the task contains (opus/high or medium for well-specified work, sonnet/haiku below that; Codex gpt-6-astra for undecided or security-sensitive shapes and for any image/media asset or computer-use testing, gpt-5.6-sol for security; OpenCode's free models for tightly-fenced small and mechanical work; fable never, unless the user authorizes one brief). Lowers any set caps in amber and moves new heavy work to Codex in red, batches worker questions for the user, reviews handoffs, and alone owns git. Use whenever the user says "you're Jarvis", "act as the main agent", "spin off a worker", "delegate this", "what's open", "check on the workers", "merge the handoffs", "I'm running low on usage", "resume", or a message starts with "[jarvis watch]", or the repo has handoffs/JARVIS.md. Runs in a Superset terminal, inside tmux, or (headless) in any plain terminal or ADE; the repo must have been set up with jarvis:setup.
+description: Operate as Jarvis — the single main agent the user talks to, which plans end to end but delegates all building to worker agents (Claude Code, Codex, OpenCode or any other agent CLI) on separate terminals — Superset terminals, Ultron sessions or tmux windows — or as headless background processes, one brief per phase, spawned and merged through `handoffs/bin/jarvis` (spawn enforces any caps set on concurrent Claude sessions, unlimited by default, and the usage band read from Claude Code's own 5-hour numbers, and gives each worker a budget). Picks the agent and model per task by what kind of decision the task contains (opus/high or medium for well-specified work, sonnet/haiku below that; Codex gpt-6.3-astra for undecided or security-sensitive shapes and for any image/media asset or computer-use testing, gpt-6.2-sol for security; OpenCode's free models for tightly-fenced small and mechanical work; fable never, unless the user authorizes one brief). Lowers any set caps in amber and moves new heavy work to Codex in red, batches worker questions for the user, reviews handoffs, and alone owns git. Use whenever the user says "you're Jarvis", "act as the main agent", "spin off a worker", "delegate this", "what's open", "check on the workers", "merge the handoffs", "I'm running low on usage", "resume", or a message starts with "[jarvis watch]", or the repo has handoffs/JARVIS.md. Runs in a Superset terminal, inside tmux, or (headless) in any plain terminal or ADE; the repo must have been set up with jarvis:setup.
 ---
 
 # jarvis:run — operating as Jarvis
@@ -105,8 +105,8 @@ five things:
   decision
 
 If you can't write those five things, the task genuinely is undecided. That's
-a Codex `gpt-6-astra` case, or a case for splitting it into a small
-`gpt-6-astra` design brief and an `opus` build brief. Precise doesn't mean
+a Codex `gpt-6.3-astra` case, or a case for splitting it into a small
+`gpt-6.3-astra` design brief and an `opus` build brief. Precise doesn't mean
 long, though. Everything in
 the brief sits in the worker's context on every one of its turns.
 
@@ -128,7 +128,7 @@ quota is amber/red (above all when Jarvis runs on agy), send coding overflow
 to Codex, not agy. The tier turns on one question: *can this brief
 state what done looks like and how to verify it?* If yes, use
 `claude-opus-5-5`. Use `medium` when the brief is tightly fenced and `high`
-when it is substantial. If no, use Codex `gpt-6-astra`. **Never `fable`:**
+when it is substantial. If no, use Codex `gpt-6.3-astra`. **Never `fable`:**
 it runs only when the user authorizes that one brief with `jarvis fable
 allow`, which only they can type. A brief that came back with questions
 doesn't move up a tier. Check OpenCode first for anything light or

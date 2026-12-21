@@ -123,7 +123,7 @@ valid answer.
   window; red at 75%. The tool's defaults.
 - **Jarvis runs on**: Claude Code on `claude-opus-5-5` (recommended). Or,
   per repo, `JARVIS_LEAD_AGENT=agy` (Neon, `gemini-4-neon-high`),
-  `codex` (`gpt-6-astra`, effort
+  `codex` (`gpt-6.3-astra`, effort
   `JARVIS_LEAD_EFFORT`, default high) or `opencode` (ask for its
   `provider/model`: it has no default). Never Fable. Then step 4 gives
   `handoffs/bin/jarvis lead`, per run's hosts.md, "Jarvis on another agent".

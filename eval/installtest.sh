@@ -215,7 +215,7 @@ only_listings && home_clean && no_paths; check "…no model called, home untouch
 echo "codex lead (no claude)"
 F=$(fakes codex agy opencode ultron tmux); newrepo "go.mod=module x"
 inst "$F" --yes
-[ $RC = 0 ] && conf JARVIS_LEAD_AGENT=codex && grep -q '^JARVIS_LEAD_MODEL=gpt-6-astra ' "$R/handoffs/jarvis.conf" && conf JARVIS_HOST=ultron; check "no claude: lead codex/gpt-6-astra, host ultron before tmux" $?
+[ $RC = 0 ] && conf JARVIS_LEAD_AGENT=codex && grep -q '^JARVIS_LEAD_MODEL=gpt-6.3-astra ' "$R/handoffs/jarvis.conf" && conf JARVIS_HOST=ultron; check "no claude: lead codex/gpt-6.3-astra, host ultron before tmux" $?
 grep -qF '`go test ./...`' "$R/CLAUDE.md"; check "checks inferred from go.mod: go test ./..." $?
 [ ! -e "$R/.claude" ] && [ -f "$R/CLAUDE.md" ]; check "no .claude/ without claude (CLAUDE.md still written)" $?
 cmp -s "$root/plugins/jarvis/skills/run/SKILL.md" "$R/handoffs/skills/jarvis-run/SKILL.md" \
@@ -223,7 +223,7 @@ cmp -s "$root/plugins/jarvis/skills/run/SKILL.md" "$R/handoffs/skills/jarvis-run
 said "handoffs/bin/jarvis lead" && said "Ultron session" && said "trust this folder"; check "next step: jarvis lead, on its host" $?
 only_listings && home_clean && no_paths; check "no model called, home untouched, no local paths" $?
 J lead --print > "$tmp/lp" 2>&1; check "jarvis lead --print accepts the codex setup" $?
-grep -q 'gpt-6-astra' "$tmp/lp" && grep -q 'You are Jarvis, on codex' "$tmp/lp" && grep -q 'handoffs/skills/jarvis-run/SKILL.md' "$tmp/lp"; check "…its model, its role prompt and the skill copy" $?
+grep -q 'gpt-6.3-astra' "$tmp/lp" && grep -q 'You are Jarvis, on codex' "$tmp/lp" && grep -q 'handoffs/skills/jarvis-run/SKILL.md' "$tmp/lp"; check "…its model, its role prompt and the skill copy" $?
 
 echo "agy lead"
 F=$(fakes agy tmux); newrepo "Cargo.toml=[package]"
@@ -455,9 +455,9 @@ before=$(sums); inst "$F" --upgrade
 [ $RC = 0 ] && said "changed: nothing" && [ "$(sums)" = "$before" ] && [ -z "$(git_list)" ]; check "current layout (a fresh install), --upgrade: a no-op" $?
 hand_list | grep -qx -- '- nothing' && lead_line | grep -q '^jarvis: claude'; check "…nothing to do by hand; the last line says Claude is Jarvis" $?
 inst "$F" --upgrade --lead codex
-[ $RC = 0 ] && conf JARVIS_LEAD_AGENT=codex && grep -q '^JARVIS_LEAD_MODEL=gpt-6-astra ' "$R/handoffs/jarvis.conf" \
-  && diff -r "$root/plugins/jarvis/skills/run" "$R/handoffs/skills/jarvis-run" >/dev/null; check "--lead codex: lead codex/gpt-6-astra, the run skill copied" $?
-[ "$(changed_list)" = "$(git_list)" ] && lead_line | grep -q '^jarvis: codex/gpt-6-astra'; check "…the list exact, the jarvis: line codex's" $?
+[ $RC = 0 ] && conf JARVIS_LEAD_AGENT=codex && grep -q '^JARVIS_LEAD_MODEL=gpt-6.3-astra ' "$R/handoffs/jarvis.conf" \
+  && diff -r "$root/plugins/jarvis/skills/run" "$R/handoffs/skills/jarvis-run" >/dev/null; check "--lead codex: lead codex/gpt-6.3-astra, the run skill copied" $?
+[ "$(changed_list)" = "$(git_list)" ] && lead_line | grep -q '^jarvis: codex/gpt-6.3-astra'; check "…the list exact, the jarvis: line codex's" $?
 commit "codex"; echo '# stale' > "$R/handoffs/skills/jarvis-run/references/gone.md"; commit "a stale skill file"
 inst "$F" --upgrade; [ $RC = 0 ] && [ ! -e "$R/handoffs/skills/jarvis-run/references/gone.md" ] && said 'gone.md — deleted'; check "a later upgrade keeps the skill copy matching the plugin" $?
 commit "x"; inst "$F" --upgrade --lead opencode --lead-model opencode/big-pickle
@@ -766,7 +766,7 @@ codex,foo
 codex
 
 make check && echo a/b"
-  [ $RC = 0 ] && conf JARVIS_LEAD_AGENT=codex && grep -q '^JARVIS_LEAD_MODEL=gpt-6-astra ' "$R/handoffs/jarvis.conf" && conf JARVIS_HOST=ultron; check "asks: a bad lead and a Fable model are asked again; empty takes the default" $?
+  [ $RC = 0 ] && conf JARVIS_LEAD_AGENT=codex && grep -q '^JARVIS_LEAD_MODEL=gpt-6.3-astra ' "$R/handoffs/jarvis.conf" && conf JARVIS_HOST=ultron; check "asks: a bad lead and a Fable model are asked again; empty takes the default" $?
   said "Fable never runs Jarvis" && said "gemini: pick one of claude, codex" && said "foo: give claude"; check "…saying why" $?
   grep -q 'workers on codex\.' "$R/handoffs/JARVIS.md" && grep -qF '`make check && echo a/b`' "$R/CLAUDE.md"; check "…workers and checks as typed" $?
   F=$(fakes opencode tmux); newrepo

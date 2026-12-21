@@ -270,13 +270,13 @@ EOF
 
       if [ -n "$py" ] && "$py" -c 'import tomllib' 2>/dev/null; then
         mkrepo codex JARVIS_LEAD_AGENT=codex; $J start >/dev/null
-        grep -qx 'Jarvis session: jarvis-t · codex/gpt-6-astra' handoffs/OPEN.md; check "lead=codex: start records codex/gpt-6-astra in OPEN.md" $?
+        grep -qx 'Jarvis session: jarvis-t · codex/gpt-6.3-astra' handoffs/OPEN.md; check "lead=codex: start records codex/gpt-6.3-astra in OPEN.md" $?
         $J lead >/dev/null 2>&1
         a=$(argv); p=$(jq -r '.argv[-1]' "$FAKE_DIR/codex-argv.json")
-        printf '%s\n' "$a" | grep -qx -- --no-daemon && printf '%s\n' "$a" | grep -qx gpt-6-astra && printf '%s\n' "$a" | grep -qx 'model_reasoning_effort=high' \
+        printf '%s\n' "$a" | grep -qx -- --no-daemon && printf '%s\n' "$a" | grep -qx gpt-6.3-astra && printf '%s\n' "$a" | grep -qx 'model_reasoning_effort=high' \
           && [ "$(printf '%s\n' "$a" | grep -cx -- --dangerously-bypass-approvals-and-sandbox)" = 1 ] && printf '%s\n' "$a" | grep -qx -- --dangerously-bypass-hook-trust \
           && [ "$(printf '%s\n' "$a" | tail -n 2 | head -n 1)" = -- ] && jq -e '.role == "lead" and .launched == "codex"' "$FAKE_DIR/codex-argv.json" >/dev/null
-        check "jarvis lead (codex): gpt-6-astra, effort high, no daemon, both bypass flags once, the prompt one argument after --, JARVIS_ROLE=lead" $?
+        check "jarvis lead (codex): gpt-6.3-astra, effort high, no daemon, both bypass flags once, the prompt one argument after --, JARVIS_ROLE=lead" $?
         case "$p" in "You are Jarvis, on codex"*"Read handoffs/skills/jarvis-run/SKILL.md in full"*"handoffs/OPEN.md"*"run handoffs/bin/jarvis start, then tell the user what is open.") true ;; *) false ;; esac
         check "…its prompt: the role first, the skill's file, OPEN.md, then jarvis start" $?
         jq -e '[keys[]] == ["Interrupt","SessionEnd","Stop","UserPromptSubmit"] and .Interrupt[0].hooks[0].timeout == 3 and .SessionEnd[0].hooks[0].timeout == 3
@@ -287,7 +287,7 @@ EOF
         $J status | grep -qx 'jarvis: idle unknown; automatic clear disabled until turn signals arrive'; check "…status says idle is unknown and nothing clears it" $?
         g=$(gen); fire UserPromptSubmit "$(ups S1 'say hi')"; [ "$(kind)" = unknown ] && [ -z "$(st root)" ]; check "codex hooks: a prompt without the role binds no session" $?
         fire UserPromptSubmit "$(ups S1 'You are Jarvis, on codex (x)')"; [ "$(kind)" = working ] && [ "$(st root)" = S1 ] \
-          && $J status | grep -qx 'jarvis: codex/gpt-6-astra high · not counted toward the Claude caps · idle 0 min'
+          && $J status | grep -qx 'jarvis: codex/gpt-6.3-astra high · not counted toward the Claude caps · idle 0 min'
         check "…the role prompt binds its session: working, status idle 0 min" $?
         fire Stop "$(cstop S2)"; [ "$(kind)" = working ]; check "…another session's Stop (a subagent) changes nothing" $?
         fire Stop "$(cstop S1 'you have hit your usage limit, quota exceeded')"; [ "$(kind)" = stop ] && [ ! -e handoffs/.jarvis/lead-limit ]
@@ -327,8 +327,8 @@ EOF
         check "…and then it is woken, not cleared again" $?
         # limits on the screen
         out=$(FAKE_SCREEN=$(printf '\033[31m■ You’ve hit your usage limit. Try again at 5pm.\033[0m\n›') $J watch --once)
-        printf '%s' "$out" | grep -q 'JARVIS IS LIMITED: codex/gpt-6-astra: its screen showed ■ You’ve hit your usage limit' && grep -qx 'source: screen' handoffs/.jarvis/lead-limit \
-          && $J status | grep -q "^JARVIS IS LIMITED: its screen showed .* (codex/gpt-6-astra). Codex's /status"
+        printf '%s' "$out" | grep -q 'JARVIS IS LIMITED: codex/gpt-6.3-astra: its screen showed ■ You’ve hit your usage limit' && grep -qx 'source: screen' handoffs/.jarvis/lead-limit \
+          && $J status | grep -q "^JARVIS IS LIMITED: its screen showed .* (codex/gpt-6.3-astra). Codex's /status"
         check "codex limit: its usage-limit screen (colour codes stripped): loud, with codex's advice in status" $?
         : > "$tmp/ld-empty"; FAKE_SCREEN_FILE="$tmp/ld-empty" $J watch --once >/dev/null
         fire Stop "$(cstop S3)"; [ -f handoffs/.jarvis/lead-limit ]; check "…an empty screen read and a clean Stop don't lift it" $?

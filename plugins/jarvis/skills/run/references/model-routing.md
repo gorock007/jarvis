@@ -5,7 +5,7 @@ and **how much Claude usage is left**. Capability first, budget second.
 
 **Fable is never used on Jarvis's own judgment.** A Claude worker runs on
 `fable` only when the user authorized that one brief, at their own terminal
-(section 2b). Work that would have gone to Fable goes to Codex `gpt-6-astra`.
+(section 2b). Work that would have gone to Fable goes to Codex `gpt-6.3-astra`.
 Opus 5.5 is the default for substantial work, and `sonnet` or `haiku` cover
 the smaller kinds.
 
@@ -33,7 +33,7 @@ result can be checked against real sessions.
 - **No** — the worker has to decide what done means: it's choosing the shape
   of a subsystem, a schema, a prompt strategy; the spec is ambiguous or
   self-contradictory; the cause of the bug is unknown; a wrong call is
-  expensive and won't show up in tests. → **Top tier**: Codex `gpt-6-astra`,
+  expensive and won't show up in tests. → **Top tier**: Codex `gpt-6.3-astra`,
   or `fable` if the user authorized it for this brief.
 - **Yes, and the work is still substantial** — the hard thinking is in the
   brief, not the task: build this endpoint the way the others are built,
@@ -53,14 +53,14 @@ how saves get classified is top-tier work.
 
 | Tier | `--model` | `--effort` | Send it |
 | --- | --- | --- | --- |
-| Top | `fable`, **only with `jarvis fable allow`** (2b). Otherwise this row is Codex `gpt-6-astra` (3). | `high` (`xhigh` when the task is both undecided and large) | New subsystems designed from scratch · data model / schema design · the classification & LLM pipeline, prompt and eval design · cross-cutting refactors touching many files at once · debugging where the cause is unknown · security-sensitive logic · briefs whose spec is ambiguous or contested · anything Jarvis can't cheaply verify afterwards |
+| Top | `fable`, **only with `jarvis fable allow`** (2b). Otherwise this row is Codex `gpt-6.3-astra` (3). | `high` (`xhigh` when the task is both undecided and large) | New subsystems designed from scratch · data model / schema design · the classification & LLM pipeline, prompt and eval design · cross-cutting refactors touching many files at once · debugging where the cause is unknown · security-sensitive logic · briefs whose spec is ambiguous or contested · anything Jarvis can't cheaply verify afterwards |
 | Workhorse | `claude-opus-5-5` (alias `opus`) | `high`; `medium` when the brief is tightly fenced | Well-specified feature work, however big: a new command or endpoint following an existing pattern · integrating a documented API · test suites · a migration with a known shape · a bug with a known repro · performance work with a target number · a second pass on something a top-tier worker already designed |
 | Light | `sonnet` | `medium` | Scoped tweaks, docs, reading and auditing, summarising diffs. Also Jarvis's own read-only subagents. |
 | Trivial | `haiku` | `low` | Renames, formatting, moving files, one-line fixes — but these are OpenCode's default slice; use `haiku` when OpenCode isn't configured or the task touches anything sensitive. |
 
 `opus` at `high` is the right default for the majority of briefs, and the
 tier Jarvis reaches for unless the task genuinely fails the test above. A
-task that fails it goes to Codex `gpt-6-astra`, not to `fable`. A brief that
+task that fails it goes to Codex `gpt-6.3-astra`, not to `fable`. A brief that
 came back with questions is not a reason to go up a tier: answer it and let
 the same worker finish, or sharpen the brief and respawn at the same tier.
 
@@ -85,7 +85,7 @@ Jarvis itself runs on `claude-opus-5-5` at `high`. Its own calls are routing
 and review, where Opus 5.5 matched Fable in the eval.
 
 **Design/build split.** When a task is top-tier only because nobody has
-decided the shape yet, consider splitting it: a short `gpt-6-astra` brief
+decided the shape yet, consider splitting it: a short `gpt-6.3-astra` brief
 that produces the decision (schema, interface, approach — written into the
 handoff, no implementation), then an `opus` brief that builds it. Cheaper,
 and the decision ends up on the record in `handoffs/merged/`.
@@ -134,7 +134,7 @@ can a worker.
   the backstop on.
 
 When Jarvis thinks a brief really needs Fable, it says so to the user in one
-line, with the reason, and puts `gpt-6-astra` in the brief meanwhile. If
+line, with the reason, and puts `gpt-6.3-astra` in the brief meanwhile. If
 the user then runs `fable allow`, change `model:` to `fable` and spawn.
 
 ## 3. Codex tiers
@@ -144,8 +144,8 @@ doing, because Codex has the capability built in:
 
 | Task | `--model` | `--effort` |
 | --- | --- | --- |
-| **Any image or media asset** — logos, icons, app-store or social images, doc screenshots, editing or resizing images | `gpt-6-astra` | `high` |
-| **App testing that needs computer use** — clicking through a real UI, driving a desktop app, verifying a flow a human would click | `gpt-6-astra` | `high` |
+| **Any image or media asset** — logos, icons, app-store or social images, doc screenshots, editing or resizing images | `gpt-6.3-astra` | `high` |
+| **App testing that needs computer use** — clicking through a real UI, driving a desktop app, verifying a flow a human would click | `gpt-6.3-astra` | `high` |
 
 Everything else stays on Claude Code until the fleet is busy or usage is
 tight, except the top tier, which comes here without waiting for either
@@ -153,10 +153,10 @@ tight, except the top tier, which comes here without waiting for either
 
 | Tier | `--model` | `--effort` | Send it |
 | --- | --- | --- | --- |
-| Top | `gpt-6-astra` | `high` (`xhigh` when undecided and large) | Every top-tier case unless the user authorized Fable: undecided shape, unknown cause, ambiguous spec, security-sensitive design, end-to-end work across code and tools. Also all media and computer-use work. |
-| Workhorse | `gpt-5.6-sol` | `high` | The `opus` cases — well-specified substantial work — **and all security work** (audits, hardening, dependency and vulnerability review, threat modelling), which goes to Sol by preference even when the Claude fleet is free. |
-| Light | `gpt-5.6-terra` | `medium` | Everyday scoped work, tests, docs. |
-| Trivial | `gpt-5.6-luna` | `low` | Mechanical edits, and high-volume structured work (extraction, classification, transformation) where a good result is obvious. |
+| Top | `gpt-6.3-astra` | `high` (`xhigh` when undecided and large) | Every top-tier case unless the user authorized Fable: undecided shape, unknown cause, ambiguous spec, security-sensitive design, end-to-end work across code and tools. Also all media and computer-use work. |
+| Workhorse | `gpt-6.2-sol` | `high` | The `opus` cases — well-specified substantial work — **and all security work** (audits, hardening, dependency and vulnerability review, threat modelling), which goes to Sol by preference even when the Claude fleet is free. |
+| Light | `gpt-6.1-terra` | `medium` | Everyday scoped work, tests, docs. |
+| Trivial | `gpt-6-luna` | `low` | Mechanical edits, and high-volume structured work (extraction, classification, transformation) where a good result is obvious. |
 
 Codex's `max`/`ultra` reasoning modes exist but cost a lot of time; use
 `xhigh` as the ceiling unless the user asks otherwise.
@@ -243,7 +243,7 @@ runs, even a `claude-*` one: agy never counts toward the Claude caps.
 | --- | --- |
 | **Routine technical docs**: `README.md`, `docs/*.md`, `CHANGELOG.md`, release notes | Stay on Claude `sonnet` (medium), or OpenCode free for tiny mechanical edits. Keeps Gemini's weekly quota for Jarvis coordination and genuine creative writing (user ruling, 2026-12-08). |
 | Text meant for agents: `SKILL.md`, `AGENTS.md`, brief templates | Stays on Claude until Neon is tested on it. |
-| Security work | Stays on Codex `gpt-5.6-sol`. |
+| Security work | Stays on Codex `gpt-6.2-sol`. |
 | Sole merge review | Not for an agy worker. An agy **Jarvis** may be the only reviewer of its merges (user ruling, 2026-11-25). |
 
 ### Spawning
@@ -276,7 +276,7 @@ only the files it lists, never run git commands that change state").
 
 A repo may run Jarvis itself on agy, Codex or OpenCode:
 `JARVIS_LEAD_AGENT=agy|codex|opencode` in `jarvis.conf` (`JARVIS_LEAD_MODEL`:
-agy `gemini-4-neon-high`, codex `gpt-6-astra`, opencode a required
+agy `gemini-4-neon-high`, codex `gpt-6.3-astra`, opencode a required
 `provider/model`), started with `handoffs/bin/jarvis lead`. It is a per-repo
 choice; Claude stays the default. Recommended: Claude Opus 5.5, or Neon on
 agy (opt-in). Never Fable. **Routing the workers does not change, and never
@@ -345,7 +345,7 @@ thresholds are in `handoffs/jarvis.conf`.
 | --- | --- |
 | **Green: under `JARVIS_AMBER`% (50 by default), and not on pace to use the window** | The table above, unchanged. Light and trivial work still prefers OpenCode, because free work is free in every band. Claude session caps are `unlimited` by default; any set in jarvis.conf apply (section 5). |
 | **Amber: `JARVIS_AMBER`% (5h) or `JARVIS_AMBER_7D`% (80, 7d) and over, burning fast, or a reading that is missing or stale** | Caps drop to the amber values where jarvis.conf sets them (`JARVIS_AMBER_GLOBAL`, `JARVIS_AMBER_OPUS`; `unlimited` by default, Jarvis sessions not counted in either). Fable stays unavailable unless authorized, as in every band. Light and trivial tiers are unchanged. Check both 5h and 7d reset countdowns for Claude and agy; route coding overflow to **Codex** first, and use agy `gemini-4-neon-high` for overflow only when Gemini's 5h and 7d quotas are green. Jarvis keeps its model. |
-| **Red: `JARVIS_RED`% (5h) or `JARVIS_RED_7D`% (95, 7d) and over, about to run out, a usage-limit message in a worker, or a failed Claude spawn** | Caps drop to the red values where jarvis.conf sets them (`JARVIS_RED_GLOBAL`, `JARVIS_RED_OPUS`; `unlimited` by default). Whatever the caps, new top-tier and workhorse briefs go to **Codex** (`gpt-6-astra` / `gpt-5.6-sol`). Claude Code is kept for Jarvis and for workers already in flight. Fable is refused even when authorized. Anything OpenCode can safely take, it takes. Use agy `gemini-4-neon-high` for overflow only when Gemini's 5h and 7d quotas are green (`spawn` refuses `worker: agy` when Gemini 5h or 7d quota is red unless `--force`). Tell the user plainly that you've moved the fleet and why. |
+| **Red: `JARVIS_RED`% (5h) or `JARVIS_RED_7D`% (95, 7d) and over, about to run out, a usage-limit message in a worker, or a failed Claude spawn** | Caps drop to the red values where jarvis.conf sets them (`JARVIS_RED_GLOBAL`, `JARVIS_RED_OPUS`; `unlimited` by default). Whatever the caps, new top-tier and workhorse briefs go to **Codex** (`gpt-6.3-astra` / `gpt-6.2-sol`). Claude Code is kept for Jarvis and for workers already in flight. Fable is refused even when authorized. Anything OpenCode can safely take, it takes. Use agy `gemini-4-neon-high` for overflow only when Gemini's 5h and 7d quotas are green (`spawn` refuses `worker: agy` when Gemini 5h or 7d quota is red unless `--force`). Tell the user plainly that you've moved the fleet and why. |
 
 The band fails closed. **No reading, an unreadable one, or one older than
 `JARVIS_STALE_MIN` (30) minutes whose window hasn't reset reads as amber**,
@@ -491,5 +491,5 @@ happens then is in `references/jev.md`.
 Every brief header carries `worker:`, `model:`, `effort:` — and, when the
 band or a cap changed the choice, a note (`model: claude-opus-5-5 (Opus cap
 full; was sonnet)`). That way a re-spawn is a copy of one line, and the
-record shows why. A top-tier brief names `gpt-6-astra` unless the user
+record shows why. A top-tier brief names `gpt-6.3-astra` unless the user
 authorized Fable for it.

@@ -129,7 +129,7 @@ for m in fable Fable claude-fable-5-1 'fable[1m]' 'claude-fable-5-1[1m]' FABLE; 
   b=$(mk "a-$(printf '%s' "$m" | tr -c 'A-Za-z0-9' '-')" "$m"); c=$(creates)
   out=$($J spawn "$b" 2>&1); rc=$?
   [ $rc = 1 ] && printf '%s' "$out" | grep -q 'fable needs your authorization for this brief: run handoffs/bin/jarvis fable allow' \
-    && printf '%s' "$out" | grep -q 'worker: codex, model: gpt-6-astra' && [ "$(creates)" = "$c" ]; check "$m: refused in green, pointed at Codex gpt-6-astra" $?
+    && printf '%s' "$out" | grep -q 'worker: codex, model: gpt-6.3-astra' && [ "$(creates)" = "$c" ]; check "$m: refused in green, pointed at Codex gpt-6.3-astra" $?
   out=$($J spawn "$b" --force 2>&1); rc=$?
   [ $rc = 1 ] && printf '%s' "$out" | grep -q 'fable needs your authorization' && [ "$(creates)" = "$c" ]; check "$m: refused with --force too" $?
 done

@@ -96,7 +96,7 @@ the band fail closed, adds worker budgets and extends `jarvis usage`.
 5. Ask the user before `handoffs/bin/jarvis fable backstop --apply` (section
    4), saying it is user-level.
 6. Tell the user: Jarvis no longer routes to Fable and sends top-tier work to
-   Codex `gpt-6-astra`; to use Fable for one brief they type `jarvis fable
+   Codex `gpt-6.3-astra`; to use Fable for one brief they type `jarvis fable
    allow <brief>` themselves; spawns are refused past any Claude session cap
    `jarvis.conf` sets (machine-wide, here, Opus; `unlimited` by default); workers are asked for a partial handoff past
    a budget; and `jarvis usage` now shows per-worker cost.

@@ -165,13 +165,15 @@ cmd_brief() {
     --arg worker "$(printf '%s\n' "$header" | sed -n 's/^worker:[[:space:]]*//p' | head -n 1)" \
     --arg jmodel "$(printf '%s\n' "$header" | sed -n 's/^model:[[:space:]]*//p' | head -n 1)" \
     --arg effort "$(printf '%s\n' "$header" | sed -n 's/^effort:[[:space:]]*//p' | head -n 1)" '
-    # Claude aliases by their canonical name, as bin/jarvis model_canon does
+    # Claude aliases by their canonical name, as bin/jarvis model_canon does; Codex ids
+    # are the current defaults, then the ones before them, which older briefs still name
     def tier_of: if type != "string" then null else (ascii_downcase | sub("\\[.*$"; "")) as $m
       | if ($m | test("fable")) then "top"
         elif ($m | test("^(opus|claude-opus-)")) then "workhorse"
         elif ($m | test("^(sonnet|claude-sonnet-)")) then "light"
         elif ($m | test("^(haiku|claude-haiku-)")) then "trivial"
-        else {"gpt-6-astra":"top","gpt-5.6-sol":"workhorse","gpt-5.6-terra":"light","gpt-5.6-luna":"trivial"}[$m] // null end end;
+        else {"gpt-6.3-astra":"top","gpt-6.2-sol":"workhorse","gpt-6.1-terra":"light","gpt-6-luna":"trivial",
+              "gpt-6-astra":"top","gpt-5.6-sol":"workhorse","gpt-5.6-terra":"light","gpt-5.6-luna":"trivial"}[$m] // null end end;
     def p(k): .answers[k].noul // 0;
     . as $r
     # "opus (amber band; fable-tier task)" was a fable-tier call: compare on intent.
@@ -191,8 +193,8 @@ cmd_brief() {
                      or (p("done_verifiable") < 0.5 and (($r.answers.size.score // 0) | round) == 2)
                   then "top"
                   else (["trivial","light","workhorse"][($r.answers.size.score // -1) | round] // "unknown") end),
-       jev_agent: (if p("media_asset") >= 0.5 or p("computer_use") >= 0.5 then "codex/gpt-6-astra"
-                   elif p("security") >= 0.5 then "codex/gpt-5.6-sol" else null end),
+       jev_agent: (if p("media_asset") >= 0.5 or p("computer_use") >= 0.5 then "codex/gpt-6.3-astra"
+                   elif p("security") >= 0.5 then "codex/gpt-6.2-sol" else null end),
        input_tokens: $r.usage.input_tokens, seconds: $r.seconds}') || skip "unexpected API response"
   log_row "$row"
 

@@ -76,7 +76,7 @@ cmd_spawn() {
   # Fable: never without the user's authorization for this brief, --force or not; never
   # in the red band even with it; amber allows an authorized one
   if [ "$canon" = fable ]; then
-    [ "$b" = red ] && fable_refuse "$brief" - "spawn: red band" "band is red: fable is off even when authorized. $(provider_availability "$worker" "$model"). $(provider_availability codex gpt-6-astra)"
+    [ "$b" = red ] && fable_refuse "$brief" - "spawn: red band" "band is red: fable is off even when authorized. $(provider_availability "$worker" "$model"). $(provider_availability codex gpt-6.3-astra)"
     [ "$worker" = claude ] && [ "$HOST" = superset ] && [ -z "$JARVIS_FABLE_SUPERSET_AGENT" ] && fable_refuse "$brief" - "spawn: superset has no fable agent config" "$FABLE_SUPERSET_MSG"
     fable_find "$brief" || fable_refuse "$brief" - "spawn: $FABLE_WHY" "$(fable_needs "$brief") [$FABLE_WHY]"
   fi
@@ -86,14 +86,14 @@ cmd_spawn() {
   fi
 
   if [ "$worker" = claude ] && [ $force = 0 ]; then
-    [ "$b" = red ] && [ "$tier" != other ] && die "band is red: new $tier-tier work requires another route. Edit the header, or --force. $(provider_availability "$worker" "$model"). $(provider_availability codex gpt-6-astra)"
+    [ "$b" = red ] && [ "$tier" != other ] && die "band is red: new $tier-tier work requires another route. Edit the header, or --force. $(provider_availability "$worker" "$model"). $(provider_availability codex gpt-6.3-astra)"
   fi
 
   if [ "$worker" = agy ]; then
     agy_red=$(provider_agy_red "$b_full")
     if [ -n "$agy_red" ]; then
       if [ $force = 0 ]; then
-        die "agy quota is red ($agy_red): route this brief to Codex (gpt-6-astra / gpt-5.6-sol) or Claude instead, or --force if it truly needs Gemini. $(provider_availability codex gpt-6-astra)"
+        die "agy quota is red ($agy_red): route this brief to Codex (gpt-6.3-astra / gpt-6.2-sol) or Claude instead, or --force if it truly needs Gemini. $(provider_availability codex gpt-6.3-astra)"
       fi
       audit agy-quota-force - "$brief" "agent=agy" passed
       echo "jarvis: --force: past red Gemini quota ($agy_red); logged in $STATE/audit.log" >&2

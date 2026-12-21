@@ -71,7 +71,7 @@ agy (opt-in: Claude Code stays the default). Set it in `handoffs/jarvis.conf`:
 
 ```bash
 JARVIS_LEAD_AGENT=agy            # claude (default), agy, codex or opencode
-JARVIS_LEAD_MODEL=               # empty: agy gemini-4-neon-high, codex gpt-6-astra; opencode needs provider/model
+JARVIS_LEAD_MODEL=               # empty: agy gemini-4-neon-high, codex gpt-6.3-astra; opencode needs provider/model
 JARVIS_LEAD_EFFORT=              # codex only; empty = high
 JARVIS_LEAD_PERMISSIONS=full     # full: Jarvis runs commands without asking; ask: its CLI asks
 ```

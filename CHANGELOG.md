@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Codex tier defaults move to the newly offered ids:** top `gpt-6-astra` → `gpt-6.3-astra`, workhorse `gpt-5.6-sol` → `gpt-6.2-sol`, light `gpt-5.6-terra` → `gpt-6.1-terra`, trivial `gpt-5.6-luna` → `gpt-6-luna`, in `lib/defaults.sh` (`JARVIS_TIER_*_codex`, the `JARVIS_MODELS_codex` fallback list), the commented map in `jarvis.conf`, and everywhere the docs and skills name a Codex tier. A Codex Jarvis's default model (`JARVIS_LEAD_MODEL` empty, `install.sh --lead codex`) moves to `gpt-6.3-astra`, and so do the Codex routes `spawn` and the Fable refusals suggest and Jev's shadow verdict. Jev still knows the old ids' tiers, so briefs that name them are compared as before. The new ids were seen as offered by `codex debug models` (`jarvis models check`); nobody has evaluated them against the old ones. Repos already set up keep their copied files until `install.sh --upgrade`, and a `JARVIS_TIER_*` line in their `jarvis.conf` still wins.
+
 ## 1.5.0 — 2026-12-15
 
 - **Managed leads & automatic agy ↔ Claude lead handover (Phases 2A–2D):**

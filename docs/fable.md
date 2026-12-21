@@ -3,7 +3,7 @@
 **Fable is never used unless you authorize one brief, at your own terminal.**
 Jarvis doesn't pick it, a band change doesn't escalate to it, and a brief
 that came back with questions doesn't move up to it. Work that would have
-gone there goes to `gpt-6-astra`. To use it for one task, see
+gone there goes to `gpt-6.3-astra`. To use it for one task, see
 [How do I use Fable for one task?](#how-do-i-use-fable-for-one-task) below. Two
 guards back this up: `jarvis spawn` checks every spelling of the model name
 (`--force` doesn't pass it), and an `availableModels` list in your

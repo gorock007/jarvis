@@ -77,7 +77,7 @@ on another agent".
 
 - **Fable is off.** Never put `fable` in a brief on your own. A top-tier
   brief (undecided shape, unknown cause, ambiguous spec, security-sensitive)
-  goes to Codex `gpt-6-astra`. `fable` runs only when the user authorizes
+  goes to Codex `gpt-6.3-astra`. `fable` runs only when the user authorizes
   that one brief by typing `handoffs/bin/jarvis fable allow <brief>` in their
   own terminal, once. `spawn` refuses it otherwise, `--force` included. A
   brief that came back with questions doesn't move up a tier.

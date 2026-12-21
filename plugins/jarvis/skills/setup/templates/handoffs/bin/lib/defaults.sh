@@ -74,7 +74,7 @@ JARVIS_HOST=""           # superset | ultron | rex | tmux | headless | <name> wi
 JARVIS_FABLE_TTL_MIN=120 # minutes a `jarvis fable allow` stays usable
 JARVIS_FABLE_SUPERSET_AGENT=""  # a Superset agent config id that lifts the backstop; empty = no Fable on Superset
 JARVIS_LEAD_AGENT=claude # the agent Jarvis itself runs on: claude, or agy, codex or opencode (started with `handoffs/bin/jarvis lead`)
-JARVIS_LEAD_MODEL=""     # a non-Claude Jarvis's model; empty = agy gemini-4-neon-high, codex gpt-6-astra; opencode needs provider/model
+JARVIS_LEAD_MODEL=""     # a non-Claude Jarvis's model; empty = agy gemini-4-neon-high, codex gpt-6.3-astra; opencode needs provider/model
 JARVIS_LEAD_EFFORT=""    # a codex Jarvis's effort; empty = high. agy and opencode take none
 JARVIS_LEAD_PERMISSIONS=full  # full: the lead skips its CLI's permission prompts, as workers do; ask: it asks
 JARVIS_UI=${JARVIS_UI:-auto}  # auto = open GUI chat automatically on jarvis lead when running on Rex; 1 = always start UI on jarvis lead; 0 = off
@@ -98,17 +98,17 @@ JARVIS_TIER_top_claude=claude-opus-5-5         # Claude's top is Fable only with
 JARVIS_TIER_workhorse_claude=claude-opus-5-5
 JARVIS_TIER_light_claude=claude-sonnet-5-5
 JARVIS_TIER_trivial_claude=claude-haiku-5-5
-JARVIS_TIER_top_codex=gpt-6-astra
-JARVIS_TIER_workhorse_codex=gpt-5.6-sol
-JARVIS_TIER_light_codex=gpt-5.6-terra
-JARVIS_TIER_trivial_codex=gpt-5.6-luna
+JARVIS_TIER_top_codex=gpt-6.3-astra
+JARVIS_TIER_workhorse_codex=gpt-6.2-sol
+JARVIS_TIER_light_codex=gpt-6.1-terra
+JARVIS_TIER_trivial_codex=gpt-6-luna
 JARVIS_TIER_workhorse_agy=gemini-4-neon-high
 # opencode: no free id pinned, the free list rotates (model-routing.md 3b); `models accept` sets one
 # The ids a CLI offers when it can't be listed: Claude Code has no list command (its ids
 # are read out of the installed program, this list only when that fails); JARVIS_MODELS_codex
 # is used only when `codex debug models` fails and no saved list exists.
 JARVIS_MODELS_claude="claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5 claude-fable-5-1"
-JARVIS_MODELS_codex="gpt-6-astra gpt-5.6-sol gpt-5.6-terra gpt-5.6-luna"
+JARVIS_MODELS_codex="gpt-6.3-astra gpt-6.2-sol gpt-6.1-terra gpt-6-luna"
 JARVIS_MODELS_TIMEOUT=30 # seconds one CLI gets to list its models
 JARVIS_MODELS_REFRESH_H=${JARVIS_MODELS_REFRESH_H:-24}  # jarvis status re-lists them in the background at most this often (hours); 0 = never
 # How a terminal host that isn't an agent launcher itself (tmux, rex) starts each worker:

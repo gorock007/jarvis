@@ -441,13 +441,13 @@ Pick the lead in `handoffs/jarvis.conf`:
 | Key | Values |
 | --- | --- |
 | `JARVIS_LEAD_AGENT` | `claude` (default), `agy`, `codex` or `opencode`. Anything else is counted as Claude, `jarvis status` warns, and `jarvis lead` refuses it. |
-| `JARVIS_LEAD_MODEL` | Empty means agy `gemini-4-neon-high` (its effort is in the id) or codex `gpt-6-astra`. OpenCode has no default: give `provider/model` (`opencode models` lists them). Any Fable id is refused, in any case and behind a provider, `--force` included. |
+| `JARVIS_LEAD_MODEL` | Empty means agy `gemini-4-neon-high` (its effort is in the id) or codex `gpt-6.3-astra`. OpenCode has no default: give `provider/model` (`opencode models` lists them). Any Fable id is refused, in any case and behind a provider, `--force` included. |
 | `JARVIS_LEAD_EFFORT` | Codex only; empty means `high`. agy and OpenCode refuse any value. |
 | `JARVIS_LEAD_PERMISSIONS` | `full` (default) or `ask`, below. |
 
 ```bash
 JARVIS_LEAD_AGENT=codex
-JARVIS_LEAD_MODEL=gpt-6-astra   # the default for codex
+JARVIS_LEAD_MODEL=gpt-6.3-astra   # the default for codex
 ```
 
 **Instructions.** agy reads the `jarvis:run` skill from its own plugins:

@@ -16,9 +16,9 @@ workers. You talk to Jarvis, and Jarvis manages them.
 
 ```
 you ──▶ Jarvis (Claude Code · opus 5.5 · high)
-            │  brief ──▶ worker A  claude / opus 5.5     ──▶ handoff ─┐
-            │  brief ──▶ worker B  claude / sonnet       ──▶ handoff ─┤─▶ Jarvis reviews, commits, pushes
-            │  brief ──▶ worker C  codex  / gpt-6-astra  ──▶ handoff ─┘   (image asset)
+            │  brief ──▶ worker A  claude / opus 5.5       ──▶ handoff ─┐
+            │  brief ──▶ worker B  claude / sonnet         ──▶ handoff ─┤─▶ Jarvis reviews, commits, pushes
+            │  brief ──▶ worker C  codex  / gpt-6.3-astra  ──▶ handoff ─┘   (image asset)
             └─ handoffs/OPEN.md — the one list of what's pending
 ```
 

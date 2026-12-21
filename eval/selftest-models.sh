@@ -29,7 +29,7 @@ set -u
     printf '#!/bin/sh\n[ "$1" = models ] || exit 2\n[ -f "$MD/opencode.fail" ] && exit 1\ncat "$MD/opencode.ids"\n' > "$md/opencode"
     chmod +x "$md/codex" "$md/agy" "$md/opencode"
     cjson() { printf '{"models":['; for s in "$@"; do printf '%s{"slug":"%s","visibility":"%s"}' "${sep:-}" "${s%:*}" "${s#*:}"; sep=,; done; printf ']}\n'; sep=; }
-    cjson gpt-reserve:hide gpt-6-astra:list gpt-6-sol:list gpt-5.6-sol:list gpt-5.6-terra:list gpt-5.6-luna:list > "$md/codex.json"
+    cjson gpt-reserve:hide gpt-6.3-astra:list gpt-6.3-sol:list gpt-6.2-sol:list gpt-6.1-terra:list gpt-6-luna:list > "$md/codex.json"
     printf 'gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\ngemini-4-carbon-high\tGemini 4 Carbon (High)\n' > "$md/agy.ids"
     printf 'opencode/beam-free\nopencode/iceman-free\n' > "$md/opencode.ids"
     J=handoffs/bin/jarvis
@@ -40,27 +40,27 @@ set -u
     printf '%s\n' "$out" | grep -qx 'claude — ids found in the installed Claude Code; nothing called' \
       && ! printf '%s\n' "$out" | grep -q 20250514 && ! printf '%s\n' "$out" | grep -q gpt-reserve; check "…claude's ids read from the program (dated ids aside), codex's hidden ones left out" $?
     row claude-opus-5-5 'top, workhorse' && row claude-sonnet-5-5 light && row claude-haiku-5-5 trivial \
-      && row gpt-6-astra top && row gpt-5.6-sol workhorse && row gpt-5.6-terra light && row gpt-5.6-luna trivial \
+      && row gpt-6.3-astra top && row gpt-6.2-sol workhorse && row gpt-6.1-terra light && row gpt-6-luna trivial \
       && row gemini-4-neon-high workhorse; check "…each mapped id shows its tiers from the default map" $?
     row claude-fable-5-1 'gated: jarvis fable allow'; check "…Fable is listed as gated" $?
-    row gpt-6-sol 'new — suggest tier workhorse\?' && row claude-opus-4-8 unmapped && row gemini-4-neon-xhigh unmapped \
+    row gpt-6.3-sol 'new — suggest tier workhorse\?' && row claude-opus-4-8 unmapped && row gemini-4-neon-xhigh unmapped \
       && row opencode/beam-free unmapped; check "…first listing is a quiet baseline: only a newer version of a mapped family is new" $?
     out=$($J models check 2>&1); rc=$?
-    [ $rc = 0 ] && [ "$out" = "new: codex gpt-6-sol — suggest tier workhorse?" ]; check "check: only the change, exit 0" $?
+    [ $rc = 0 ] && [ "$out" = "new: codex gpt-6.3-sol — suggest tier workhorse?" ]; check "check: only the change, exit 0" $?
 
     # a release on every CLI, one removed, one Fable
     fclaude '"claude-opus-5-5" "claude-opus-6" "claude-sonnet-5-5" "claude-haiku-5-5" "claude-fable-5-1" "claude-fable-6" "claude-opus-4-8"'
-    cjson gpt-6-astra:list gpt-6-sol:list gpt-5.6-sol:list gpt-5.6-luna:list > "$md/codex.json"
+    cjson gpt-6.3-astra:list gpt-6.3-sol:list gpt-6.2-sol:list gpt-6-luna:list > "$md/codex.json"
     printf 'gemini-5-neon-high\tx\ngemini-5-neon-low\tx\ngemini-4-neon-high\tx\ngemini-4-neon-xhigh\tx\ngemini-4-carbon-high\tx\n' > "$md/agy.ids"
     printf 'opencode/beam-free\nopencode/iceman-free\nopencode/tidepool-free\n' > "$md/opencode.ids"
     out=$($J models check 2>&1); rc=$?
     exp='new: claude claude-fable-6 — gated: jarvis fable allow
 new: claude claude-opus-6 — suggest tier top,workhorse?
-new: codex gpt-6-sol — suggest tier workhorse?
+new: codex gpt-6.3-sol — suggest tier workhorse?
 new: opencode opencode/tidepool-free — suggest tier free?
 new: agy gemini-5-neon-high — suggest tier workhorse?
 new: agy gemini-5-neon-low — suggest ignore? (no mapped family)
-gone: codex gpt-5.6-terra — still mapped to light in jarvis.conf; accept a replacement'
+gone: codex gpt-6.1-terra — still mapped to light in jarvis.conf; accept a replacement'
     [ $rc = 0 ] && [ "$out" = "$exp" ]; check "check: new ids with a suggested tier, Fable gated, a gone mapped id" $?
     [ "$out" = "$exp" ] || printf '%s\n' "$out" | sed 's/^/        /'
     out=$($J models check 2>&1)
@@ -69,16 +69,16 @@ gone: codex gpt-5.6-terra — still mapped to light in jarvis.conf; accept a rep
     [ $rc = 0 ] && printf '%s\n' "$out" | grep -qx 'models: 6 new — jarvis models check' && [ "$(wc -l < "$md/agy.ran")" = "$n0" ]
     check "status: one models line; with JARVIS_MODELS_REFRESH_H=0 it lists nothing itself" $?
 
-    out=$($J models accept codex gpt-6-sol --tier workhorse 2>&1); rc=$?
-    [ $rc = 0 ] && [ "$(grep -c '^JARVIS_TIER_workhorse_codex=' handoffs/jarvis.conf)" = 1 ] && grep -qx 'JARVIS_TIER_workhorse_codex=gpt-6-sol' handoffs/jarvis.conf \
-      && printf '%s\n' "$out" | grep -q '(was gpt-5.6-sol)'; check "accept: writes one JARVIS_TIER line into jarvis.conf" $?
-    $J models accept codex gpt-6-astra --tier workhorse >/dev/null 2>&1 && $J models accept codex gpt-6-sol --tier workhorse,light >/dev/null 2>&1
-    [ "$(grep -c '^JARVIS_TIER_workhorse_codex=' handoffs/jarvis.conf)" = 1 ] && grep -qx 'JARVIS_TIER_workhorse_codex=gpt-6-sol' handoffs/jarvis.conf \
-      && grep -qx 'JARVIS_TIER_light_codex=gpt-6-sol' handoffs/jarvis.conf; check "…replaces the line, never adds a second; a comma list sets several tiers" $?
+    out=$($J models accept codex gpt-6.3-sol --tier workhorse 2>&1); rc=$?
+    [ $rc = 0 ] && [ "$(grep -c '^JARVIS_TIER_workhorse_codex=' handoffs/jarvis.conf)" = 1 ] && grep -qx 'JARVIS_TIER_workhorse_codex=gpt-6.3-sol' handoffs/jarvis.conf \
+      && printf '%s\n' "$out" | grep -q '(was gpt-6.2-sol)'; check "accept: writes one JARVIS_TIER line into jarvis.conf" $?
+    $J models accept codex gpt-6.3-astra --tier workhorse >/dev/null 2>&1 && $J models accept codex gpt-6.3-sol --tier workhorse,light >/dev/null 2>&1
+    [ "$(grep -c '^JARVIS_TIER_workhorse_codex=' handoffs/jarvis.conf)" = 1 ] && grep -qx 'JARVIS_TIER_workhorse_codex=gpt-6.3-sol' handoffs/jarvis.conf \
+      && grep -qx 'JARVIS_TIER_light_codex=gpt-6.3-sol' handoffs/jarvis.conf; check "…replaces the line, never adds a second; a comma list sets several tiers" $?
     $J models ignore agy gemini-5-neon-low >/dev/null 2>&1; check "ignore exits 0" $?
     out=$($J models check 2>&1)
-    ! printf '%s\n' "$out" | grep -Eq 'gpt-6-sol|gemini-5-neon-low' && printf '%s\n' "$out" | grep -q '^new: agy gemini-5-neon-high'; check "…accepted and ignored ids are seen: check stops suggesting them" $?
-    out=$($J models 2>&1); row gemini-5-neon-low unmapped && row gpt-6-sol 'workhorse, light'; check "…and models lists them as unmapped / by their new tiers" $?
+    ! printf '%s\n' "$out" | grep -Eq 'gpt-6.3-sol|gemini-5-neon-low' && printf '%s\n' "$out" | grep -q '^new: agy gemini-5-neon-high'; check "…accepted and ignored ids are seen: check stops suggesting them" $?
+    out=$($J models 2>&1); row gemini-5-neon-low unmapped && row gpt-6.3-sol 'workhorse, light'; check "…and models lists them as unmapped / by their new tiers" $?
     cp handoffs/jarvis.conf "$tmp/mr.conf"
     out=$($J models accept claude claude-fable-6 --tier top 2>&1); rc=$?
     [ $rc = 1 ] && printf '%s\n' "$out" | grep -q 'jarvis fable allow' && cmp -s handoffs/jarvis.conf "$tmp/mr.conf"; check "accept refuses a Fable id, jarvis.conf untouched" $?
@@ -91,8 +91,8 @@ gone: codex gpt-5.6-terra — still mapped to light in jarvis.conf; accept a rep
     out=$($J models check 2>&1); rc=$?
     [ $rc = 0 ] && ! printf '%s\n' "$out" | grep -Eq '^(gone|new): codex' && printf '%s\n' "$out" | grep -q '^note: codex: couldn.t list now'; check "codex debug models fails with a saved list: kept, no gone/new lines, a note" $?
     cp handoffs/.jarvis/models.seen "$tmp/seen.keep"; grep -v '^codex	' "$tmp/seen.keep" > handoffs/.jarvis/models.seen
-    out=$(JARVIS_MODELS_codex='gpt-6-sol' $J models 2>&1); rc=$?
-    [ $rc = 0 ] && printf '%s\n' "$out" | grep -q '^codex — .*ids from JARVIS_MODELS_codex' && row gpt-6-astra top; check "…with nothing saved yet, the static JARVIS_MODELS_codex list is still the fallback" $?
+    out=$(JARVIS_MODELS_codex='gpt-6.3-sol' $J models 2>&1); rc=$?
+    [ $rc = 0 ] && printf '%s\n' "$out" | grep -q '^codex — .*ids from JARVIS_MODELS_codex' && row gpt-6.3-astra top; check "…with nothing saved yet, the static JARVIS_MODELS_codex list is still the fallback" $?
     cp "$tmp/seen.keep" handoffs/.jarvis/models.seen; cp "$tmp/codex.ok" "$md/codex"; chmod +x "$md/codex"
     rm -f "$md/opencode.fail" "$md/agy"; out=$($J models 2>&1); rc=$?
     [ $rc = 0 ] && ! printf '%s\n' "$out" | grep -q '^agy' && ! $J models check 2>&1 | grep -q '^gone: agy'; check "a CLI that isn't installed is skipped silently, its ids kept" $?

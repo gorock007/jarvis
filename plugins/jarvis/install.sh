@@ -143,7 +143,7 @@ model_ok() { # $1 = lead, $2 = model: prints why not and returns 1
   return 0
 }
 default_model() {
-  case "$1" in claude) echo claude-opus-5-5 ;; agy) echo gemini-4-neon-high ;; codex) echo gpt-6-astra ;; *) echo "" ;; esac
+  case "$1" in claude) echo claude-opus-5-5 ;; agy) echo gemini-4-neon-high ;; codex) echo gpt-6.3-astra ;; *) echo "" ;; esac
 }
 model_note() {
   case "$1" in claude) echo " (recommended)" ;; agy) echo " (recommended)" ;; *) echo "" ;; esac
