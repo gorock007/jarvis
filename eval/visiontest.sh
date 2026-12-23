@@ -5,9 +5,10 @@
 # Claude Jarvis (hook prompt) and an agy Jarvis (hook lead working) with its skips and the
 # idle guard's resend (3), hook isolation when vision is missing, slow or failing (4), the
 # `jarvis vision` pass-through, where vision is found with JARVIS_VISION_BIN unset (PATH,
-# then ~/.local/bin), and the PreToolUse Bash guard on Vision's user-only
+# then ~/.local/bin), the PreToolUse Bash guard on Vision's user-only
 # commands (7, the hook part), on its Jarvis-only ones in a worker's session and on
-# python -m vision. No model, no network, no real vision.
+# python -m vision, and merge evidence: `jarvis merge --outcome`'s best-effort
+# `vision emit merge` (15, the jarvis part). No model, no network, no real vision.
 #
 #   eval/visiontest.sh
 # `[ … ]; check "…" $?` reads the test's own status, and the single-quoted scripts
@@ -281,6 +282,119 @@ echo "capture from an agy Jarvis (acceptance test 3)"
   pl "failing one" | lh; [ $? = 0 ] && [ "$(kind)" = working ]; check "a failing vision: exit 0, stamp written" $?
   vconf "JARVIS_VISION=1" "JARVIS_VISION_BIN=$tmp/no-such-vision"
   pl "missing one" | lh; [ $? = 0 ] && [ "$(kind)" = working ]; check "no vision: exit 0, stamp written" $?
+  exit "$fails"
+) || fails=$((fails + $?))
+
+echo "merge evidence (acceptance test 15)"
+(
+  cd "$tmp" && mkdir me && cd me || exit 1
+  git init -q; cp -R "$tpl/handoffs" .
+  sed -e 's/{{MAX_CLAUDE}}/3/' -e 's/{{AMBER}}/50/' -e 's/{{RED}}/75/' "$tpl/handoffs/jarvis.conf" > handoffs/jarvis.conf
+  echo a > a.txt; git add -A; git commit -qm init
+  fails=0; root=$(git rev-parse --show-toplevel)
+  $J start >/dev/null
+  rm -f "$tmp"/calls/*
+  # mh <name> <status> [verify-block body]: a brief citing two Vision ids (one twice, one on an indented
+  # line) plus one that isn't on a `- Vision:` line, its OPEN.md line, two changed files (one with a
+  # space) and the handoff listing them
+  mh() {
+    { printf '# brief %s\nworker: claude\n\n## Goal\nx\n- Vision: m-0123456789ab, m-abcdefabcdef (rules: r.json)\n' "$1"
+      printf '  - Vision: m-0123456789ab\nsee m-ffffffffffff, not cited\n'
+      [ -z "${3:-}" ] || printf '## Checks\n```bash verify class=light timeout=30\n%s\n```\n' "$3"; } > "handoffs/briefs/b-$1.md"
+    printf -- '- 2026-12-23 20:30 · claude · term t · handoffs/briefs/b-%s.md\n' "$1" >> handoffs/OPEN.md
+    mkdir -p "sub dir"; echo "$1" > "$1.txt"; echo "$1" > "sub dir/$1 y.txt"
+    printf '# Title of %s\nstatus: %s\nagent: claude test\nbrief: handoffs/briefs/b-%s.md\n## What changed\nx\n## Files\n- %s.txt — created\n- `sub dir/%s y.txt` — created\n## Checks run\nnone\n' \
+      "$1" "$2" "$1" "$1" "$1" > "handoffs/$1.md"
+  }
+  # want <name> <status> <outcome> [extra argv…]: the argv vision-ok must have recorded, a line each
+  want() {
+    local n=$1 s=$2 oc=$3; shift 3
+    printf '%s\n' --repo-root "$root" emit merge --sha "$(git rev-parse HEAD)" "--handoff=handoffs/merged/$n.md" \
+      --outcome "$oc" --status "$s" "$@"
+  }
+  tail_args() { printf '%s\n' "--title=Title of $1" "--brief=handoffs/briefs/b-$1.md" --cited=m-0123456789ab --cited=m-abcdefabcdef \
+    "--file=$1.txt" "--file=sub dir/$1 y.txt"; }
+  merged() { # the merge of $1 went through: committed and moved, its OPEN.md line gone, OPEN.md and its files as in HEAD
+    git show --name-only --format= HEAD | grep -qx "handoffs/merged/$1.md" && [ ! -e "handoffs/$1.md" ] && ! grep -q "b-$1.md" handoffs/OPEN.md \
+      && [ -z "$(git status --porcelain -- handoffs/OPEN.md "$1.txt")" ]
+  }
+
+  vconf "JARVIS_VISION=0" "JARVIS_VISION_BIN=$st/vision-ok"
+  mh m0 done; out=$($J merge handoffs/m0.md --outcome clean 2>"$tmp/err"); rc=$?
+  [ "$rc" = 0 ] && merged m0 && [ "$(calls)" = 0 ] && [ ! -s "$tmp/err" ]; check "off: merge --outcome clean commits, never runs vision, says nothing" $?
+
+  vconf "JARVIS_VISION=1" "JARVIS_VISION_BIN=$st/vision-ok"
+  mh m1 done; out=$($J merge handoffs/m1.md --outcome clean 2>"$tmp/err"); rc=$?
+  [ "$rc" = 0 ] && merged m1 && [ "$(calls)" = 1 ] && [ ! -s "$tmp/err" ]; check "on: merge --outcome clean commits and runs vision once, silently" $?
+  [ "$(cat "$tmp/calls/1.args")" = "$(want m1 done clean; tail_args m1)" ] && last_in_is ""
+  check "…argv exact: full SHA, the merged path, the brief's - Vision: ids once each, the listed files; stdin empty" $?
+  mh m2 partial; $J merge handoffs/m2.md --outcome corrected --reason scope >/dev/null 2>&1; rc=$?
+  [ "$rc" = 0 ] && [ "$(calls)" = 2 ] && [ "$(cat "$tmp/calls/2.args")" = "$(want m2 partial corrected --reason=scope; tail_args m2)" ]
+  check "…a partial handoff, --outcome corrected --reason scope: status and reason passed" $?
+
+  mh m3 done; n=$(calls)
+  $J merge handoffs/m3.md --check >/dev/null 2>&1; $J merge handoffs/m3.md --check --outcome clean >/dev/null 2>&1
+  [ "$(calls)" = "$n" ] && [ -e handoffs/m3.md ]; check "--check runs no vision" $?
+  $J merge handoffs/m3.md >/dev/null 2>&1; [ $? = 0 ] && merged m3 && [ "$(calls)" = "$n" ]; check "…nor a merge with no --outcome" $?
+  mh m4 blocked; $J merge handoffs/m4.md --outcome clean >/dev/null 2>&1; [ $? != 0 ] && [ -e handoffs/m4.md ] && [ "$(calls)" = "$n" ]
+  check "…nor a blocked handoff (refused, nothing merged)" $?
+  rm -f handoffs/m4.md
+
+  for b in vision-fail vision-noexec no-such-vision; do
+    case "$b" in no-such-vision) vconf "JARVIS_VISION=1" "JARVIS_VISION_BIN=$tmp/$b" ;; *) vconf "JARVIS_VISION=1" "JARVIS_VISION_BIN=$st/$b" ;; esac
+    mh "f-$b" done; out=$($J merge "handoffs/f-$b.md" --outcome clean 2>"$tmp/err"); rc=$?
+    [ "$rc" = 0 ] && merged "f-$b" && printf '%s' "$out" | grep -q "OPEN.md updated in the same commit" && [ "$(wc -l < "$tmp/err" | tr -d ' ')" = 1 ] \
+      && grep -q '^jarvis: warning: vision emit merge failed (' "$tmp/err"
+    check "$b: the merge commits, moves the handoff, updates OPEN.md, exits 0, one warning line ($(cat "$tmp/err"))" $?
+  done
+  printf '#!/bin/sh\necho $$ > "%s"\nexec sleep 30\n' "$tmp/slow.pid" > "$st/vision-slower"; chmod +x "$st/vision-slower"
+  vconf "JARVIS_VISION=1" "JARVIS_VISION_BIN=$st/vision-slower"; rm -f "$tmp/slow.pid"
+  mh m-slow done; t0=$(date +%s); $J merge handoffs/m-slow.md --outcome clean >/dev/null 2>"$tmp/err"; rc=$?; t1=$(date +%s)
+  # it sleeps 30 s: done within 15 (the merge's own git included, on a loaded machine) means it was cut off at 5
+  [ "$rc" = 0 ] && merged m-slow && [ $((t1 - t0)) -le 15 ] && [ "$(wc -l < "$tmp/err" | tr -d ' ')" = 1 ] && grep -q 'timed out after 5 s' "$tmp/err"
+  check "a slow vision: cut off at 5 s ($((t1 - t0)) s here), one warning, exit 0, merged" $?
+  sp=$(cat "$tmp/slow.pid" 2>/dev/null); [ -n "$sp" ] && ! kill -0 "$sp" 2>/dev/null; check "…and the slow vision is stopped, not left running" $?
+
+  vconf "JARVIS_VISION=1" "JARVIS_VISION_BIN=$st/vision-ok"
+  git remote add origin "$tmp/no-such-remote.git"; echo 'JARVIS_PUSH=1' >> handoffs/jarvis.conf; n=$(calls)
+  mh m-push done; out=$($J merge handoffs/m-push.md --outcome clean 2>/dev/null); rc=$?
+  [ "$rc" = 0 ] && printf '%s' "$out" | grep -q 'push FAILED' && [ "$(calls)" = $((n + 1)) ]; check "a failed push still counts: vision runs" $?
+  git remote remove origin; sed -i.bak '/^JARVIS_PUSH=1$/d' handoffs/jarvis.conf && rm -f handoffs/jarvis.conf.bak
+
+  echo "…--verified"
+  mh m-v done true; n=$(calls)
+  $J merge handoffs/m-v.md --check --verify >/dev/null 2>&1; vrc=$?
+  $J merge handoffs/m-v.md --outcome clean >/dev/null 2>&1
+  [ "$vrc" = 0 ] && [ "$(calls)" = $((n + 1)) ] && grep -qx -- --verified "$tmp/calls/$(calls).args"; check "a passing --check --verify of exactly what merged: --verified" $?
+  [ "$(cat "$tmp/calls/$(calls).args")" = "$(want m-v done clean "--title=Title of m-v" --brief=handoffs/briefs/b-m-v.md --verified \
+    --cited=m-0123456789ab --cited=m-abcdefabcdef --file=m-v.txt "--file=sub dir/m-v y.txt")" ]; check "…in its place in the argv" $?
+  mh m-e done true; $J merge handoffs/m-e.md --check --verify >/dev/null 2>&1; vrc=$?
+  echo edited-after > m-e.txt; $J merge handoffs/m-e.md --outcome clean >/dev/null 2>&1
+  [ "$vrc" = 0 ] && ! grep -qx -- --verified "$tmp/calls/$(calls).args"; check "…a listed file edited after the pass: not --verified" $?
+  mh m-x done false; $J merge handoffs/m-x.md --check --verify >/dev/null 2>&1; vrc=$?
+  $J merge handoffs/m-x.md --outcome clean >/dev/null 2>&1
+  [ "$vrc" = 1 ] && ! grep -qx -- --verified "$tmp/calls/$(calls).args"; check "…a failed verify: not --verified" $?
+  mh m-h done true; $J merge handoffs/m-h.md --check --verify >/dev/null 2>&1; vrc=$?
+  echo moved > a.txt; git commit -qm "HEAD moves" a.txt; $J merge handoffs/m-h.md --outcome clean >/dev/null 2>&1
+  [ "$vrc" = 0 ] && ! grep -qx -- --verified "$tmp/calls/$(calls).args"; check "…HEAD moved since the pass: not --verified" $?
+
+  printf '#!/bin/sh\nexit 1\n' > .git/hooks/pre-commit; chmod +x .git/hooks/pre-commit; n=$(calls)
+  mh m-fc done; $J merge handoffs/m-fc.md --outcome clean >/dev/null 2>&1; [ $? != 0 ] && [ "$(calls)" = "$n" ]; check "a failed commit runs no vision" $?
+  rm -f .git/hooks/pre-commit
+  exit "$fails"
+) || fails=$((fails + $?))
+(
+  cd "$tmp" && mkdir me2 && cd me2 || exit 1
+  fails=0
+  # handoffs/ kept local (git-ignored), and the one listed file ignored too: a merge with no commit
+  git init -q; cp -R "$tpl/handoffs" .
+  sed -e 's/{{MAX_CLAUDE}}/3/' -e 's/{{AMBER}}/50/' -e 's/{{RED}}/75/' "$tpl/handoffs/jarvis.conf" > handoffs/jarvis.conf
+  printf 'handoffs/\nign.txt\n' > .gitignore; echo a > a.txt; git add .gitignore a.txt; git commit -qm init
+  $J start >/dev/null; vconf "JARVIS_VISION=1" "JARVIS_VISION_BIN=$st/vision-ok"; n=$(calls)
+  echo x > ign.txt; printf '# b\n' > handoffs/briefs/b-n.md
+  printf '# No commit\nstatus: done\nagent: claude test\nbrief: handoffs/briefs/b-n.md\n## Files\n- ign.txt — created\n' > handoffs/n.md
+  out=$($J merge handoffs/n.md --outcome clean 2>&1); rc=$?
+  [ "$rc" = 0 ] && printf '%s' "$out" | grep -q 'with no commit' && [ "$(calls)" = "$n" ]; check "a merge with no commit (every path git-ignored) runs no vision" $?
   exit "$fails"
 ) || fails=$((fails + $?))
 st_done

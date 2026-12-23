@@ -12,6 +12,8 @@ usual commit, close and leftovers, and the tree is archived and removed."""
 import hashlib
 import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -360,6 +362,162 @@ def _telemetry(ctx, dest, sha, status, brief, outcome, reason, runs):
         pass
 
 
+VISION_TIMEOUT = 5            # seconds `vision emit merge` may take before it is killed
+VISION_MAX_LIST = 20          # vision keeps at most 20 cited ids and 20 files
+VISION_ID = re.compile(r"\bm-[0-9a-f]{12}\b")
+
+
+def _vision_bin(cfg):
+    """hooks.sh's vision_bin: JARVIS_VISION_BIN alone when set (no fallback), else vision on PATH, else
+    ~/.local/bin/vision; an executable regular file, or "" (none)."""
+    b = cfg.raw("JARVIS_VISION_BIN", "") or os.environ.get("JARVIS_VISION_BIN", "")
+    if not b:
+        b = shutil.which("vision") or os.path.join(os.environ.get("HOME", ""), ".local/bin/vision")
+    if "/" not in b:
+        b = shutil.which(b) or ""
+    return b if b and os.path.isfile(b) and os.access(b, os.X_OK) else ""
+
+
+def _repo_rel(root, p):
+    """p as a repo-relative path (backticks dropped, an absolute one inside the checkout made relative), or ""
+    when it isn't one: vision refuses an absolute or escaping path, and none leaves the checkout's own names."""
+    p = (p or "").strip("`")
+    if not p:
+        return ""
+    if os.path.isabs(p):
+        r = root.rstrip("/") + "/"
+        if not p.startswith(r):
+            return ""
+        p = p[len(r):]
+    p = os.path.normpath(p)
+    return "" if p in (".", "") or p == ".." or p.startswith("../") or p.startswith("/") else p
+
+
+def _cited(path):
+    """The brief's `- Vision:` ids, as vision's own backfill reads them: unique, in order, at most 20."""
+    try:
+        with open(path, "rb") as f:
+            text = f.read(262144).decode("utf-8", "replace")
+    except OSError:
+        return []
+    ids = []
+    for line in text.splitlines():
+        if line.lstrip().startswith("- Vision:"):
+            ids.extend(i for i in VISION_ID.findall(line) if i not in ids)
+    return ids[:VISION_MAX_LIST]
+
+
+def _read_rec(path):
+    d = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                m = re.match(r"^(\w+): ?(.*)$", line.rstrip("\n"))
+                if m:
+                    d[m.group(1)] = m.group(2)
+    except OSError:
+        pass
+    return d
+
+
+def _verified(ctx, ho, sha, compare):
+    """Whether a --check --verify pass covers exactly what this commit merged. The attempts considered are
+    this handoff's (its result's handoff: is ho's repo-relative path) at the commit's parent (head: is
+    sha^, so the verified HEAD is the one merged onto, no catch-up or other commit in between) whose tree
+    holds the same bytes as the commit at every listed path it committed (`git diff-tree --quiet`, the
+    handoff itself left out). The newest of those (by ended_ns, else its start) must have passed: status
+    passed or reused, exit 0, cleanup ok. Anything unreadable or missing (no parent, a tree object gone) is
+    False, never a guess."""
+    base = os.path.join(ctx.state, "verify-results")
+    want = _repo_rel(ctx.root, ho)
+    rc, out = gitio._git(ctx.root, "rev-parse", "-q", "--verify", sha + "^")
+    parent = gitio._first_line(out).strip() if rc == 0 else ""
+    if not want or not parent or not os.path.isdir(base):
+        return False
+    newest = None
+    for n in sorted(os.listdir(base)):
+        r = _read_rec(os.path.join(base, n, "result"))
+        if r.get("handoff") != want or r.get("head") != parent or not re.fullmatch(r"[0-9a-f]{40,64}", r.get("tree", "")):
+            continue
+        if compare and gitio._git(ctx.root, "diff-tree", "--quiet", "-r", r["tree"], sha, "--",
+                                  *gitio._lit(compare), out=False)[0] != 0:
+            continue
+        ens, start = r.get("ended_ns", ""), r.get("started", "")
+        order = (int(ens) if ens.isdigit() else int(start) * 10 ** 9 if start.isdigit() else 0, n)
+        if newest is None or order > newest[0]:
+            newest = (order, r)
+    if newest is None:
+        return False
+    r = newest[1]
+    return r.get("status") in ("passed", "reused") and r.get("exit") == "0" and r.get("cleanup") == "ok"
+
+
+def _vision_warn(why):
+    sys.stdout.flush()
+    sys.stderr.write("jarvis: warning: vision emit merge failed (%s); the merge itself is done\n" % why)
+    sys.stderr.flush()
+
+
+def _vision_emit(ctx, ho, dest, status, outcome, reason, title, brief, files, committed):
+    """JARVIS_VISION=1: one best-effort `vision emit merge` for a committed merge (design.md, Capture step 3),
+    its arguments an allowlist: the full SHA, the merged handoff's path, outcome, status, reason, title,
+    brief, --verified, the brief's `- Vision:` ids and at most 20 listed files; never a diff, OPEN.md or the
+    handoff's body. Bounded at VISION_TIMEOUT s (its process group killed past it). No binary, a timeout,
+    a failure: one warning line on stderr, and the merge's outcome and exit code are untouched."""
+    root = ctx.root
+    try:
+        b = _vision_bin(ctx.config)
+        if not b:
+            _vision_warn("no vision CLI: JARVIS_VISION_BIN, vision on PATH or ~/.local/bin/vision")
+            return
+        rc, out = gitio._git(root, "rev-parse", "HEAD")
+        sha = gitio._first_line(out).strip() if rc == 0 else ""
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            _vision_warn("no full commit id for HEAD")
+            return
+        argv = [b, "--repo-root", root, "emit", "merge", "--sha", sha, "--handoff=" + dest,
+                "--outcome", outcome, "--status", status]
+        if reason:
+            argv.append("--reason=" + reason)
+        if title:
+            argv.append("--title=" + title[:200])
+        br = _repo_rel(root, brief)
+        if br:
+            argv.append("--brief=" + br)
+        compare = [f for f in files if f != ho and f in committed]
+        if _verified(ctx, ho, sha, compare):
+            argv.append("--verified")
+        if br:
+            argv += ["--cited=" + i for i in _cited(os.path.join(root, br))]
+        kept = []
+        for f in files:
+            r = _repo_rel(root, f)
+            if r and f != ho and r not in kept:
+                kept.append(r)
+        argv += ["--file=" + f for f in kept[:VISION_MAX_LIST]]
+        sys.stdout.flush()
+        sys.stderr.flush()
+        p = subprocess.Popen(argv, cwd=root, env=bridge.bridge_env(os.environ), stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            _, err = p.communicate(timeout=VISION_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)  # its own session: whatever it started goes with it
+            except OSError:
+                pass
+            p.wait()
+            p.stderr.close()
+            _vision_warn("timed out after %d s, stopped" % VISION_TIMEOUT)
+            return
+        if p.returncode != 0:
+            first = textio.split_lines(textio.decode(err or b""))[:1]
+            line = re.sub(r"[\x00-\x1f\x7f]", " ", first[0]).strip()[:160] if first else ""
+            _vision_warn("exit %d%s" % (p.returncode, ": " + line if line else ""))
+    except Exception as e:  # noqa: BLE001 (merge evidence never fails a merge)
+        _vision_warn(e.strerror if isinstance(e, OSError) and e.strerror else type(e).__name__)
+
+
 def _merge_tree(ctx, o, ho, status, brief, agent, files, run, push):
     """merge, a worktree run: the summary against its tree and its stage; --check --verify verifies the staged
     bytes; a merge stages again after catching up, writes the stage into this checkout (apply), commits as usual,
@@ -467,7 +625,7 @@ def _commit(ctx, o, ho, status, brief, agent, files, bad, gone, push, tree=None)
     except OSError as e:
         sys.stderr.write("mv: %s → %s: %s\n" % (ho, dest, e.strerror or e))
 
-    sha = ""
+    sha = title = ""
     if paths:
         if skipped:
             _say("merge: not committed (git-ignored):" + skipped_s)
@@ -559,6 +717,9 @@ def _commit(ctx, o, ho, status, brief, agent, files, bad, gone, push, tree=None)
             sys.stdout.flush()
             subprocess.run([jev, "outcome", brief, outcome] + ([reason] if reason else []), cwd=root,
                            env=bridge.bridge_env(os.environ), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # merge evidence: only a real commit (sha), never a no-commit filing; a failed push still counts
+        if sha and status in ("done", "partial") and cfg.raw("JARVIS_VISION", "") == "1":
+            _vision_emit(ctx, ho, dest, status, outcome, reason, title, brief, files, set(paths))
     if os.path.isfile(at(dest)):
         _telemetry(ctx, dest, sha, status, brief, outcome, reason, runs)
     name = os.path.basename(openp)
