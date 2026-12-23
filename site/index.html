@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Jarvis: you talk to one agent, a team does the building</title>
+  <meta name="description" content="Jarvis is an open-source workflow for running one coordinating agent and a team of workers across Claude Code, Codex, OpenCode and agy. It writes the briefs, reviews the work and commits it.">
+  <meta name="theme-color" content="#b5cfc2">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/overpass.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="You talk to one agent. A team of agents does the building.">
+  <meta property="og:description" content="An open-source workflow for running one coordinating agent and a team of workers across Claude Code, Codex, OpenCode and agy.">
+  <meta property="og:url" content="https://jarvis-landing-psi.vercel.app/">
+  <meta property="og:image" content="https://jarvis-landing-psi.vercel.app/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="The Jarvis landing page: one line from you fans out to worker tracks and merges back into main.">
+  <link rel="canonical" href="https://jarvis-landing-psi.vercel.app/">
+  <meta name="twitter:card" content="summary_large_image">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to main content</a>
+
+  <header class="top wrap">
+    <a class="brand" href="#main" aria-label="Jarvis, top of page">
+      <svg viewBox="0 0 44 24" width="44" height="24" aria-hidden="true"><path d="M2 12h40M10 12l8-8h8l8 8M10 12l8 8h8l8-8" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round"/></svg>
+      Jarvis
+    </a>
+    <nav aria-label="Main">
+      <a href="#how">How it works</a>
+      <a href="#routing">Routing</a>
+      <a href="#results">Results</a>
+      <a href="#hosts">Hosts</a>
+      <a class="nav-keep" href="#install">Install</a>
+      <a class="nav-keep" href="https://github.com/gorock007/jarvis">GitHub</a>
+    </nav>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="wrap">
+        <h1 id="hero-title"><span>You talk to one agent.</span> <span>A team of agents does the building.</span></h1>
+        <div class="hero-row">
+          <p class="lede">Jarvis plans the work, writes a brief for each task and starts the workers: Claude Code, Codex, OpenCode or agy. It reviews what they hand back and commits it. Open source, MIT licensed.</p>
+          <div class="get">
+            <p id="get-label">In Claude Code, run these one at a time:</p>
+            <div class="cmd"><code>/plugin marketplace add gorock007/jarvis</code><button type="button" data-copy aria-label="Copy the marketplace command">Copy</button></div>
+            <div class="cmd"><code>/plugin install jarvis@jarvis</code><button type="button" data-copy aria-label="Copy the plugin install command">Copy</button></div>
+          </div>
+        </div>
+      </div>
+
+      <section class="panel" id="panel" aria-labelledby="panel-title">
+        <h2 class="vh" id="panel-title">Example run: one request, four briefs</h2>
+
+        <div class="talk">
+          <div class="say">
+            <h3>You</h3>
+            <p>Add dark mode to settings, find out why login is flaky, rename the old env vars, and draft the launch post.</p>
+          </div>
+          <div class="say">
+            <h3>Jarvis</h3>
+            <p id="reply">Four tasks, so four briefs and four workers.</p>
+          </div>
+          <div class="say ask" id="ask">
+            <p id="ask-text"><strong>Worker 1 asks:</strong> should dark mode follow the system setting?</p>
+            <div class="answers js-only" role="group" aria-labelledby="ask-text">
+              <button type="button" data-answer="Yes.">Yes</button>
+              <button type="button" data-answer="No.">No</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="usage js-only">
+          <label for="usage">Claude usage, 5-hour window</label>
+          <div class="usage-row">
+            <input type="range" id="usage" min="0" max="100" step="1" value="28" aria-describedby="usage-note">
+            <output id="usage-out" for="usage" aria-live="off"><i class="lamp" aria-hidden="true"></i><b>28%</b></output>
+          </div>
+          <p id="usage-note">Green. Specified work goes to Claude Opus 5.5. Drag past 75% to see it move.</p>
+        </div>
+
+        <div class="diagram" id="diagram" aria-hidden="true"></div>
+
+        <ol class="board" id="board" aria-label="Briefs in this run">
+          <li><b>dark-mode-toggle</b> <span>Claude Code, claude-opus-5-5, high</span> <em>asks you</em></li>
+          <li><b>login-flake-cause</b> <span>Codex, gpt-6.3-astra, high</span> <em>committed</em></li>
+          <li><b>rename-env-vars</b> <span>OpenCode, a free model</span> <em>committed</em></li>
+          <li><b>launch-post</b> <span>agy, gemini-4-neon-high</span> <em>committed</em></li>
+        </ol>
+
+        <div class="controls js-only">
+          <button type="button" id="pause">Pause</button>
+          <button type="button" id="again">Run again</button>
+          <p>An illustration, not a live session.</p>
+        </div>
+        <p class="vh" id="panel-live" role="status"></p>
+      </section>
+    </section>
+
+    <section class="block wrap" id="how" aria-labelledby="how-title">
+      <div class="head">
+        <h2 id="how-title">Each task is a brief, a handoff and a commit</h2>
+        <p>All three live in your repo, so <code>/clear</code> or a new session loses nothing. The marked lines have to agree: Jarvis checks the handoff's file list against <code>git status</code>, reads the diff, and commits only those files.</p>
+      </div>
+      <div class="papers">
+        <figure>
+          <figcaption><b>Jarvis writes the brief</b> <span>handoffs/briefs/</span></figcaption>
+          <pre tabindex="0" aria-label="Example brief"># Add a dark mode toggle to settings
+worker: claude
+model: claude-opus-5-5
+effort: high
+
+## Scope
+<mark>- May touch: src/settings/, src/theme.css</mark>
+- Must not touch: src/auth/
+
+## Checks
+npm test -- settings</pre>
+        </figure>
+        <figure>
+          <figcaption><b>The worker hands back</b> <span>handoffs/</span></figcaption>
+          <pre tabindex="0" aria-label="Example handoff"># Add a dark mode toggle to settings
+status: done
+agent: claude claude-opus-5-5
+
+## Files
+<mark>- src/settings/Theme.tsx — created</mark>
+<mark>- src/theme.css — modified</mark>
+
+## Checks run
+npm test -- settings: 14 passed
+
+## Processes left running
+none</pre>
+        </figure>
+        <figure>
+          <figcaption><b>Jarvis commits it</b> <span>git show --stat</span></figcaption>
+          <pre tabindex="0" aria-label="Example commit">Add a dark mode toggle to settings
+
+Co-Authored-By: Claude Code
+  &lt;claude-opus-5-5&gt; worker
+
+<mark> src/settings/Theme.tsx    | 48 ++++</mark>
+<mark> src/theme.css             | 12 +-</mark>
+ handoffs/merged/
+   dark-mode-toggle.md     | 21 ++</pre>
+        </figure>
+      </div>
+      <div class="rules">
+        <div>
+          <h3>Only Jarvis uses git</h3>
+          <p>Workers never commit, stash, reset or rebase. That is what lets several of them share one checkout. A brief can also ask for its own worktree.</p>
+        </div>
+        <div>
+          <h3>Workers never wait on you</h3>
+          <p>A worker puts all its questions in one handoff marked <code>status: blocked</code>. Jarvis collects them from every worker into one numbered message.</p>
+        </div>
+        <div>
+          <h3>Waiting uses no tokens</h3>
+          <p><code>jarvis watch</code> is a plain loop with no model. It wakes Jarvis when a handoff lands, or when a worker hits a limit, sits at a prompt or freezes.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="block wrap" id="routing" aria-labelledby="routing-title">
+      <div class="head">
+        <h2 id="routing-title">Can the brief say what done looks like?</h2>
+        <p>That question picks the model. If yes, Claude Opus 5.5 can handle it, and that covers most work. If the approach is undecided or the cause unknown, it goes to Codex. How undecided a task is matters more than how big it is.</p>
+      </div>
+      <table class="tiers">
+        <caption class="vh">Default model for each kind of task</caption>
+        <thead>
+          <tr><th scope="col">Task</th><th scope="col">Claude Code</th><th scope="col">Codex</th><th scope="col">OpenCode, free</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Undecided <span>The worker must choose the approach</span></th>
+            <td data-col="Claude Code"><span><code>fable</code> only if you authorize that brief</span></td>
+            <td data-col="Codex" class="pick"><span><code>gpt-6.3-astra</code> high</span></td>
+            <td data-col="OpenCode"><span>never</span></td>
+          </tr>
+          <tr>
+            <th scope="row">Substantial <span>Real work with a clear spec</span></th>
+            <td data-col="Claude Code" class="pick"><span><code>claude-opus-5-5</code> high</span></td>
+            <td data-col="Codex"><span><code>gpt-6.2-sol</code> high, first for security</span></td>
+            <td data-col="OpenCode"><span>never</span></td>
+          </tr>
+          <tr>
+            <th scope="row">Light <span>Scoped tweaks, docs, audits</span></th>
+            <td data-col="Claude Code" class="pick"><span><code>sonnet</code> medium</span></td>
+            <td data-col="Codex"><span><code>gpt-6.1-terra</code> medium</span></td>
+            <td data-col="OpenCode"><span>if tightly scoped</span></td>
+          </tr>
+          <tr>
+            <th scope="row">Trivial <span>Renames, formatting</span></th>
+            <td data-col="Claude Code"><span><code>haiku</code> low</span></td>
+            <td data-col="Codex"><span><code>gpt-6-luna</code> low</span></td>
+            <td data-col="OpenCode" class="pick"><span>first choice</span></td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="key"><span class="pick-key" aria-hidden="true"></span> Usual first choice. Images, media and computer-use testing always go to Codex. Website copy and blog posts go to agy on <code>gemini-4-neon-high</code>.</p>
+
+      <div class="bands">
+        <div class="bands-head">
+          <h3>When Claude usage climbs, routes change</h3>
+          <p>Jarvis reads Claude Code's own 5-hour and 7-day numbers and how fast they are rising. If the reading is missing or stale, it assumes amber.</p>
+        </div>
+        <dl>
+          <div><dt><i class="lamp" data-band="green" aria-hidden="true"></i>Green, under 50%</dt><dd>The table as written. Claude sessions are uncapped unless you set a cap.</dd></div>
+          <div><dt><i class="lamp" data-band="amber" aria-hidden="true"></i>Amber, from 50%</dt><dd>Any amber caps you set apply. Running workers are untouched.</dd></div>
+          <div><dt><i class="lamp" data-band="red" aria-hidden="true"></i>Red, from 75%</dt><dd>New undecided and substantial work goes to Codex. Claude is kept for Jarvis and workers already running.</dd></div>
+        </dl>
+      </div>
+
+      <div class="fable">
+        <h3>Fable stays off until you say so</h3>
+        <p>Jarvis never picks it. You authorize one brief at a time, in your own terminal. The authorization is single-use and expires after two hours.</p>
+        <div class="cmd"><code>handoffs/bin/jarvis fable allow handoffs/briefs/&lt;file&gt;.md</code></div>
+      </div>
+    </section>
+
+    <section class="block wrap" id="results" aria-labelledby="results-title">
+      <div class="head">
+        <h2 id="results-title">Coordinating used to cost more than building</h2>
+        <p>The first measurement put Jarvis at $1.13 for every $1 its workers spent. After the fixes, across 187 merged handoffs, it was 37 cents. The target is 30.</p>
+      </div>
+      <div class="scale" role="img" aria-label="Coordinating cost per dollar of building: 1.13 dollars when first measured, 0.37 dollars in the November 2026 baseline, target 0.30 dollars or less.">
+        <div class="scale-line"></div>
+        <div class="scale-now"></div>
+        <div class="tick up" style="--at:1.13"><b>$1.13</b><span>first measured</span></div>
+        <div class="tick up now" style="--at:.37"><b>$0.37</b><span>Nov 2026</span></div>
+        <div class="tick down end" style="--at:.3"><span>target $0.30</span></div>
+        <div class="tick down" style="--at:1"><span>$1, same as the work itself</span></div>
+      </div>
+      <div class="facts">
+        <p><b>$7.30</b> estimated cost per merged handoff, coordination included.</p>
+        <p><b>95%</b> of 40 test briefs sent to the right tier by Opus 5.5. Fable scored the same and cost 2.8 times as much per call.</p>
+        <p class="src">Dollar figures are API list-price estimates, not subscription usage. Read the <a href="https://github.com/gorock007/jarvis/blob/main/docs/benchmarks/2026-11-baseline.md">baseline</a> and the <a href="https://github.com/gorock007/jarvis/tree/main/eval/jarvis-model">routing eval</a>, or run <code>jarvis usage</code> on your own repo.</p>
+      </div>
+    </section>
+
+    <section class="block wrap split" id="hosts" aria-labelledby="hosts-title">
+      <div class="head">
+        <h2 id="hosts-title">Runs in the terminal you already use</h2>
+        <p>Jarvis detects the host and gives each worker its own terminal there. With no terminal host, workers run as supervised background processes.</p>
+      </div>
+      <div>
+        <table class="hosts">
+          <caption class="vh">Supported hosts</caption>
+          <thead><tr><th scope="col">Host</th><th scope="col">Workers run as</th><th scope="col">When a handoff lands</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Superset</th><td>Superset terminals</td><td>Jarvis is woken</td></tr>
+            <tr><th scope="row">Araniko <span>formerly Ultron</span></th><td>Araniko sessions</td><td>Jarvis is woken</td></tr>
+            <tr><th scope="row">Rex</th><td>Background tabs</td><td>Jarvis is woken</td></tr>
+            <tr><th scope="row">tmux 3.0+</th><td>Windows in Jarvis's session</td><td>Jarvis is woken</td></tr>
+            <tr><th scope="row">Headless</th><td>Background processes</td><td>Alert waits in <code>jarvis status</code></td></tr>
+          </tbody>
+        </table>
+        <div class="leads">
+          <div>
+            <h3>Jarvis can run on another agent</h3>
+            <p>Claude Code is the default lead. agy, Codex and OpenCode work too. When a managed Claude or agy lead runs low on quota, it writes a handover and the other one takes over in the same terminal.</p>
+          </div>
+          <div>
+            <h3>Prefer a chat window?</h3>
+            <p><code>jarvis ui</code> opens a local browser chat with context and quota bars. On Rex, <code>jarvis lead</code> opens it for you.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="install" id="install" aria-labelledby="install-title">
+      <div class="wrap split">
+        <div class="head">
+          <h2 id="install-title">Install Jarvis</h2>
+          <p>You need a git repository, Python 3.9 or newer, and <code>jq</code>. Headless also needs <code>perl</code>.</p>
+          <p>Setup asks three questions, with answers guessed from your repo, and shows you the diff before it changes an existing file.</p>
+          <p><a href="https://github.com/gorock007/jarvis/blob/main/docs/install.md">Full install guide</a></p>
+        </div>
+        <div class="ways">
+          <div class="tabs js-only" role="tablist" aria-label="Install method">
+            <button type="button" role="tab" id="t-plugin" aria-controls="p-plugin" aria-selected="true">Claude plugin</button>
+            <button type="button" role="tab" id="t-skills" aria-controls="p-skills" aria-selected="false" tabindex="-1">Skills CLI</button>
+            <button type="button" role="tab" id="t-script" aria-controls="p-script" aria-selected="false" tabindex="-1">install.sh</button>
+            <button type="button" role="tab" id="t-manual" aria-controls="p-manual" aria-selected="false" tabindex="-1">Manual</button>
+          </div>
+
+          <div class="way" role="tabpanel" id="p-plugin" aria-labelledby="t-plugin">
+            <p>Recommended. In Claude Code, run these one at a time:</p>
+            <div class="cmd"><code>/plugin marketplace add gorock007/jarvis</code><button type="button" data-copy aria-label="Copy the marketplace command">Copy</button></div>
+            <div class="cmd"><code>/plugin install jarvis@jarvis</code><button type="button" data-copy aria-label="Copy the plugin install command">Copy</button></div>
+            <p>Then, in your repo, say:</p>
+            <div class="cmd"><code>set up Jarvis in this repo</code><button type="button" data-copy aria-label="Copy the setup request">Copy</button></div>
+          </div>
+          <div class="way" role="tabpanel" id="p-skills" aria-labelledby="t-skills">
+            <p>For Claude Code, Codex, or any agent that reads <code>SKILL.md</code> files:</p>
+            <div class="cmd"><code>npx skills add gorock007/jarvis</code><button type="button" data-copy aria-label="Copy the Skills CLI command">Copy</button></div>
+            <p>Install both skills, <code>setup</code> and <code>run</code>. Then, in your repo, say:</p>
+            <div class="cmd"><code>set up Jarvis in this repo</code><button type="button" data-copy aria-label="Copy the setup request">Copy</button></div>
+          </div>
+          <div class="way" role="tabpanel" id="p-script" aria-labelledby="t-script">
+            <p>For a Jarvis on agy, Codex or OpenCode, with no Claude Code on the machine:</p>
+            <div class="cmd"><code>git clone https://github.com/gorock007/jarvis.git ~/src/jarvis
+cd path/to/your-repo
+~/src/jarvis/plugins/jarvis/install.sh</code><button type="button" data-copy aria-label="Copy the install.sh commands">Copy</button></div>
+            <p>It finds your agents and hosts, asks its questions, and prints the next step.</p>
+          </div>
+          <div class="way" role="tabpanel" id="p-manual" aria-labelledby="t-manual">
+            <p>Clone the repo and copy the two skill folders:</p>
+            <div class="cmd"><code>git clone https://github.com/gorock007/jarvis.git
+mkdir -p ~/.claude/skills
+cp -R jarvis/plugins/jarvis/skills/setup ~/.claude/skills/jarvis-setup
+cp -R jarvis/plugins/jarvis/skills/run ~/.claude/skills/jarvis-run</code><button type="button" data-copy aria-label="Copy the manual install commands">Copy</button></div>
+            <p>Then, in your repo, say “set up Jarvis in this repo”.</p>
+          </div>
+        </div>
+      </div>
+
+      <footer class="wrap foot">
+        <p>Jarvis is open source under the <a href="https://github.com/gorock007/jarvis/blob/main/LICENSE">MIT license</a>.</p>
+        <nav aria-label="Project">
+          <a href="https://github.com/gorock007/jarvis">GitHub</a>
+          <a href="https://github.com/gorock007/jarvis/tree/main/docs">Docs</a>
+          <a href="https://github.com/gorock007/jarvis/blob/main/docs/faq.md">FAQ</a>
+          <a href="https://github.com/gorock007/jarvis/blob/main/CHANGELOG.md">Changelog</a>
+          <a href="https://github.com/gorock007/jarvis/blob/main/CONTRIBUTING.md">Contributing</a>
+        </nav>
+      </footer>
+    </section>
+  </main>
+  <p class="vh" id="copy-live" role="status"></p>
+</body>
+</html>
