@@ -9,7 +9,8 @@ Jarvis can use it for two small, frequent judgements, through
 - **Brief lint.** Before a worker starts, `jev.sh brief <file>` checks the
   brief for the five things that let a smaller model do the job (exact files,
   a pattern to copy, done plus the command that proves it, a scope fence, the
-  prior handoff) and names what's missing.
+  prior handoff) and names what's missing. It only advises: the worker starts
+  either way.
 - **Worker polling.** `jev.sh triage <ids>` reads the worker terminals outside
   Jarvis's context and returns one line per worker, for example
   `a1b2 working (0.94)`. It shows the screen only for a worker that is

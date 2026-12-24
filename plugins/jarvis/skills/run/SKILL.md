@@ -143,9 +143,10 @@ handoffs/bin/jarvis spawn handoffs/briefs/<file>.md --after handoffs/merged/<pre
 
 `spawn` does the bookkeeping and enforces the budget:
 
-- It runs Jev's brief lint when the repo has `jev.sh`. When the lint names
-  missing elements, sharpen the brief. If an element genuinely can't be
-  written, you have your Codex or split case.
+- It runs Jev's brief lint when the repo has `jev.sh`. The lint only
+  advises: the worker starts either way. If it names something the worker
+  will need, add it to the brief; if an element genuinely can't be written,
+  you have your Codex or split case.
 - **The Fable gate.** It refuses any worker whose model names fable unless
   the user ran `jarvis fable allow` for that brief, and refuses Fable in red
   even when authorized. `--force` never passes the Fable checks. Separately,
@@ -173,10 +174,9 @@ handoffs/bin/jarvis spawn handoffs/briefs/<file>.md --after handoffs/merged/<pre
   header, and adds the worker to **Running workers**. `worker:` can be any
   agent the host knows how to launch (see `references/hosts.md`).
 
-`--force` is for when the lint is plainly wrong, or when the user has told
-you to spend. Say which it was in one line. It passes the lint, the caps and
-the respawn gate, never the Fable gate, and logs the caps and the gate to
-`handoffs/.jarvis/audit.log`. For a task that must read an
+`--force` is for when the user has told you to spend; say so in one line. It
+passes the caps, the red band and the respawn gate, never the Fable gate, and
+logs the caps and the respawn gate to `handoffs/.jarvis/audit.log`. For a task that must read an
 image or a design, add `--attach <path>` (repeatable).
 
 Spawn every independent brief the cap allows. Keep briefs disjoint in the

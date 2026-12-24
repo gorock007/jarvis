@@ -45,7 +45,10 @@ need jq
     ! grep 'agents create' "$FAKE_LOG" | grep -q JARVIS_ && grep -q '"kind":"stop"' handoffs/.jarvis/events/b1.jsonl; check "spawn on Superset: the worker's hook event lands in its brief's event file" $?
     rm -rf handoffs/.jarvis/events
     $J spawn handoffs/briefs/b3.md >/dev/null 2>&1; [ $? = 1 ]; check "refuses a third Claude worker (cap 3, Jarvis included)" $?
-    $J spawn handoffs/briefs/b4.md >/dev/null 2>&1; check "OpenCode doesn't count toward the cap" $?
+    mv handoffs/bin/jev.sh "$tmp/jev.real"; printf '#!/bin/sh\necho "jev: brief lint: 4 of 5 missing"; exit 1\n' > handoffs/bin/jev.sh; chmod +x handoffs/bin/jev.sh
+    out=$($J spawn handoffs/briefs/b4.md 2>&1); check "OpenCode doesn't count toward the cap" $?
+    printf '%s' "$out" | grep -q '4 of 5 missing' && printf '%s' "$out" | grep -q 'the brief lint only advises'; check "…and a brief the lint faults is spawned, with the lint's findings shown" $?
+    mv "$tmp/jev.real" handoffs/bin/jev.sh
     ! grep 'agent opencode' "$FAKE_LOG" | grep -q -- '--effort'; check "OpenCode gets no --effort" $?
 
     # jarvis send on Superset: delivered and named, or a non-zero exit with the reason on stderr
