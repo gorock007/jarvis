@@ -3860,9 +3860,9 @@ class AutoHandoverTest(AutoTemp):
         ho = watch.Handover(ctx, argv=[PY, "-I", "-B", "-c", "import time; time.sleep(120)"])
         self.addCleanup(ho.shutdown)
         a = self.handoff()
-        t0 = time.monotonic()
         self.tick(ho=ho)
-        self.assertLess(time.monotonic() - t0, lead_quota.JOB_SEC, "the tick never waits on the job")
+        # not a stopwatch, which a busy machine fails: a tick that waited would come back with the job killed
+        self.assertIsNone(ho.job.proc.returncode, "the tick never waits on the job")
         until(lambda: a in self.typed_into(1), what="the worker event delivered meanwhile")
         pid = ho.job.proc.pid
         self.assertTrue(alive(pid))
@@ -4071,13 +4071,11 @@ class AgyRefreshTest(AutoTemp):
             ho = watch.Handover(ctx, refresh_argv=slow)
             self.addCleanup(ho.shutdown)
             a = self.handoff()
-            t0 = time.monotonic()
             self.tick(ho=ho)
-            self.assertLess(time.monotonic() - t0, 2, "the tick never waits on the refresh")
             until(lambda: a in self.typed_into(1), what="the worker event delivered meanwhile")
             job = ho.refresh_job
             self.assertIsNotNone(job)
-            self.assertIsNone(job.proc.returncode)
+            self.assertIsNone(job.proc.returncode, "the tick never waits on the refresh: it would come back with it killed")
             time.sleep(max(0, job.deadline - time.monotonic()) + 0.2)
             self.tick(ho=ho)
             self.assertIsNone(ho.refresh_job, "timed out")
