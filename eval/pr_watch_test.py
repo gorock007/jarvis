@@ -75,7 +75,7 @@ def write(path, text):
         fh.write(text)
 
 
-FAKE_GH = r'''#!%(py)s -I -S
+FAKE_GH = r'''#!%(py)s -IS
 import json, os, sys, time
 D = %(dir)r
 argv = sys.argv[1:]
