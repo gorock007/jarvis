@@ -12,8 +12,8 @@ skill is the mechanics. Where they disagree, `JARVIS.md` wins.
 Reference files next to this skill. Read them when you need the detail:
 
 - `references/hosts.md`: hosts (Superset, Ultron, Rex, tmux, headless), CLI
-  launches, adding hosts/agents, raw host commands, `jarvis lead`, lead
-  handover, and `jarvis ui`. Reading from `handoffs/skills/jarvis-run/` works
+  launches, adding hosts/agents, raw host commands, `jarvis lead` and lead
+  handover. Reading from `handoffs/skills/jarvis-run/` works
   the same (references relative to it).
 - `references/model-routing.md`: routing table, Fable rule, usage bands.
 - `references/routing-details.md`: how Fable is authorized, the tier map, caps

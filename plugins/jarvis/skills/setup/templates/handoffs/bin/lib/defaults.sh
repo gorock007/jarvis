@@ -23,7 +23,7 @@ JARVIS_PROVIDER_QUOTA_COOLDOWN_MIN=60
 JARVIS_PROVIDER_DECAY_MIN=30
 # Gemini quota: `agy usage --json` (Antigravity 1.5.22+), falling back to `agy -p /quota`, cached in
 # $JARVIS_HOME/agy-quota.json (no model call). Refreshed by status and band, by jarvis watch while
-# agy leads or is the handover target, and by jarvis-ui.py while agy leads.
+# agy leads or is the handover target.
 # Amber warns; a fresh red reading refuses `worker: agy` unless --force (never affects Claude caps).
 JARVIS_AGY_QUOTA_REFRESH_MIN=${JARVIS_AGY_QUOTA_REFRESH_MIN:-15}  # each refresher runs it at most this often (minutes, 0–1440); 0 = never
 JARVIS_AGY_QUOTA_AMBER_5H=50  # 5-hour % remaining at or below this turns agy's route amber
@@ -77,7 +77,6 @@ JARVIS_LEAD_AGENT=claude # the agent Jarvis itself runs on: claude, or agy, code
 JARVIS_LEAD_MODEL=""     # a non-Claude Jarvis's model; empty = agy gemini-4-neon-high, codex gpt-6.3-astra; opencode needs provider/model
 JARVIS_LEAD_EFFORT=""    # a codex Jarvis's effort; empty = high. agy and opencode take none
 JARVIS_LEAD_PERMISSIONS=full  # full: the lead skips its CLI's permission prompts, as workers do; ask: it asks
-JARVIS_UI=${JARVIS_UI:-auto}  # auto = open GUI chat automatically on jarvis lead when running on Rex; 1 = always start UI on jarvis lead; 0 = off
 # Automatic lead handover between agy and Claude (lib/jarvis_core/lead_quota.py, lead_state.py):
 # a managed lead low on quota hands over to the other agent. Worker quota thresholds are separate.
 # Kept from the environment when set there, then jarvis.conf decides. Invalid values turn
