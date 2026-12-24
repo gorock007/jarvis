@@ -81,6 +81,7 @@ jobs:
       - name: selftest
         run: ${{ matrix.bash }} eval/selftest.sh
 
+  # what eval/selftest.sh doesn't run; its own sections run in the selftest job above
   suites:
     name: suites (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -98,32 +99,6 @@ jobs:
       - name: Install packages (macOS)
         if: runner.os == 'macOS'
         run: brew install jq tmux shellcheck
-      - name: installtest
-        if: ${{ !cancelled() }}
-        run: eval/installtest.sh
-      # verifytest.sh isn't executable, so run it through bash; /bin/bash is stock 3.2 on macOS
-      - name: verifytest
-        if: ${{ !cancelled() }}
-        run: /bin/bash eval/verifytest.sh
-      - name: locktest
-        if: ${{ !cancelled() }}
-        run: eval/locktest.sh
-      - name: captest
-        if: ${{ !cancelled() }}
-        run: eval/captest.sh
-      - name: budgettest
-        if: ${{ !cancelled() }}
-        run: eval/budgettest.sh
-      - name: fabletest
-        if: ${{ !cancelled() }}
-        run: eval/fabletest.sh
-      # /bin/bash: stock 3.2 on macOS
-      - name: visiontest
-        if: ${{ !cancelled() }}
-        run: /bin/bash eval/visiontest.sh
-      - name: usagetest
-        if: ${{ !cancelled() }}
-        run: eval/usagetest.sh
       - name: lessons test
         if: ${{ !cancelled() }}
         run: eval/lessons/test.sh
@@ -133,16 +108,3 @@ jobs:
       - name: headless helper test
         if: ${{ !cancelled() }}
         run: python3 -I -B eval/headless_py_test.py
-      - name: core python test
-        if: ${{ !cancelled() }}
-        run: python3 -I -B eval/core_py_test.py
-      - name: headlesstest
-        if: ${{ !cancelled() }}
-        run: eval/headlesstest.sh
-      # worktreetest.sh isn't executable either
-      - name: worktreetest
-        if: ${{ !cancelled() }}
-        run: /bin/bash eval/worktreetest.sh
-      - name: telemetrytest
-        if: ${{ !cancelled() }}
-        run: eval/telemetrytest.sh
