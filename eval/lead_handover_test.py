@@ -3596,8 +3596,12 @@ class AutoTemp(WatchTemp, CliTemp):
     def requests(self):
         """Every request ever opened: the current one and the archived ones."""
         d = lead_state.archive_dir(self.state)
+        # an accepted request leaves the state first and is archived a moment later: wait for the one the owner names
+        doc = self.doc()
+        rid, cur = (doc["active"] or {}).get("request_id"), doc["request"]
+        if rid and not (cur and cur["id"] == rid):
+            until(lambda: os.path.isfile(os.path.join(d, rid, "request.json")), what="the accepted request's archive")
         done = sorted(n for n in os.listdir(d) if os.path.isfile(os.path.join(d, n, "request.json"))) if os.path.isdir(d) else []
-        cur = self.doc()["request"]
         return done + ([cur["id"]] if cur and cur["id"] not in done else [])
 
     def preps(self, gen=1):
