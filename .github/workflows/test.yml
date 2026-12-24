@@ -1,8 +1,15 @@
 name: test
 
+# a push to a pull request's branch is tested as the pull request: once, not twice
 on:
   push:
+    branches: [main]
   pull_request:
+
+# a newer push to the same pull request replaces the run in progress; main's runs all finish
+concurrency:
+  group: test-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 
 jobs:
   lint:
