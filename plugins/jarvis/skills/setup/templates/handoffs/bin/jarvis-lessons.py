@@ -23,6 +23,10 @@ import time
 
 MODEL = "claude-sonnet-5-5"
 BUNDLE_CAP = 160000
+# What a pass may resend, so the bundle can't outgrow its cap as lessons and handoffs pile up:
+CITED_CAP = 56000  # every source the current lessons cite, together
+NEW_CAP = 32000    # a new handoff that is next in the queue and too big to fit whole
+PATHS_CAP = 12     # changed paths listed per lesson
 RAW_CAP = 65536
 OVERHEAD_TOKENS = 2000  # the trusted prompt and CLI framing; a 155 KB bundle measured 71k input = bytes/2.2
 FILE_CAP = 12288
@@ -75,6 +79,24 @@ def sha(value):
 
 def source_id(kind, text):
     return "S" + sha(kind + "\n" + text)[:12]
+
+
+def clip(text, limit):
+    """text within limit bytes: its start and its end, and between them how much was left out."""
+    raw = text.encode("utf-8")
+    if len(raw) <= limit:
+        return text
+    head, tail = limit * 3 // 4, limit // 4
+    return "%s\n[... %d bytes of this source left out ...]\n%s" % (
+        raw[:head].decode("utf-8", "ignore"), len(raw) - head - tail, raw[-tail:].decode("utf-8", "ignore"))
+
+
+def fair_limit(sizes, total):
+    """The per-item limit that keeps the sum within total, cutting only the longest items."""
+    rest = sorted(sizes)
+    while rest and rest[0] * len(rest) <= total:
+        total -= rest.pop(0)
+    return total // len(rest) if rest else max(sizes, default=0)
 
 
 def generated(outer):
@@ -506,6 +528,15 @@ class Lessons:
         bundle = {"as_of": self.as_of, "next_id": "L%06d" % self.state["next_id"], "manifest": manifest,
                   "current_lessons": scrub(self.text) if self.text is not None else None,
                   "sources": [], "scope_changes": self.scope_changes()}
+        for change in bundle["scope_changes"]:
+            extra = len(change["changed_paths"]) - PATHS_CAP
+            if extra > 0:
+                change["changed_paths"] = change["changed_paths"][:PATHS_CAP] + ["(%d more)" % extra]
+        # The bundle carries clipped copies; an ID still names the whole text, which propose saves.
+        self.whole = {i: clean(s) for i, s in sources.items()}
+        limit = fair_limit([len(sources[i]["text"].encode()) for i in included], CITED_CAP)
+        for ident in included:
+            sources[ident] = {**sources[ident], "text": clip(sources[ident]["text"], limit)}
 
         def pack(ids):
             bundle["sources"] = [sources[i] for i in ids]
@@ -518,13 +549,15 @@ class Lessons:
         seen = set(self.state["seen_logs"])
 
         def associated(handoff):
-            commits = set(re.findall(r"\b[0-9a-f]{7,40}\b", sources[handoff["id"]]["text"]))
+            commits = set(re.findall(r"\b[0-9a-f]{7,40}\b", self.whole[handoff["id"]]["text"]))
             return [i for i in log_ids if (handoff["brief"] and records[i].get("brief") == handoff["brief"])
                     or (records[i]["kind"] == "security" and commits.intersection(records[i].get("commits", [])))]
 
         for handoff in candidates:
             group = [handoff["id"]] + associated(handoff)
             trial = list(dict.fromkeys(included + group))
+            if not selected and pack(trial) > BUNDLE_CAP:  # or it would hold up the queue for good
+                sources[handoff["id"]] = {**sources[handoff["id"]], "text": clip(sources[handoff["id"]]["text"], NEW_CAP)}
             if pack(trial) > BUNDLE_CAP:
                 deferred_groups.update(group)
                 # Keep oldest-first processing; later handoffs wait too.
@@ -654,6 +687,7 @@ class Lessons:
         rendered = render(response, ident)
         directory = self.base + "/proposals/" + ident
         for src, rec in zip(bundle["sources"], bundle["manifest"]["records"]):
+            src = self.whole[src["id"]]
             rel = self.base + "/sources/" + src["id"][1:] + ".json"
             saved = read(self.root, rel)
             if saved is None:

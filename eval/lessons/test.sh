@@ -80,4 +80,39 @@ assert "unknown proposal ID prefix" in run(root, env, "show", unknown, ok=False)
 assert "invalid proposal ID" in run(root, env, "show", "12xz", ok=False).stderr
 assert "invalid proposal ID" in run(root, env, "show", "abc", ok=False).stderr
 print("proposal ID prefixes: ok")
+
+# Evidence far over the bundle cap: the lessons cite two sources of 120 KB each, and one new
+# handoff is 200 KB. The pass still runs, on shortened copies (the fake refuses a bundle over
+# the cap), while the saved snapshots keep the whole text and the queue moves on.
+root, env = repository("oversized")
+merged = root / "handoffs/merged"
+
+
+def handoff(number, size):
+    (merged / ("%03d-task.md" % number)).write_text(
+        "# Task %d\nstatus: done\nbrief: handoffs/briefs/t%d.md\n\nSTART%d\n%s\nEND%d\n" % (number, number, number, "é" * (size // 2), number))
+
+
+for number in (1, 2):
+    handoff(number, 120000)
+    run(root, env, "apply", propose(root, env))
+rows = [json.loads(l) for l in (root / "handoffs/LESSONS.md").read_text().splitlines() if l.startswith("{")]
+cited = {i for row in rows for i in row["evidence"]}
+assert cited, "the fake cites its evidence"
+handoff(3, 200000)
+handoff(4, 200)
+status = json.loads(run(root, env, "status").stdout)
+assert status["selected_handoffs"] == ["handoffs/merged/003-task.md", "handoffs/merged/004-task.md"], status["selected_handoffs"]
+assert status["bundle_bytes"] <= 160000
+propose(root, env)
+bundle = json.loads((root / "calls.jsonl").read_text().splitlines()[-1])["bundle"]
+texts = {source["id"]: source["text"] for source in bundle["sources"]}
+big = [t for t in texts.values() if "START3" in t]
+assert len(big) == 1 and "END3" in big[0] and "bytes of this source left out" in big[0] and len(big[0].encode()) < 33000
+assert any("START4" in t and "left out" not in t for t in texts.values()), "a short source is sent whole"
+assert cited <= set(texts) and sum(len(texts[i].encode()) for i in cited) < 57000
+for ident in texts:
+    saved = json.loads((root / "handoffs/.jarvis/lessons/sources" / (ident[1:] + ".json")).read_text())
+    assert "left out" not in saved["source"]["text"], "the snapshot keeps the whole text"
+print("oversized evidence: ok")
 PY
