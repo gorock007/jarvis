@@ -1942,7 +1942,8 @@ class HandleTest(Temp):
             return sup.handle(raw, me).get("code")
         self.assertEqual(code(req(action="status", boot="é" * 32)), "boot", "a non-ASCII boot token")
         deep = b'{"id":"abababababababab","action":"status","x":' + b"[" * 60000 + b"]" * 60000 + b"}"
-        self.assertEqual(code(deep), "usage", "nesting past the recursion limit")
+        # Python 3.14's json reads this far down, so the request gets on to its missing boot token
+        self.assertIn(code(deep), ("usage", "boot"), "nesting past the recursion limit")
         self.assertEqual(code(req(action="send", text="\ud800")), "usage", "a lone surrogate")
         for action, kw in (("send", {"text": 5}), ("send", {"text": "x", "enter": "yes"}), ("read", {"bytes": True}),
                            ("accept", {"request_id": "ab" * 16, "native_session": 5}), ("cancel", {"request_id": "x"}),
