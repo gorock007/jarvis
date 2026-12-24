@@ -42,7 +42,7 @@ BACKOFF_CAP = 3600
 AUTH_BACKOFF = 900         # auth / forbidden / not found / no gh: at least 15 minutes
 ACTOR_TTL = 86400          # the authenticated login is revalidated once a day
 PRUNE_SEC = 30 * 86400     # closed PRs' baselines go after 30 days with nothing queued
-KINDS = ("pr-opened", "pr-updated", "pr-comment", "pr-review-comment", "pr-review")
+KINDS = ("pr-waiting", "pr-opened", "pr-updated", "pr-comment", "pr-review-comment", "pr-review")
 FAMILIES = ("issue_comments", "review_comments", "reviews")
 FAMILY_KIND = {"issue_comments": "pr-comment", "review_comments": "pr-review-comment", "reviews": "pr-review"}
 OWN_KIND = {"issue_comments": "issue_comment", "review_comments": "review_comment", "reviews": "review"}
@@ -409,10 +409,12 @@ def state_path(state):
     return os.path.join(state, STATE_FILE)
 
 
-def new_state(repo="", keep=None):
+def new_state(repo="", keep=None, catch_up=False):
+    """catch_up: once its first scan is done, the PRs already open then are alerted (polling was just
+    turned on for this repo). A reseed after a corrupt file or a new login stays quiet."""
     s = {"schema": SCHEMA, "revision": 0, "repo": repo, "actor": None, "seeded": False, "next_poll_at": 0,
          "retry_at": 0, "failures": 0, "last_success_at": 0, "last_error": None, "last_error_at": 0,
-         "scan": None, "pages": {}, "prs": {}, "outbox": [], "own_ids": {}, "next_seq": 1}
+         "scan": None, "pages": {}, "prs": {}, "outbox": [], "own_ids": {}, "next_seq": 1, "catch_up": catch_up}
     if keep:  # a new repo or actor reseeds; what is queued, and the sequence, carry over
         s["outbox"], s["next_seq"], s["own_ids"] = keep.get("outbox", []), keep.get("next_seq", 1), keep.get("own_ids", {})
         s["revision"] = keep.get("revision", 0)
@@ -451,6 +453,8 @@ def valid_state(s):
     for k in ("retry_at", "last_error_at"):  # older 2A files lack them; load_state defaults them
         if k in s and type(s[k]) is not int:
             return False
+    if type(s.get("catch_up", False)) is not bool:  # newer than schema-1's first files
+        return False
     for p in s["prs"].values():  # the comment-wake counters are newer than schema-1's first files
         if not isinstance(p, dict) or any(k in p and (type(p[k]) is not int or p[k] < 0)
                                           for k in ("comment_streak", "comment_suppressed")):
@@ -506,7 +510,7 @@ def load_state(state, log=None):
         with open(f, "rb") as fh:
             data = fh.read(STATE_MAX + 1)
     except FileNotFoundError:
-        return new_state()
+        return new_state(catch_up=True)
     except OSError:
         return None
     try:
@@ -741,6 +745,17 @@ def _finish_detail(sl, cur):
     st["prs"][key] = new
 
 
+def _catch_up(sl, baseline):
+    """The first scan of a repo polling was just turned on for: one alert per PR that was open when it
+    began (less any seen closed since), all queued together so they arrive as one line."""
+    st = sl.st
+    for n in baseline or []:
+        p = st["prs"].get(str(n))
+        if p and p.get("open"):
+            _add_item(sl, n, "pr-waiting", n, _h("waiting", p["head_sha"])[:16], p["head_sha"])
+    st["catch_up"] = False
+
+
 def _list_done(sl, scan):
     """A complete open-list traversal: dirty PRs join the detail queue, vanished ones close."""
     st = sl.st
@@ -774,7 +789,7 @@ def poll_slice(st, conf, repo, now, root, runner=None, clock=time.monotonic):
             objs, _ = sl.get("user", "user", key="user|%s|%s" % (API_VERSION, ACCEPT))
             who = objs[0]
             if actor and actor.get("id") != who["id"]:
-                keep = new_state(st["repo"], st)
+                keep = new_state(st["repo"], st, catch_up=st.get("catch_up", False))
                 keep["revision"] = st["revision"]
                 st.clear()
                 st.update(keep)
@@ -828,6 +843,8 @@ def poll_slice(st, conf, repo, now, root, runner=None, clock=time.monotonic):
         else:
             st["scan"] = None
             st["seeded"] = True
+            if st.get("catch_up"):
+                _catch_up(sl, scan.get("baseline_numbers"))
             if err is None:
                 st["failures"], st["last_error"], st["last_success_at"] = 0, None, now
     except Stop as e:

@@ -57,9 +57,10 @@ the user to.
 
 ## What wakes Jarvis
 
-Five kinds of alert, each one line in the batch:
+Six kinds of alert, each one line in the batch:
 
 ```text
+PR polling is on for github.com/octo/app, 3 PRs already open: #7, #12, #40;
 PR github.com/octo/app#42 opened (head abcdef123456);
 PR github.com/octo/app#42 updated (head abcdef123456, rev 12ab34cd);
 PR github.com/octo/app#42 comments: 3 changes (latest id 123, rev 12ab34cd);
@@ -70,6 +71,9 @@ PR github.com/octo/app#42 review CHANGES_REQUESTED (id 789, rev 12ab34cd);
 The lines hold ids and hashes only. PR titles, bodies and comments never
 reach your prompt through the watcher.
 
+- **already open**: once, when polling is first turned on for a repo, one line
+  names the PRs that were open then. Review them oldest first and give the
+  user one summary, not one message per PR.
 - **opened**: a PR first seen after the first full poll. Its first comments
   and reviews come with it, not as separate alerts.
 - **updated**: a new head commit, or a new title, body, base branch or draft
@@ -82,8 +86,12 @@ reach your prompt through the watcher.
   merging.
 - Draft PRs are watched too. Never merge a draft.
 
-**The first poll only learns what's there.** It lists every open PR and
-records their comments and reviews without raising alerts. Anything that
+**The first full poll learns what's there.** It lists every open PR and
+records their comments and reviews. Turning polling on for a repo ends that
+poll with the "already open" line, and nothing else from it is an alert.
+Starting over later (an unreadable state file, or gh logged in as someone
+else) is silent. Turning polling off and on again keeps the old record, so
+only what changed since is alerted. Anything that
 arrives while that first scan is still going can be learned the same way.
 `jarvis status` shows `seeding` until it's done.
 
