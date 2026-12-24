@@ -47,6 +47,7 @@ COMMANDS = {
     "claim": ("caps", "cmd_claim"),
     "caps": ("caps", "cmd_caps"),
     "watch": ("watch", "cmd_watch"),
+    "pr": ("pr_land", "cmd_pr"),
     "budget": ("budget", "cmd_budget"),
     "budget-op": ("budget", "cmd_budget_op"),
     "machine": ("machine", "cmd_machine"),

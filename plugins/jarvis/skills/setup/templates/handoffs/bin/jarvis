@@ -72,6 +72,9 @@
 #   jarvis watch --ack <token>         (headless) clear the alerts jarvis status showed, if no new
 #                                      one has arrived since
 #   jarvis watch --stop                (headless) stop the background watcher watch --start began
+#   jarvis pr reviewed <N> <head SHA>  record the exact commit of a pull request Jarvis reviewed
+#   jarvis pr ship <N> [--no-checks]   on the user's go-ahead: land that commit (JARVIS_PR_LAND),
+#                                      refused when the PR changed since, conflicts or fails checks
 #   jarvis models [check]              the models each agent CLI offers now and its tier in
 #                                      jarvis.conf (no model is called); check prints only what
 #                                      is new (until accepted or ignored) or gone since last time
@@ -266,6 +269,7 @@ case "$cmd" in
   close) core_exec close "$@" ;; # lib/jarvis_core/runs.py
   budget) core_exec budget "$@" ;; # lib/jarvis_core/budget.py
   merge) core_exec merge "$@" ;; # lib/jarvis_core/merge.py
+  pr) core_exec pr "$@" ;; # lib/jarvis_core/pr_land.py
   leftovers) cmd_leftovers "$@" ;;
   lock) cmd_lock "$@" ;;
   _verify-lock) cmd_lock "$@" ;; # merge --verify's lock: the original checkout's lease (verify_ctx set ROOT)

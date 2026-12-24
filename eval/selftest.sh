@@ -71,7 +71,8 @@ sections_for() {
     "$t"/handoffs/bin/lib/host-rex.sh) echo eval/selftest-rex.sh ;;
     "$t"/handoffs/bin/lib/host-tmux.sh) echo eval/selftest-tmux.sh ;;
     "$t"/handoffs/bin/lib/host-ultron.sh) echo eval/selftest-ultron.sh ;;
-    "$t"/handoffs/bin/lib/jarvis_core/pr_watch.py) printf '%s\n' eval/pr_watch_test.py eval/core_py_test.py ;;
+    "$t"/handoffs/bin/lib/jarvis_core/pr_watch.py) printf '%s\n' eval/pr_watch_test.py eval/pr_land_test.py eval/core_py_test.py ;;
+    "$t"/handoffs/bin/lib/jarvis_core/pr_land.py) echo eval/pr_land_test.py ;;
     "$t"/handoffs/bin/lib/jarvis_core/machine.py) echo eval/machine_test.py ;;
     "$t"/handoffs/bin/lib/jarvis_core/models.py) printf '%s\n' eval/selftest-models.sh eval/core_py_test.py ;;
     "$t"/*.md|"$t"/handoffs/*.md) printf '%s\n' eval/installtest.sh 'brief template' 'skill size limits' eval/selftest-core.sh ;;
@@ -493,6 +494,7 @@ suite "machine load and selftest tmux (eval/machine_test.py)" machine_test.py ma
 suite "rex host (fake rex) (eval/selftest-rex.sh)" selftest-rex.sh rex                            # [5]
 suite "jarvis usage (eval/usagetest.sh)" usagetest.sh usage                                       # [5]
 suite "ultron host (eval/selftest-ultron.sh)" selftest-ultron.sh ultron                           # [needs ultron]
+suite "landing a pull request (eval/pr_land_test.py)" pr_land_test.py pr_land                       # [4]
 children_until 0
 
 # Keep setup's no-prompt surface equal to the security-reviewed command set.
