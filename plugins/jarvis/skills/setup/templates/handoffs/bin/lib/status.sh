@@ -310,7 +310,7 @@ lead_status() {
     "$(date -r "${t:-0}" +%H:%M 2>/dev/null || date -d "@${t:-0}" +%H:%M 2>/dev/null)" "$a" "${m:-?}" "$(lead_attr ADVICE)"
 }
 
-# jarvis lead [--print] [--force] [--detach] [--no-ui] [--primary | --recover]: Jarvis on its lead agent, in this
+# jarvis lead [--print] [--force] [--detach] [--primary | --recover]: Jarvis on its lead agent, in this
 # terminal, launched as JARVIS_AGENT_<cli> launches a worker, through its row's PREPARE
 # (lib/lead.sh): Jarvis's own hooks, which name this launch's generation, and the start prompt
 # that tells it it is Jarvis. --print writes a preview of the launch (handoffs/.jarvis/launch/
@@ -328,14 +328,14 @@ lead_status() {
 # lib/hosts.sh routes it to the supervisor); --detach runs that supervisor with no terminal at
 # all. A custom host that doesn't declare lead-supervised gets a diagnostic and nothing else.
 cmd_lead() {
-  local x print=0 force=0 primary=0 recover=0 detach=0 no_ui=0 a cli m e cmd why out d gen launch prompt me old
+  local x print=0 force=0 primary=0 recover=0 detach=0 a cli m e cmd why out d gen launch prompt me old
   for x; do
-    case "$x" in --print) print=1 ;; --force) force=1 ;; --primary) primary=1 ;; --recover) recover=1 ;; --detach) detach=1 ;; --no-ui) no_ui=1 ;;
-      *) die "usage: jarvis lead [--print] [--force] [--detach] [--no-ui] [--primary | --recover]" ;; esac
+    case "$x" in --print) print=1 ;; --force) force=1 ;; --primary) primary=1 ;; --recover) recover=1 ;; --detach) detach=1 ;;
+      *) die "usage: jarvis lead [--print] [--force] [--detach] [--primary | --recover]" ;; esac
   done
   if [ $((primary + recover)) -gt 1 ] || { [ $print = 1 ] && [ $((primary + recover + detach)) -ge 1 ]; } \
      || { [ $detach = 1 ] && [ $recover = 1 ]; }; then
-    die "usage: jarvis lead [--print] [--force] [--detach] [--no-ui] [--primary | --recover]"
+    die "usage: jarvis lead [--print] [--force] [--detach] [--primary | --recover]"
   fi
   case "${JARVIS_LEAD_AGENT:-claude}" in
     claude|agy|codex|opencode) ;;
@@ -410,7 +410,6 @@ cmd_lead() {
       # runs _lead-prepare (lib/lead.sh's lead_prepare_job) for each generation's launch
       # --detach (headless): the supervisor in an OS session of its own, its log under
       # launch/lead/<boot>/; this returns once it has registered
-      [ $detach = 1 ] || [ $no_ui = 1 ] || ! type ui_maybe_start_for_lead >/dev/null 2>&1 || ui_maybe_start_for_lead
       set -- --terminal "$me" --agent "$a" --model "$m" --effort "$e" -- "$BASH" "$(core_runner)" _lead-prepare
       [ $detach = 0 ] || set -- --detach "$@"
       core_exec lead-supervisor run "$@"
@@ -455,7 +454,6 @@ cmd_lead() {
   rm -f "$STATE/lead.state"; lead_limit_clear; lead_stamp unknown
   lead_unlock
   for x in "$STATE"/launch/lead/g-*; do [ "$x" = "$d" ] || rm -rf "$x"; done
-  [ $no_ui = 1 ] || ! type ui_maybe_start_for_lead >/dev/null 2>&1 || ui_maybe_start_for_lead
   exec env JARVIS_AGENT="$cli" JARVIS_MODEL="$m" JARVIS_EFFORT="$e" JARVIS_PROMPT="$prompt" sh "$launch"
 }
 

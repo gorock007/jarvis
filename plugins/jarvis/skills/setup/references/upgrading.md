@@ -295,6 +295,11 @@ can't reach, such as a landing page or docs that no test reads.
    and say so in your handoff." Keep the project's own check commands and any
    wording the user added.
 
-This step is always by hand: the **Checks** rule holds the project's own
+2. The web chat (`jarvis ui`) is gone. Stop a running one with
+   `handoffs/bin/jarvis ui --stop` first, then delete
+   `handoffs/bin/jarvis-ui.py` and any `JARVIS_UI` line in
+   `handoffs/jarvis.conf`. `install.sh --upgrade` deletes the file itself.
+
+Step 1 is always by hand: the **Checks** rule holds the project's own
 commands, so it sits outside the `jarvis:begin`/`jarvis:end` blocks and
 `install.sh --upgrade` leaves it alone.

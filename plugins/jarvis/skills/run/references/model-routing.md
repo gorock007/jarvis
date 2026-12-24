@@ -217,8 +217,7 @@ only the files it lists, never run git commands that change state").
 - **Superset needs setup first** (`references/hosts.md`); tmux doesn't.
 - **Gemini quota.** It is read with `agy usage --json` (Antigravity 1.5.22+),
   or `agy -p /quota` when that fails, with no model call. `jarvis status`,
-  `band`, the watcher (while agy leads or is the handover target) and the GUI
-  chat (while agy leads) refresh it. `status`, `band`, `OPEN.md` and `spawn`
+  `band` and the watcher (while agy leads or is the handover target) refresh it. `status`, `band`, `OPEN.md` and `spawn`
   show its cached 5-hour and weekly remaining % and reset countdown on
   `agy:google:default` (stale after 60 min).
   - Amber warns.

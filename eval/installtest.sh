@@ -373,6 +373,7 @@ oldrepo() {
   rm -f "$R/handoffs/bin/lib/lead.sh" "$R/handoffs/bin/lib/jarvis_core/models.py" "$R/handoffs/bin/lead-opencode.mjs" "$R/handoffs/bin/jarvis-headless.py" \
     "$R/handoffs/bin/jarvis-telemetry.py" "$R/handoffs/bin/lib/telemetry.sh" "$R/handoffs/bin/jarvis-usage.py" "$R/handoffs/bin/jarvis-provider.py"
   echo '# a module 1.0 had' > "$R/handoffs/bin/lib/retired.sh"
+  echo '# the web chat 1.5 had' > "$R/handoffs/bin/jarvis-ui.py"
   printf '#!/usr/bin/env bash\necho jarvis 1.0\n' > "$R/handoffs/bin/jarvis"
   mkdir -p "$R/handoffs/bin/hosts" && echo '# my host' > "$R/handoffs/bin/hosts/mine.sh"
   cat > "$R/handoffs/jarvis.conf" <<'EOF'
@@ -437,7 +438,7 @@ awk '/then run `handoffs\/bin\/jarvis start`\.$/ { getline; exit !/^  <!-- jarvi
 awk '/\*\*Jarvis on another agent\*\*/ { p = NR } /^## Budget rules/ { b = NR } END { exit !(p && b && p < b) }' "$R/handoffs/JARVIS.md"; check "JARVIS.md: the Jarvis-on-another-agent paragraph, before ## Budget rules" $?
 [ -z "$(cd "$R" && git diff --stat -- handoffs/briefs/TEMPLATE.md)" ] && hand_list | grep -q 'handoffs/briefs/TEMPLATE.md differs'; check "an older brief template: kept, and listed to do by hand" $?
 [ "$(changed_list)" = "$(git_list)" ] && [ -n "$(git_list)" ]; check "the file list it prints is exactly what git status shows" $?
-changed_list | grep -qx 'handoffs/bin/lib/retired.sh' && said 'handoffs/bin/lib/retired.sh — deleted' && said 'handoffs/bin/lib/lead.sh — created'; check "…each marked created, modified or deleted" $?
+changed_list | grep -qx 'handoffs/bin/lib/retired.sh' && said 'handoffs/bin/lib/retired.sh — deleted' && said 'handoffs/bin/jarvis-ui.py — deleted' && [ ! -e "$R/handoffs/bin/jarvis-ui.py" ] && said 'handoffs/bin/lib/lead.sh — created'; check "…each marked created, modified or deleted" $?
 said "agy plugin install $root/plugins/jarvis" && ! grep -q 'plugin install' "$FAKE_LOG"; check "prints agy plugin install, doesn't run it" $?
 lead_line | grep -q '^jarvis: agy/gemini-4-neon-high'; check "ends with jarvis status's line: agy/gemini-4-neon-high" $?
 ! printf '%s\n' "$OUT" | grep '^jarvis: ' | grep -qv '^jarvis: agy/\|idle unknown'; check "…and no config error on it" $?

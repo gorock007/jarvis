@@ -184,9 +184,7 @@ minutes (default 15, 0–1440, `0` disables) by:
 - `jarvis status` and `jarvis band`, while agy leads, an agy worker runs, or a
   reading already exists (`jarvis band --refresh` refreshes on demand);
 - `jarvis watch`, while a managed agy lead runs or agy is the handover target
-  (below);
-- the GUI chat (`jarvis ui`), while agy leads, unless started with
-  `--no-quota-refresh`.
+  (below).
 
 All of them share one lock and the `agy-quota.tried` stamp, so agy is asked
 at most once per interval whoever asks. The cached reading (stale after
@@ -469,15 +467,13 @@ agent can instead be told to follow `handoffs/JARVIS.md` and the
 handoffs/bin/jarvis lead            # --print shows the launch instead, and starts nothing
 ```
 
-Its flags: `jarvis lead [--print] [--force] [--detach] [--no-ui] [--primary |
+Its flags: `jarvis lead [--print] [--force] [--detach] [--primary |
 --recover]`.
 
 - `--print` writes a preview launch (`handoffs/.jarvis/launch/lead/preview`,
   never the running one's files), shows it, and starts nothing. It can't be
   combined with `--primary`, `--recover` or `--detach`.
 - `--force` skips only the check that agy has the jarvis plugin.
-- `--no-ui` skips the GUI chat's automatic start for this run
-  ([below](#jarvis-gui-chat-jarvis-ui)).
 - `--primary` asks a running managed lead to hand the lead back to
   `jarvis.conf`'s agent; with none running, that agent starts.
 - `--recover` verifies and stops what a supervisor that died left behind,
@@ -690,44 +686,3 @@ On failure it exits with its own code:
 `jarvis close` is refused on that terminal: `jarvis handover` replaces the
 lead in place. The watcher's hold and pinning are in `lifecycle.md`
 ([Managed lead handover](lifecycle.md#managed-lead-handover)).
-
-### Jarvis GUI chat (`jarvis ui`)
-
-`handoffs/bin/jarvis-ui.py` is a local web chat for this checkout. It is a
-Python 3.9+ stdlib server bound to `127.0.0.1`. It renders the lead's agy or
-Claude Code transcript live and shows workers, questions and handoffs from
-`OPEN.md`. Replies go to the Jarvis terminal with `jarvis send`.
-
-```text
-jarvis ui --start [--no-open]   # in the background; on Rex it opens in a browser pane (not with --no-open)
-jarvis ui --stop
-jarvis ui --status              # pid and port only
-jarvis ui --open                # focus or open it in Rex; elsewhere, where the URL is; starts it if needed
-jarvis ui [jarvis-ui.py args]   # foreground, e.g. --port N, --no-quota-refresh, --once-state
-```
-
-- **Started by `jarvis lead`.** `JARVIS_UI` decides: `auto` (the default)
-  starts it whenever `jarvis lead` starts a lead on Rex, whatever the agent
-  (managed or not). `1` starts it on any host, and `0` never does.
-  `jarvis lead --no-ui` skips it for one start. `--print`, `--recover` and
-  `--detach` never start it.
-- **On Rex.** It opens in a Rex browser pane that is zoomed, and later opens
-  focus and zoom that same pane again. Failing to open warns and never stops
-  the lead.
-- **Survives the terminal.** `--start` detaches it into an OS session of its
-  own, so it outlives the terminal, `SIGHUP` and Ctrl-C. Its files are
-  `handoffs/.jarvis/ui.{pid,url,log,block}`, all `0600`. `ui.url` holds the
-  secret token: `--status` never prints it, and `--open` off Rex names the
-  file instead.
-- **The page.**
-  - A Chat | Terminal tab. Terminal shows the lead's screen, or a chosen
-    worker's.
-  - A Status drawer, collapsed by default (Esc or ✕ closes it).
-  - Header bars, coloured green, amber or red:
-    - context and Claude quota turn amber at 50% used and red at 75%;
-    - agy quota bars use the default agy cuts (5h amber at 50% left and red
-      at 20%; 7d amber at 40% and red at 15%).
-- **Refreshing agy quota.** While agy leads, it starts the agy quota refresh
-  in the background when it is due (`JARVIS_AGY_QUOTA_REFRESH_MIN`, sharing
-  the same stamp as `status` and the watcher). It never waits for it.
-  `--no-quota-refresh` turns this off.

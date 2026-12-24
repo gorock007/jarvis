@@ -63,8 +63,7 @@ from **read-only provider advisories** across Claude, Codex, agy and OpenCode:
   every `JARVIS_AGY_QUOTA_REFRESH_MIN=15` minutes (`0` disables) by these,
   sharing one lock:
   - `jarvis status` and `band`;
-  - `jarvis watch`, while agy leads or is the lead-handover target;
-  - the GUI chat (`jarvis ui`), while agy leads.
+  - `jarvis watch`, while agy leads or is the lead-handover target.
 
   `jarvis band --refresh` refreshes on demand. The reading shows as % left on
   `agy:google:default` in `status`, `band` (`--json` includes `quota`) and

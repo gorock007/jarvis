@@ -22,18 +22,17 @@ when you need to know what a file is for, or what a step must leave behind.
   and Vision's switches (`JARVIS_VISION=0`, off until the user turns it on;
   `JARVIS_VISION_RECALL`, `JARVIS_VISION_RECALL_TOKENS`, `JARVIS_VISION_BIN`), the
   lead's agent (`JARVIS_LEAD_*`), the automatic lead handover
-  (`JARVIS_LEAD_HANDOVER_*`, `JARVIS_LEAD_FAILOVER_*`), the GUI chat's
-  automatic start (`JARVIS_UI`, `auto` by default), and whether an agy lead is
+  (`JARVIS_LEAD_HANDOVER_*`, `JARVIS_LEAD_FAILOVER_*`), and whether an agy lead is
   idle-cleared (`JARVIS_AGY_IDLE_CLEAR`, `0` by default). Most keys are
   commented defaults.
 - `handoffs/bin/jarvis`: `start`, `lead`, `handover`, `status`, `log`, `lessons`,
   `spawn`, `merge`, `close`, `doctor`, `leftovers`, `lock`, `resources`, `watch`,
-  `band`, `usage`, `sessions`, `budget`, `fable`, `ui`, plus the prompt-guard and
+  `band`, `usage`, `sessions`, `budget`, `fable`, plus the prompt-guard and
   PreToolUse hooks and the statusline tap. It needs `jq` and, for `usage`, `merge --verify`
   and the overlap check, `python3`.
 - `handoffs/bin/lib/`: the modules `bin/jarvis` sources: `core.sh`,
   `hosts.sh` and one file per host, `spawn.sh`, `merge.sh`, `watch.sh`,
-  `telemetry.sh`, `lead.sh`, `ui.sh` (`jarvis ui`) and the rest, plus
+  `telemetry.sh`, `lead.sh` and the rest, plus
   `jarvis_core/` (the Python 3.9+ core). `bin/jarvis` doesn't run without them.
   Copy the folder whole and never edit one file of it alone.
 - `handoffs/bin/jarvis-lock.pl`: the lease behind `jarvis lock` and
@@ -60,9 +59,6 @@ when you need to know what a file is for, or what a step must leave behind.
 - `handoffs/bin/jarvis-provider.py`: read-only provider advisories for
   `jarvis band` and `status`. It needs `python3` (3.9+), run as
   `python3 -I -B`, no `chmod`.
-- `handoffs/bin/jarvis-ui.py`: the local GUI chat behind `jarvis ui`, bound
-  to `127.0.0.1` with a secret token. It needs `python3` (3.9+), run as
-  `python3 -I -B`.
 - `handoffs/bin/jarvis-usage.py` and `handoffs/bin/cc_usage_audit.py`: the
   multi-CLI report and the transcript analyser behind `jarvis usage`. They
   need `python3`; `jarvis-usage.py` sits beside the audit, which imports it.

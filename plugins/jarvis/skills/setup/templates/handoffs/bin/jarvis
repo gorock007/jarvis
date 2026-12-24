@@ -3,7 +3,7 @@
 # coordinator spends its turns on judgement instead of bookkeeping.
 #
 #   jarvis start                       claim this terminal as Jarvis in OPEN.md, then status
-#   jarvis lead [--print] [--force] [--detach] [--no-ui] [--primary | --recover]
+#   jarvis lead [--print] [--force] [--detach] [--primary | --recover]
 #                                      (the user) start Jarvis in this terminal on the agent
 #                                      jarvis.conf's JARVIS_LEAD_AGENT names: its hooks, its
 #                                      model and the start prompt. agy and claude run managed,
@@ -112,8 +112,6 @@
 #                                      ones Jarvis owns, orphaned verification worktrees and worker
 #                                      worktrees that are done with, each audited; --quiet: one
 #                                      line or nothing
-#   jarvis ui [--start [--no-open] | --stop | --status | --open | <args…>]
-#                                      local web chat UI for this checkout (jarvis-ui.py)
 #
 # Workers run on a host: Superset, Ultron, Rex, tmux, headless (no terminal: a supervised process
 # per turn, run ids hl-…; the last default), or one added in handoffs/bin/hosts/ (see
@@ -256,7 +254,7 @@ HOST=$(host_pick)
 # shellcheck disable=SC1090
 [ -n "$HOST" ] && [ -f "$BIN/hosts/$HOST.sh" ] && . "$BIN/hosts/$HOST.sh"
 # shellcheck disable=SC1090
-for JARVIS_M in telemetry band status spawn leftovers runs merge doctor budget watch fable hooks usage lock ui; do . "$JARVIS_LIB/$JARVIS_M.sh" || exit 1; done
+for JARVIS_M in telemetry band status spawn leftovers runs merge doctor budget watch fable hooks usage lock; do . "$JARVIS_LIB/$JARVIS_M.sh" || exit 1; done
 # the effective lead, after the config and the host (lib/core.sh); commands that never ask skip it,
 # and so does a lib/ without it (a test's stubs)
 case "${1:-}" in statusline|_core|lessons|vision|lock|_verify-lock|_verify-class|_run-set|resources|ui) ;; *) ! type lead_eff_init >/dev/null 2>&1 || lead_eff_init ;; esac
@@ -296,7 +294,6 @@ case "$cmd" in
   resources) cmd_resources "$@" ;;
   doctor) cmd_doctor "$@" ;;
   watch) cmd_watch "$@" ;; # lib/jarvis_core/watch.py, through lib/watch.sh's cmd_watch
-  ui) cmd_ui "$@" ;; # local web chat UI (jarvis-ui.py), through lib/ui.sh's cmd_ui
   usage) cmd_usage "$@" ;;
   models) core_exec models "$@" ;; # lib/jarvis_core/models.py
   statusline) cmd_statusline ;;
