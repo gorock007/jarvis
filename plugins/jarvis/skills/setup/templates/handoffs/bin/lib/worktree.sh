@@ -63,11 +63,6 @@ wt_projs() { # $PROJ, then the project name of each live worker tree, one per li
   done
 }
 
-run_proj() { # $1 = run: the project its agent runs in (its worktree's, else this checkout's)
-  local w; w=$(run_get "$1" worktree)
-  if [ -n "$w" ]; then proj_of "$w"; else printf '%s' "$PROJ"; fi
-}
-
 # Once a run's agent is stopped: jarvis-worktree.py finish archives the tree's changes
 # and removes it once nothing has its cwd there (merged: less the listed files, already
 # merged; drop: all of it), or for closed keeps a tree with changes not yet in HEAD

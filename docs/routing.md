@@ -4,17 +4,17 @@ The tier depends on one question: **can the brief say what "done" looks like
 and how to verify it?** If yes, Claude Opus 5.5 at `high` can handle it, and that covers
 most work. If no (the approach isn't decided, the spec is unclear, the cause
 is unknown, or a wrong call would be expensive), it goes to Codex
-`gpt-6-astra`. How *undecided* a task is matters more than how big it is.
+`gpt-6.3-astra`. How *undecided* a task is matters more than how big it is.
 
 | Tier | Claude Code | Codex | OpenCode (free) |
 | --- | --- | --- | --- |
-| Top: worker must decide the approach | `fable` · high, **only if you authorize that brief** | `gpt-6-astra` · high | never |
-| Workhorse: substantial but specified | `claude-opus-5-5` · high | `gpt-5.6-sol` · high | never |
-| Light: scoped tweaks, docs, audits | `sonnet` · medium | `gpt-5.6-terra` · medium | if tightly scoped |
-| Trivial: renames, formatting | `haiku` · low | `gpt-5.6-luna` · low | **first choice** |
+| Top: worker must decide the approach | `fable` · high, **only if you authorize that brief** | `gpt-6.3-astra` · high | never |
+| Workhorse: substantial but specified | `claude-opus-5-5` · high | `gpt-6.2-sol` · high | never |
+| Light: scoped tweaks, docs, audits | `sonnet` · medium | `gpt-6.1-terra` · medium | if tightly scoped |
+| Trivial: renames, formatting | `haiku` · low | `gpt-6-luna` · low | **first choice** |
 
 These always go to Codex: **any image or media asset** and **app testing that
-needs computer use**. Security work goes to `gpt-5.6-sol` when possible.
+needs computer use**. Security work goes to `gpt-6.2-sol` when possible.
 
 **Workers default to Claude Opus 5.5.** It is pinned as `claude-opus-5-5`
 rather than left to the `opus` alias, so a worker never silently lands on
@@ -48,7 +48,7 @@ content, blog posts, marketing copy) on `gemini-4-neon-high`, and for amber/red
 overflow alongside Codex while that quota is healthy. Quota tracking is
 advisory: `jarvis band --refresh` reads it on demand, and it never blocks a
 `worker: agy` launch. Keep agent-facing text (`SKILL.md`,
-`AGENTS.md`, brief templates), security work (`gpt-5.6-sol`), and sole merge
+`AGENTS.md`, brief templates), security work (`gpt-6.2-sol`), and sole merge
 review off agy workers (an agy Jarvis lead may still be sole reviewer). Suffixes
 (`-low`, `-medium`, `-high`, `-xhigh`, `-max`) carry the effort in the model ID,
 so spawn omits `--effort`; `agy -p /quota` checks remaining Gemini quota, and a

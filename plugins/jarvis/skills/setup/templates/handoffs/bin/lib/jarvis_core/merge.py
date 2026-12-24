@@ -11,6 +11,7 @@ the tree, no listed path with uncommitted changes here (--force never passes tho
 usual commit, close and leftovers, and the tree is archived and removed."""
 import hashlib
 import os
+import re
 import subprocess
 import sys
 import time
@@ -23,6 +24,9 @@ USAGE = ("usage: jarvis merge <handoffs/file.md> [--check] [-m msg] [--outcome c
 OUTCOMES = ("clean", "corrected", "escalated", "respawned")
 REASONS = ("checks", "scope", "logic", "other")
 TRAILERS = (("claude", "Claude Code"), ("codex", "Codex"), ("opencode", "OpenCode"), ("agy", "Antigravity"))
+PR_FIX_REFUSAL = ("pr-fix worktrees never merge into the shared checkout: review the handoff/tree diff against "
+                  "its pinned base, export/archive the patch, and let the lead apply/publish it in a separate "
+                  "lead-owned checkout of the verified PR branch")
 
 
 def log_file(ctx, ym):
@@ -142,6 +146,37 @@ def _stage(ctx, run, files, head=""):
     return runreg.wt(ctx, "stage", *flags)
 
 
+def _slug(p):
+    """A handoff's or brief's name less its .md and leading YYYY-MM-DD-HHMM- stamp."""
+    return re.sub(r"^\d{4}-\d{2}-\d{2}-\d{4}-", "", os.path.basename(p)[:-3] if p.endswith(".md") else os.path.basename(p))
+
+
+def _pr_fix(ctx, ho, brief, run):
+    """A pr-fix handoff, which merge never takes. Any of: the brief's worktree-purpose: header says so; a pr-fix
+    run of any state (its tree since removed or adopted too, so it can't fall through to the shared checkout) whose
+    brief is this handoff's brief or the handoff itself, however spelt (./x, /checkout/x, `x`), or, for a handoff
+    naming no brief, has its slug; the tree run's own manifest says so (an older or incomplete record). Dies, nothing
+    merged, when that manifest can't be read: it can't be ruled out."""
+    at = lambda p: os.path.normpath(os.path.join(ctx.root, p.strip("`")))  # noqa: E731
+    if brief and _first_word(handoff.field("worktree-purpose", at(brief))) == "pr-fix":
+        return True
+    st = runreg.store(ctx)
+    mine = {at(p) for p in (ho, brief) if p}
+    for r in runreg._files(st.dir):
+        rb = textio.words(st.get(r, "brief"))
+        if st.get(r, "worktree_purpose") == "pr-fix" and rb and (
+                at(rb[0]) in mine or (not brief and _slug(rb[0]) == _slug(ho))):
+            return True
+    wid = st.get(run, "worktree_id") if run else ""
+    if not wid:
+        return False
+    rc, d = runreg.wt(ctx, "describe", "--id", wid)
+    if rc != 0:
+        raise Die("worktree %s of run %s: its manifest can't be read (%s), so it can't be ruled out as a pr-fix "
+                  "tree: jarvis doctor shows it (nothing merged)" % (wid, run, d.get("error") or "describe failed"))
+    return (d.get("manifest") or {}).get("purpose") == "pr-fix"
+
+
 def _dirty_here(root, files):
     """The listed paths with uncommitted changes in this checkout (another worker's)."""
     seen = {p for _, p, _ in gitio.status_entries(root)}
@@ -256,6 +291,8 @@ def cmd_merge(ctx, args):
 
     _say("%s · status: %s · brief: %s" % (ho, status, brief or "none"))
     tr = _tree_run(ctx, brief, o["run"])
+    if _pr_fix(ctx, ho, brief, tr):
+        raise Die(PR_FIX_REFUSAL + " (nothing merged)")
     if tr:
         return _merge_tree(ctx, o, ho, status, brief, agent, files, tr, push)
     entries = gitio.status_entries(root)
@@ -326,7 +363,7 @@ def _telemetry(ctx, dest, sha, status, brief, outcome, reason, runs):
 def _merge_tree(ctx, o, ho, status, brief, agent, files, run, push):
     """merge, a worktree run: the summary against its tree and its stage; --check --verify verifies the staged
     bytes; a merge stages again after catching up, writes the stage into this checkout (apply), commits as usual,
-    then archives and removes the tree."""
+    then archives and removes the tree. cmd_merge has already refused a pr-fix run."""
     check, verify = o["check"], o["verify"]
     bad, hard, rc, d = _tree_check(ctx, ho, brief, files, run, verify)
     if verify:

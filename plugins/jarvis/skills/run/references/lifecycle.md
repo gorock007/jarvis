@@ -301,7 +301,7 @@ see "Headless workers".
 | `min` | 90 | **Working minutes**: watcher ticks in which the worker's screen changed. A worker idle at its prompt, such as one waiting for answers, adds nothing. |
 | `usd` | 15 | An API-equivalent estimate of its transcripts, subagents included (list prices, not a bill) |
 | `ctx` | 600000 | The context of its last turn |
-| `tests` | 6 | Failed test runs, counted as `jarvis usage` counts them |
+| `tests` | 6 | Failed test runs, counted as `jarvis usage` counts them: a failed Bash call with a segment that starts with a test runner (`pytest`, `npm test`, `go test`, `make check`, a `*test*.sh` or `*_test.py` script…), wrappers such as `cd x &&`, `timeout`, `jarvis lock … --` or `bash` stripped; `shellcheck`, `bash -n`, `grep` or `cat` on a test file doesn't count |
 | `attempts` | 2 | Runs of one brief, in any state: a per-brief limit, checked at spawn |
 
 A brief overrides the defaults with a line in its header, above the first
@@ -553,6 +553,17 @@ then goes through the lease: any agent, the user, CI.
 The checkout is shared. So a suite that writes shared artifacts (build
 output, a dev database) gets a lock class of its own, even when it's light
 on CPU: two runs at once would corrupt each other's output.
+
+**Machine load.** `jarvis status` adds a line when the 5-minute load average
+passes the core count times `JARVIS_LOAD_WARN` (default `1.0`, `0` = off). It
+names each selftest of this checkout that is running (`eval/selftest*.sh`,
+`eval/*test.sh`, `eval/*_test.py`), its PID and age, and the worker it belongs
+to. The watcher wakes Jarvis once per episode, and again only after load has
+dropped back under. Status also lists `tmux -L jarvis-selftest-*` servers up
+over 60 minutes (killed selftests leave them behind), and the watcher wakes
+once per set of them. `jarvis leftovers --selftest-tmux [--stop]` stops one
+only if no client is attached and every pane is a plain shell, with `tmux -L
+<sock> kill-server`; it lists anything else with the reason and leaves it.
 
 ## jarvis lock
 
@@ -887,6 +898,74 @@ holder pid, terminal, age and command), the queue and the stored passes.
 from the lock itself. A leftover holder record on a free slot is shown as
 stale.
 
+## Managed lead handover
+
+A managed lead (agy or Claude under `jarvis lead`; `hosts.md`'s
+[Lead handover](hosts.md#lead-handover) has the commands and settings) is one
+lead supervisor running one *generation* of the lead after another in the
+same terminal. `handoffs/.jarvis/lead-owner.json` is the only authority for
+who leads now. `jarvis.conf`'s `JARVIS_LEAD_*` stays the user's primary
+choice.
+
+**Phases.**
+
+- `active`: one agent leads, with no handover in flight.
+- `preparing`: a request is open, and the outgoing lead writes its handover
+  (`jarvis handover --exec`) before the grace deadline. An emergency (a
+  window at 0%, or a limit bound to this generation) skips this phase.
+  `--cancel` returns it to `active`. When the outgoing lead is ready, the
+  deadline passes or the lead is gone, the target is checked again. If it no
+  longer qualifies, the request goes back to `active`.
+- `quiescing`: the old lead's own process group gets INT, TERM and KILL. The
+  supervisor first checks that no recorded worker's PID is in that group, and
+  if one is, nothing is signalled.
+- `starting`: the supervisor writes `OPEN.md`'s session row and launches the
+  new generation, once. The new lead's first command is `jarvis handover
+  --accept`, which makes it `active`.
+- `failed`: the transition ended with no live owner. Examples are no
+  `--accept` within `JARVIS_LEAD_HANDOVER_READY_SEC`, or a stop that couldn't
+  be proven. Nothing is relaunched on its own. `jarvis handover --retry <id>`
+  or `jarvis lead --primary` moves it on. After a supervisor died, run
+  `jarvis lead --recover` first.
+
+**The watcher during a handover.**
+
+- **Hold.** In `preparing`, `quiescing`, `starting` or `failed`, or while the
+  owner state can't be trusted, the watcher types nothing into the lead.
+  Pending events stay queued and go to whoever leads once the handover ends.
+  It says and logs this once per request and phase (`lead-hold` in
+  `watch.log`), and `jarvis status` shows `held: … (jarvis handover
+  --status)`.
+- **Pinning.** Every send, read and `/clear` in a tick is pinned to the
+  generation that tick read (`JARVIS_LEAD_EXPECT_GENERATION`), so it can't
+  reach a lead that replaced it. It goes through the supervisor's socket,
+  never the host. A failed send keeps its events and says why: `74` (sent but
+  unanswered, so the next send is marked as a possible repeat), `75` (input
+  held), `76` (the generation moved on) or `69` (no supervisor runs it).
+- **Stale clear markers.** A Claude lead's pending `/clear` marker, or a
+  non-Claude lead's pending start prompt, left from another generation is
+  archived under `handoffs/.jarvis/handovers/<id>/stale-clear.*.json` and
+  removed. Its prompt never goes to the new lead (`clear-archived` in
+  `watch.log`).
+- **Limits.** A `lead-limit` record names the agent, generation and
+  terminal. Only one bound to the current generation can make a handover an
+  emergency. While the owner state is unavailable or invalid, the watcher
+  doesn't read the lead's screen for limits.
+- **Automatic requests.** Each tick, the watcher reads both agents' cached
+  quota in a bounded background job (2 s). While agy leads or is the target,
+  it also refreshes agy's quota in a second job (10 s), at most every
+  `JARVIS_AGY_QUOTA_REFRESH_MIN`. When a request is due but must wait (the
+  target is low, unknown, red or limited, the cooldown is running, or the
+  episode's attempt is used), the reason goes in
+  `handoffs/.jarvis/handover.hold`. `jarvis status` shows it as `automatic
+  handover held since HH:MM: <why>`, and `watch.log` gets `handover-hold`
+  each time the kind of reason changes.
+
+**Idle clear.** The watcher never idle-clears an agy lead unless
+`JARVIS_AGY_IDLE_CLEAR=1`. The default is `0`: agy's window is 1M tokens.
+Claude, Codex and OpenCode leads are cleared past `JARVIS_IDLE_MIN` as
+before.
+
 ## Settings
 
 All in `handoffs/jarvis.conf`:
@@ -901,6 +980,7 @@ All in `handoffs/jarvis.conf`:
 | `JARVIS_BUDGET_SEC` | `300` | How often the watcher reads a worker's transcript |
 | `JARVIS_BUDGET_GRACE_MIN` | `10` | Minutes between the ask and Escape |
 | `JARVIS_REAP` | `1` | Merge and close stop a closed worker's surviving agent and its leftovers. `0`: they only name them. |
+| `JARVIS_LOAD_WARN` | `1.0` | Status and the watcher warn when the 5-minute load passes this times the core count. `0` = off. |
 | `JARVIS_STOP_GRACE` | `10` | Seconds merge and close wait for a closed terminal and its agent to go |
 | `JARVIS_LOCK_<class>` | `docker="host 1"`, `suite="checkout 1"` | A lock class: `"<host\|checkout> <capacity>"` |
 | `JARVIS_LOCK_WAIT` | `3600` | Seconds a waiter queues before exit 75. `--wait` overrides it. |

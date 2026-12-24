@@ -218,9 +218,18 @@ grep -q "terminal $c1 --text \[jarvis\] Budget reached (ctx: 125k/100k)" "$FAKE_
 mk t1 claude claude-opus-5-5 "tests=2"
 J spawn handoffs/briefs/t1.md >/dev/null 2>&1; t1=$(tid t1); worker t1 "$t1" st1
 bashcall "$tdir/st1.jsonl" tu1 "pytest -q" 1; bashcall "$tdir/st1.jsonl" tu2 "ls" 1; bashcall "$tdir/st1.jsonl" tu3 "eval/selftest.sh" 0
-tick; [ "$(asks "$t1")" = 0 ]; check "one failed test run (a failed ls doesn't count): no ask" $?
+bashcall "$tdir/st1.jsonl" tn1 "shellcheck eval/selftest.sh" 1; bashcall "$tdir/st1.jsonl" tn2 "grep -n foo eval/x_test.py" 1
+bashcall "$tdir/st1.jsonl" tn3 "bash -n eval/budgettest.sh" 1; bashcall "$tdir/st1.jsonl" tn4 "cat eval/selftest.sh | grep test" 1
+tick; [ "$(asks "$t1")" = 0 ]; check "one failed test run (a failed ls, shellcheck, grep, bash -n or cat on a test file doesn't count): no ask" $?
 bashcall "$tdir/st1.jsonl" tu4 "npm test" 1; setkv "$(budfile "$t1")" measured 0; tick
 grep -q "terminal $t1 --text \[jarvis\] Budget reached (tests: 2/2)" "$FAKE_LOG"; check "two failed test runs: the tests budget trips (tests=2)" $?
+
+mk t2 claude claude-opus-5-5 "tests=3"
+J spawn handoffs/briefs/t2.md >/dev/null 2>&1; t2=$(tid t2); worker t2 "$t2" st2
+bashcall "$tdir/st2.jsonl" tw1 "eval/selftest.sh 2>&1 | tail -40" 1
+bashcall "$tdir/st2.jsonl" tw2 "handoffs/bin/jarvis lock selftest --reuse -- /bin/bash eval/selftest.sh" 1
+bashcall "$tdir/st2.jsonl" tw3 "cd x && python3 -m pytest -q" 1; tick
+grep -q "terminal $t2 --text \[jarvis\] Budget reached (tests: 3/3)" "$FAKE_LOG"; check "a runner piped into tail, under jarvis lock or after cd counts (tests=3)" $?
 
 mk d1 claude claude-opus-5-5 "usd=1"
 J spawn handoffs/briefs/d1.md >/dev/null 2>&1; d1=$(tid d1); worker d1 "$d1" sd1

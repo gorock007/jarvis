@@ -79,7 +79,10 @@ Several workers edit the same checkout at once, on separate terminals. So:
     holder.
 <!-- jarvis:end agents-budget-lock -->
 - **Verification:** {{VERIFY}}
-- **Checks:** run `{{CHECKS}}` before handing off and report the results. Say
+- **Checks:** run `{{CHECKS}}` before handing off and report the results.
+  Skip that only when your change can't affect anything it tests (a static
+  page, or docs no test reads): run the brief's own checks instead and say so
+  in your handoff. Say
   plainly what you didn't check. Never edit a test script while another
   worker may be running it: bash reads a script as it goes, so a mid-run edit
   can replay part of it in that worker's checkout.

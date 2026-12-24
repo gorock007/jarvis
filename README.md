@@ -4,7 +4,7 @@
 
 Jarvis is an open-source workflow for running one coordinating agent plus a
 fleet of workers, in [Superset](https://superset.sh),
-[Araniko](https://araniko.dev) (formerly Ultron),
+[Araniko](https://araniko.dev) (formerly Ultron), Rex,
 [tmux](https://github.com/tmux/tmux), or **headless** (supervised background
 processes from any plain terminal or ADE, with no terminal host required). It ships as a Claude
 Code plugin, with an installer for machines without Claude Code. The coordinating agent, called Jarvis, plans the work and writes
@@ -16,9 +16,9 @@ workers. You talk to Jarvis, and Jarvis manages them.
 
 ```
 you ──▶ Jarvis (Claude Code · opus 5.5 · high)
-            │  brief ──▶ worker A  claude / opus 5.5     ──▶ handoff ─┐
-            │  brief ──▶ worker B  claude / sonnet       ──▶ handoff ─┤─▶ Jarvis reviews, commits, pushes
-            │  brief ──▶ worker C  codex  / gpt-6-astra  ──▶ handoff ─┘   (image asset)
+            │  brief ──▶ worker A  claude / opus 5.5       ──▶ handoff ─┐
+            │  brief ──▶ worker B  claude / sonnet         ──▶ handoff ─┤─▶ Jarvis reviews, commits, pushes
+            │  brief ──▶ worker C  codex  / gpt-6.3-astra  ──▶ handoff ─┘   (image asset)
             └─ handoffs/OPEN.md — the one list of what's pending
 ```
 
@@ -31,7 +31,7 @@ hands back. The **band** is how much of your 5-hour usage is spent: green, amber
 
 Jarvis is a good fit if you:
 
-- **Use Claude Code**, and maybe Codex, OpenCode or agy too, in Superset, in Araniko, in a
+- **Use Claude Code**, and maybe Codex, OpenCode or agy too, in Superset, in Araniko, in Rex, in a
   terminal with tmux (locally, over SSH, or on a server), or headless from any
   plain terminal or ADE.
 - **Build a product day to day** and want several agents working in parallel
@@ -60,7 +60,7 @@ It's probably not for you if:
 
 | Requirement | Why |
 | --- | --- |
-| A host for the workers: the [Superset](https://docs.superset.sh/install) desktop app and CLI (Superset host only: Claude Code configured as an agent, built against CLI v1.28), **or** [Araniko](https://araniko.dev) (formerly Ultron), **or** [tmux](https://github.com/tmux/tmux/wiki/Installing) 3.0+, **or** built-in **headless** (no terminal host required; needs `python3`, `perl` and `jq`) | Superset, Araniko and tmux give workers live terminals and automatic watcher wakes; headless runs workers as supervised background processes from any plain terminal or ADE with alerts queued in `jarvis status`. See [Hosts and agents](docs/hosts.md#hosts-and-agents). |
+| A host for the workers: the [Superset](https://docs.superset.sh/install) desktop app and CLI (Superset host only: Claude Code configured as an agent, built against CLI v1.28), **or** [Araniko](https://araniko.dev) (formerly Ultron), **or** Rex, **or** [tmux](https://github.com/tmux/tmux/wiki/Installing) 3.0+, **or** built-in **headless** (no terminal host required; needs `python3`, `perl` and `jq`) | Superset, Araniko, Rex and tmux give workers live terminals and automatic watcher wakes; headless runs workers as supervised background processes from any plain terminal or ADE with alerts queued in `jarvis status`. See [Hosts and agents](docs/hosts.md#hosts-and-agents). |
 | [Claude Code](https://claude.com/claude-code) CLI on your PATH | Jarvis itself and most workers run on it. Jarvis can run on agy, Codex or OpenCode instead: see [Jarvis on another agent](#jarvis-on-another-agent) |
 | A git repository | Jarvis commits each handoff |
 | `python3` 3.9 or newer | `handoffs/bin/jarvis` runs part of itself in Python (`handoffs/bin/lib/jarvis_core/`, standard library only). macOS's Command Line Tools ship 3.9; setup and `--upgrade` refuse without it |
@@ -127,7 +127,7 @@ into numeric limits in `handoffs/jarvis.conf`); if you set a cap and
 `jarvis band` and `jarvis usage` report provider advisories and unified
 multi-CLI activity across Claude, Codex, OpenCode and agy.
 
-On Superset, Araniko or headless, the start command differs: see
+On Superset, Araniko, Rex or headless, the start command differs: see
 [docs/hosts.md](docs/hosts.md).
 
 ## Jarvis on another agent
@@ -145,6 +145,18 @@ handoffs/bin/jarvis lead
 
 A non-Claude Jarvis doesn't count toward the Claude caps, and loses a few
 Claude-only features. See [docs/hosts.md](docs/hosts.md#jarvis-on-another-agent).
+
+`jarvis lead` runs agy and Claude *managed*, so the lead can be handed between
+them in the same terminal. You can do it with `jarvis handover`, or it happens
+automatically when the lead runs low on its 5-hour or weekly quota. It never
+switches back on its own: `jarvis lead --primary` does that. See
+[lead handover](docs/hosts.md#managed-lead-and-lead-handover) and its
+[phases](docs/lifecycle.md#lead-handover).
+
+`jarvis ui` opens a local GUI chat with Jarvis in your browser, with
+colour-coded context and quota bars. On Rex, `jarvis lead` opens it by
+itself (`JARVIS_UI=auto`; `--no-ui` skips it). See
+[GUI chat](docs/hosts.md#gui-chat-jarvis-ui).
 
 ## Which model is which tier
 
@@ -175,7 +187,7 @@ moving from `superset-jarvis`.
 ## Learn more
 
 - [Install](docs/install.md): all options, checking it, moving from superset-jarvis
-- [Hosts](docs/hosts.md): starting Jarvis on Superset, Araniko, tmux or headless; Jarvis on another agent; agents and custom hosts
+- [Hosts](docs/hosts.md): starting Jarvis on Superset, Araniko, Rex, tmux or headless; Jarvis on another agent; lead handover; the `jarvis ui` GUI chat; agents and custom hosts
 - [How it works](docs/how-it-works.md): what it does, talking to Jarvis, what gets added to your repo, customizing
 - [Teams](docs/teams.md): several people, one Jarvis each, contributor branches
 - [Model routing](docs/routing.md): which agent and model gets which task

@@ -3,20 +3,31 @@
 # and of bin/jarvis (spawn cap and band, merge, the idle guard, the watcher,
 # the statusline tap, leftover processes, the tmux host), against a throwaway repo, a fake
 # `superset` and real processes of its own, all stopped before it exits. Most of it runs
-# as child suites (eval/*test.sh, eval/selftest-*.sh, eval/core_py_test.py), each in its
+# as child suites (eval/*test.sh, eval/selftest-*.sh, eval/*_test.py), each in its
 # own process group and temp dir, alongside one another.
 # No API key, no network, no cost — run it after any change to either script.
 #
 #   eval/selftest.sh                 every section
 #   eval/selftest.sh --list          the section names, one per line; runs nothing
 #   eval/selftest.sh --filter <s>    only sections whose name holds <s> (any case; repeatable)
-#   SELFTEST_JOBS=N eval/selftest.sh  child suites in parallel (default 8; 1 is sequential)
+#   eval/selftest.sh --for <path>    only the sections that cover <path> (repeatable); a path
+#                                    it can't place runs every section
+#   eval/selftest.sh --changed       --for each file git shows as changed or new (in a shared
+#                                    checkout that includes other workers' files: use --for)
+#                                    Add --list to either to see the sections and run nothing.
+#   SELFTEST_JOBS=N eval/selftest.sh  child suites in parallel (default half the CPUs,
+#                                    clamped to 2–4; 1 is sequential)
+#   SELFTEST_LOCK_WAIT=S eval/selftest.sh  give up after S seconds if another run holds
+#                                    the machine-wide lease (default: wait for it)
+# Only one selftest runs at a time per machine, from any checkout: a second run prints
+# the holder's PID and waits. Run Homebrew bash and /bin/bash one after another.
 set -u
 # One brace group ending in exit, so bash reads the whole file before running any of it:
 # it reads a script as it goes, and an edit made mid-run (another worker's, in a shared
 # checkout) resumes it at a stale offset, in the caller's directory, outside every `cd`.
 {
-list=; filters=
+selftest_args=(${1+"$@"})  # kept for the lease below; the loop shifts "$@" away
+list=; filters=; paths=; by_path=
 while [ $# -gt 0 ]; do
   case "$1" in
     --list) list=1 ;;
@@ -25,15 +36,76 @@ while [ $# -gt 0 ]; do
 }$2"; shift ;;
     --filter=?*) filters="${filters:+$filters
 }${1#--filter=}" ;;
+    --for) [ -n "${2:-}" ] || { echo "selftest: --for needs a path" >&2; exit 2; }
+      by_path=1; paths="$paths$2
+"; shift ;;
+    --changed) by_path=1
+      top=$(cd "$(dirname "$0")/.." && pwd) && changed=$(git -C "$top" diff --name-only HEAD && git -C "$top" ls-files --others --exclude-standard) \
+        || { echo "selftest: --changed needs a git checkout" >&2; exit 2; }
+      paths="$paths$changed
+" ;;
     -h|--help) sed -n '2,/^set -u/p' "$0" | sed -e '/^set -u/d' -e 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "selftest: unknown option $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
 done
+# sections_for <path>: a --filter per line for the sections that cover it, ALL when only the
+# whole suite does (shared code, the harness, anything not placed here), nothing for a file
+# no section reads. Err toward ALL: a missed section shows up only in CI.
+sections_for() {
+  local f=${1#./} t=plugins/jarvis/skills/setup/templates
+  case "$f" in
+    site/*|docs/*|handoffs/*|README.md|CHANGELOG.md|CONTRIBUTING.md|LICENSE|AGENTS.md|CLAUDE.md|.gitignore|.github/*) ;;
+    eval/selftest.sh|eval/selftest-lib.sh|eval/headless_fakes.py|eval/hook-payloads/*) echo ALL ;;
+    eval/briefs/*|eval/terminals/*) printf '%s\n' fail-open 'request shape' masking ;;
+    eval/worktree/*) echo eval/worktreetest.sh ;;
+    # run by hand or by CI, never from here
+    eval/headless_py_test.py|eval/lessons/*|eval/models/*|eval/jarvis-model/*|eval/labels.json|eval/run.sh|eval/phase3-measure.sh|eval/vision-e2e.sh) ;;
+    eval/*test.sh|eval/selftest-*.sh|eval/*_test.py) echo "$f" ;;
+    plugins/jarvis/install.sh) echo eval/installtest.sh ;;
+    "$t"/handoffs/bin/jarvis-ui.py|"$t"/handoffs/bin/lib/ui.sh) echo eval/ui_test.py ;;
+    "$t"/handoffs/bin/jarvis-usage.py) echo eval/usagetest.sh ;;
+    "$t"/handoffs/bin/cc_usage_audit.py) printf '%s\n' eval/usagetest.sh eval/budgettest.sh eval/core_py_test.py ;;
+    "$t"/handoffs/bin/jarvis-verify.py) echo eval/verifytest.sh ;;
+    "$t"/handoffs/bin/jarvis-worktree.py|"$t"/handoffs/bin/lib/worktree.sh) printf '%s\n' eval/worktreetest.sh eval/selftest-events.sh eval/core_py_test.py ;;
+    "$t"/handoffs/bin/jarvis-scope.py) printf '%s\n' eval/selftest-overlap.sh eval/worktreetest.sh ;;
+    "$t"/handoffs/bin/jarvis-lessons.py|"$t"/handoffs/bin/lessons-prompt.txt) echo eval/selftest-core.sh ;;
+    "$t"/handoffs/bin/jev.sh) printf '%s\n' fail-open 'request shape' masking eval/selftest-core.sh ;;
+    "$t"/handoffs/bin/lib/host-rex.sh) echo eval/selftest-rex.sh ;;
+    "$t"/handoffs/bin/lib/host-tmux.sh) echo eval/selftest-tmux.sh ;;
+    "$t"/handoffs/bin/lib/host-ultron.sh) echo eval/selftest-ultron.sh ;;
+    "$t"/handoffs/bin/lib/jarvis_core/pr_watch.py) printf '%s\n' eval/pr_watch_test.py eval/core_py_test.py ;;
+    "$t"/handoffs/bin/lib/jarvis_core/machine.py) echo eval/machine_test.py ;;
+    "$t"/handoffs/bin/lib/jarvis_core/models.py) printf '%s\n' eval/selftest-models.sh eval/core_py_test.py ;;
+    "$t"/*.md|"$t"/handoffs/*.md) printf '%s\n' eval/installtest.sh 'brief template' 'skill size limits' eval/selftest-core.sh ;;
+    plugins/jarvis/skills/*.md) printf '%s\n' eval/installtest.sh 'skill size limits' eval/selftest-leads.sh ;;
+    *) echo ALL ;;
+  esac
+}
+if [ -n "$by_path" ]; then
+  note() { [ -n "${SELFTEST_LOCK_HOLDER:-}" ] || echo "selftest: $1" >&2; }  # once: the lease below re-runs this script
+  shell=
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    names=$(sections_for "$f")
+    case "$names" in "") ;; *) case "$f" in *.sh|*/bin/jarvis) shell=1 ;; esac ;; esac
+    filters="${filters:+$filters
+}$names"
+  done <<EOT
+$paths
+EOT
+  filters=$(printf '%s\n' "$filters" | grep . | sort -u)
+  [ -n "$filters" ] || { note "no section covers these files; nothing to run"; exit 0; }
+  if printf '%s\n' "$filters" | grep -qx ALL; then
+    note "these files need every section"; filters=
+  fi
+  [ -z "$shell" ] || [ "${BASH_VERSINFO[0]}" -lt 4 ] || note "shell changed: run this again with /bin/bash (3.2) afterwards"
+fi
 # want <name>: run this section? Under --list it prints the name and says no; picked says
 # the same without printing (for a section's skip line and shared fixtures).
-picked() { [ -z "$list" ] && { [ -z "$filters" ] || printf '%s\n' "$1" | grep -qiF -- "$filters"; }; }
-want() { [ -z "$list" ] || { echo "$1"; return 1; }; picked "$1"; }
+matches() { [ -z "$filters" ] || printf '%s\n' "$1" | grep -qiF -- "$filters"; }
+picked() { [ -z "$list" ] && matches "$1"; }
+want() { [ -z "$list" ] || { ! matches "$1" || echo "$1"; return 1; }; picked "$1"; }
 if [ -n "$filters" ] && [ -z "$list" ]; then
   names=$("${BASH:-bash}" "$0" --list)
   while IFS= read -r f; do
@@ -42,11 +114,57 @@ if [ -n "$filters" ] && [ -z "$list" ]; then
 $filters
 EOT
 fi
-jobs=${SELFTEST_JOBS:-8}
+if [ -n "${SELFTEST_JOBS:-}" ]; then
+  jobs=$SELFTEST_JOBS
+else
+  cpus=$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+  case "$cpus" in *[!0-9]*|'') cpus=4 ;; esac
+  jobs=$((cpus / 2))
+  [ "$jobs" -ge 2 ] || jobs=2
+  [ "$jobs" -le 4 ] || jobs=4
+fi
 case "$jobs" in
   *[!0-9]*|'') echo "selftest: SELFTEST_JOBS must be a positive integer" >&2; exit 2 ;;
 esac
 [ "$jobs" -gt 0 ] 2>/dev/null || { echo "selftest: SELFTEST_JOBS must be a positive integer" >&2; exit 2; }
+# One selftest at a time per machine: a perl parent takes an flock on the lease file,
+# then runs this script as its child and holds the lock until that child ends. The lock
+# never reaches a descendant's fds, so a daemon a test leaks cannot pin it; the kernel
+# drops it when the holder dies however it dies, so a stale lease is just taken over.
+# A second run says whose turn it is and waits (SELFTEST_LOCK_WAIT=seconds gives up).
+# A run nested under the holder (the --filter checks below) already has the lease: it
+# would otherwise wait on its own grandparent forever.
+lock_held=; lock_p=$PPID
+while [ -n "${SELFTEST_LOCK_HOLDER:-}" ] && [ "${lock_p:-0}" -gt 1 ] 2>/dev/null; do
+  [ "$lock_p" = "$SELFTEST_LOCK_HOLDER" ] && { lock_held=1; break; }
+  lock_p=$(ps -o ppid= -p "$lock_p" 2>/dev/null | tr -d ' ')
+done
+if [ -z "$list" ] && [ -z "$lock_held" ]; then
+  if command -v perl >/dev/null 2>&1; then
+    lock_dir=${TMPDIR:-/tmp}
+    SELFTEST_LOCK_PATH="${lock_dir%/}/jarvis-selftest.lock" exec perl -MFcntl=:DEFAULT,:flock -e '
+      my ($bash, @argv) = @ARGV; my $path = $ENV{SELFTEST_LOCK_PATH}; my $wait = $ENV{SELFTEST_LOCK_WAIT} || 0;
+      sysopen(my $lock, $path, O_RDWR | O_CREAT, 0600) or die "selftest: open $path: $!\n";
+      if (!flock($lock, LOCK_EX | LOCK_NB)) {
+        seek($lock, 0, 0); my $pid = <$lock>; $pid = defined $pid && $pid =~ /(\d+)/ ? $1 : "unknown";
+        print STDERR "selftest: another selftest (PID $pid) holds $path; waiting for it to finish\n";
+        my $t0 = time;
+        until (flock($lock, LOCK_EX | LOCK_NB)) {
+          if ($wait > 0 && time - $t0 >= $wait) { print STDERR "selftest: gave up after ${wait}s waiting for PID $pid\n"; exit 75; }
+          sleep 1;
+        }
+      }
+      truncate($lock, 0); seek($lock, 0, 0); syswrite($lock, "$$\n");
+      $ENV{SELFTEST_LOCK_HOLDER} = $$;
+      my $kid = fork; defined $kid or die "selftest: fork: $!\n";
+      if (!$kid) { close $lock; exec { $bash } $bash, @argv; die "selftest: exec $bash: $!\n"; }
+      $SIG{$_} = sub { kill $_[0], $kid } for qw(INT TERM HUP);
+      waitpid($kid, 0);
+      exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+    ' "$BASH" "$0" ${selftest_args[@]+"${selftest_args[@]}"}
+  fi
+  echo "selftest: no perl, so running without the machine-wide lease" >&2
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 jev="$here/../plugins/jarvis/skills/setup/templates/handoffs/bin/jev.sh"
 brief="$here/briefs/$(ls "$here/briefs" | head -n 1)"
@@ -73,8 +191,11 @@ unset REX_BLOCK REX_BIN SUPERSET_WORKSPACE_ID SUPERSET_TERMINAL_ID ULTRON_SESSIO
   JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN JARVIS_HOST JARVIS_OWNER JARVIS_OPEN JARVIS_OVERLAP JARVIS_PUSH \
   JARVIS_VERIFY_CONTEXT JARVIS_SPAWN_LEASE JARVIS_SPAWN_RAN JARVIS_HEADLESS_JOB ANTIGRAVITY_AGENT \
   JARVIS_LOCK_DIR JARVIS_LOCKS_HELD JARVIS_LOCK_NOINHERIT \
-  CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT
+  CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT \
+  JARVIS_UI JARVIS_REX_BIN \
+  JARVIS_PR_POLL_MIN JARVIS_GH_BIN JARVIS_PR_REPO JARVIS_PR_WARM_SEC JARVIS_PR_COLD_SEC JARVIS_PR_AMBER_MIN JARVIS_PR_IGNORE_AUTHORS
 export JARVIS_MODELS_REFRESH_H=0 JARVIS_AGY_QUOTA_REFRESH_MIN=0   # jarvis status lists the real agent CLIs' models, and reads agy's quota, in the background otherwise
+export JARVIS_LOAD_WARN=0   # the watcher and status would warn about this machine's real load
 fails=0
 ok() { echo "  ok    $1"; }
 bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
@@ -92,7 +213,7 @@ if want "selftest --list and --filter"; then
   out=$(TMPDIR="$tmp/st-tmp" "$BASH" "$here/selftest.sh" --list); rc=$?
   [ $rc = 0 ] && printf '%s\n' "$out" | grep -qx 'bin/jarvis (throwaway repo, fake superset) (eval/selftest-core.sh)' && printf '%s\n' "$out" | grep -qx 'setup permission allowlist' \
     && [ -z "$(ls -A "$tmp/st-tmp")" ] && ! printf '%s' "$out" | grep -q '  ok '; check "--list prints the section names, runs nothing and makes no temp dir" $?
-  missing=
+  out_list=$out; missing=
   for f in "$here"/selftest-*.sh; do
     case "$f" in */selftest-lib.sh) continue ;; esac
     printf '%s\n' "$out" | grep -qF "(eval/${f##*/})" || missing="$missing ${f##*/}"
@@ -102,6 +223,17 @@ if want "selftest --list and --filter"; then
   out=$(JARVIS_ROLE=worker JARVIS_BRIEF=b.md JARVIS_RUN=r1 REX_BLOCK=block:abc TMUX=/tmp/x,1,0 JARVIS_LOCK_DIR="$tmp/outer-locks" JARVIS_LOCKS_HELD=suite@x \
     "$BASH" "$here/selftest.sh" --filter 'CALLER ENV' 2>&1); rc=$?
   [ $rc = 0 ] && [ "$(printf '%s\n' "$out" | grep -c '^  ok ')" = 1 ] && printf '%s' "$out" | grep -q '^selftest: all passed'; check "--filter runs only its section, any case; a worker's env is cleared" $?
+  st_for() { "$BASH" "$here/selftest.sh" --list "$@" 2>/dev/null; }
+  st_bin=plugins/jarvis/skills/setup/templates/handoffs/bin
+  [ "$(st_for --for "$st_bin/jarvis-ui.py")" = 'Jarvis GUI chat (eval/ui_test.py)' ]; check "--for a file with a section of its own picks that section only" $?
+  [ "$(st_for --for "$st_bin/jarvis-ui.py" --for "$st_bin/lib/host-rex.sh" | wc -l | tr -d ' ')" = 2 ]; check "--for twice picks both files' sections" $?
+  [ "$(st_for --for "$st_bin/lib/spawn.sh")" = "$out_list" ] && [ "$(st_for --for "$st_bin/jarvis-ui.py" --for no/such/file)" = "$out_list" ]; check "--for shared code, or a path it can't place, picks every section" $?
+  [ -z "$(st_for --for site/index.html --for README.md)" ]; check "--for files no section reads picks none" $?
+  missing=
+  for f in $(sed -n '/^sections_for() {/,/^}/p' "$here/selftest.sh" | sed -nE 's/^[^)]*\) (echo|printf) (.*);;$/\2/p' | grep -oE 'eval/[A-Za-z0-9_.-]+'); do
+    printf '%s\n' "$out_list" | grep -qF "$f" || missing="$missing $f"
+  done
+  [ -z "$missing" ]; check "every section --for names exists${missing:+ (missing:$missing)}" $?
 fi
 
 if want "fail-open"; then
@@ -299,10 +431,10 @@ reap_children() {
 print_child() {
   local i=$child_next rc=${child_rcs[$child_next]} n
   echo "${child_names[$i]}"
-  if [ "${child_scripts[$i]}" = core_py_test.py ]; then
+  if [ "${child_scripts[$i]%.py}" != "${child_scripts[$i]}" ]; then  # a python unittest suite: its own summary
     tail -n 3 "$tmp/${child_stems[$i]}.out" | sed 's/^/  /'
-    [ "$rc" = 0 ] && grep -qx 'OK' "$tmp/${child_stems[$i]}.out"; check "python3 -I -B eval/core_py_test.py passes" $?
-    [ "$rc" = 0 ] || grep -E '^(FAIL|ERROR):' "$tmp/${child_stems[$i]}.out" | sed 's/^/    /'
+    [ "$rc" = 0 ] && grep -qx 'OK' "$tmp/${child_stems[$i]}.out"; check "python3 -I -B eval/${child_scripts[$i]} passes" $?
+    [ "$rc" = 0 ] || sed -n '/^=====*$/,$p' "$tmp/${child_stems[$i]}.out" | head -n 200 | sed 's/^/    /'
   else
     cat "$tmp/${child_stems[$i]}.out"
     if [ "$rc" != 0 ] || ! grep -q "^${child_scripts[$i]%.sh}: all passed" "$tmp/${child_stems[$i]}.out"; then
@@ -326,7 +458,7 @@ suite() {
   child_names[$child_total]=$1
   child_scripts[$child_total]=$2
   child_stems[$child_total]=$3
-  if [ "$2" = core_py_test.py ]; then set -- "$@" env CORE_TEST_BASH="$BASH" python3 -I -B "$here/$2"; else set -- "$@" "$BASH" "$here/$2"; fi
+  case "$2" in *.py) set -- "$@" env CORE_TEST_BASH="$BASH" python3 -I -B "$here/$2" ;; *) set -- "$@" "$BASH" "$here/$2" ;; esac
   # a process group of its own (stop_children ends it whole), when perl is there to make one
   if command -v perl >/dev/null 2>&1; then
     ( shift 3; exec perl -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or die "selftest: exec $ARGV[0]: $!\n"' "$@" ) > "$tmp/$3.out" 2>&1 &
@@ -338,27 +470,31 @@ suite() {
   children_until $((jobs - 1))
 }
 # [sequential seconds on one machine, for the order]
-suite "worker budgets (eval/budgettest.sh)" budgettest.sh budget                                  # [150]
-suite "headless host (eval/headlesstest.sh)" headlesstest.sh headless                             # [150]
-suite "installer (eval/installtest.sh)" installtest.sh install                                    # [80]
-suite "bin/jarvis leftovers, lifecycle and doctor (eval/selftest-reap.sh)" selftest-reap.sh reap  # [70]
-suite "claude caps and band (eval/captest.sh)" captest.sh cap                                     # [70]
-suite "bin/jarvis (throwaway repo, fake superset) (eval/selftest-core.sh)" selftest-core.sh core  # [65]
+suite "lead handover state and quota policy (eval/lead_handover_test.py)" lead_handover_test.py lead_handover # [515]
+suite "headless host (eval/headlesstest.sh)" headlesstest.sh headless                             # [185]
+suite "worker budgets (eval/budgettest.sh)" budgettest.sh budget                                  # [175]
+suite "bin/jarvis git-ignored handoffs, agy and non-Claude leads (eval/selftest-leads.sh)" selftest-leads.sh leads # [160]
+suite "installer (eval/installtest.sh)" installtest.sh install                                    # [130]
+suite "claude caps and band (eval/captest.sh)" captest.sh cap                                     # [105]
+suite "bin/jarvis leftovers, lifecycle and doctor (eval/selftest-reap.sh)" selftest-reap.sh reap  # [85]
+suite "bin/jarvis (throwaway repo, fake superset) (eval/selftest-core.sh)" selftest-core.sh core  # [85]
+suite "bin/jarvis watch fast paths (eval/selftest-fastpath.sh)" selftest-fastpath.sh fastpath     # [85]
+suite "worker worktrees (eval/worktreetest.sh)" worktreetest.sh worktree                          # [80]
 suite "merge --verify (eval/verifytest.sh)" verifytest.sh verify                                  # [65]
-suite "worker worktrees (eval/worktreetest.sh)" worktreetest.sh worktree                          # [55]
-suite "fable gate (eval/fabletest.sh)" fabletest.sh fable                                         # [45]
-suite "bin/jarvis git-ignored handoffs, agy and non-Claude leads (eval/selftest-leads.sh)" selftest-leads.sh leads  # [45]
-suite "bin/jarvis watch fast paths (eval/selftest-fastpath.sh)" selftest-fastpath.sh fastpath     # [35]
-suite "telemetry ledger and producers (eval/telemetrytest.sh)" telemetrytest.sh telemetry          # [35]
-suite "core_py (eval/core_py_test.py)" core_py_test.py core_py                                    # [35]
-suite "vision capture and Bash guard (eval/visiontest.sh)" visiontest.sh vision                   # [30]
-suite "bin/jarvis hook events (eval/selftest-events.sh)" selftest-events.sh events                # [25]
-suite "spawn overlap (eval/selftest-overlap.sh)" selftest-overlap.sh overlap                      # [25]
-suite "watch wake delivery (eval/waketest.sh)" waketest.sh wake                                   # [20]
-suite "tmux host (eval/selftest-tmux.sh)" selftest-tmux.sh tmux                                   # [15]
+suite "telemetry ledger and producers (eval/telemetrytest.sh)" telemetrytest.sh telemetry         # [60]
+suite "fable gate (eval/fabletest.sh)" fabletest.sh fable                                         # [55]
+suite "core_py (eval/core_py_test.py)" core_py_test.py core_py                                    # [50]
+suite "PR polling (eval/pr_watch_test.py)" pr_watch_test.py pr_watch                              # [35]
+suite "vision capture and Bash guard (eval/visiontest.sh)" visiontest.sh vision                   # [35]
+suite "spawn overlap (eval/selftest-overlap.sh)" selftest-overlap.sh overlap                      # [35]
+suite "bin/jarvis hook events (eval/selftest-events.sh)" selftest-events.sh events                # [30]
+suite "watch wake delivery (eval/waketest.sh)" waketest.sh wake                                   # [30]
+suite "tmux host (eval/selftest-tmux.sh)" selftest-tmux.sh tmux                                   # [20]
+suite "Jarvis GUI chat (eval/ui_test.py)" ui_test.py ui                                           # [15]
 suite "jarvis models (fake CLIs) (eval/selftest-models.sh)" selftest-models.sh models             # [15]
 suite "jarvis lock (eval/locktest.sh)" locktest.sh lock                                           # [10]
 suite "bin/jarvis team mode (eval/selftest-team.sh)" selftest-team.sh team                        # [10]
+suite "machine load and selftest tmux (eval/machine_test.py)" machine_test.py machine             # [5]
 suite "rex host (fake rex) (eval/selftest-rex.sh)" selftest-rex.sh rex                            # [5]
 suite "jarvis usage (eval/usagetest.sh)" usagetest.sh usage                                       # [5]
 suite "ultron host (eval/selftest-ultron.sh)" selftest-ultron.sh ultron                           # [needs ultron]
@@ -392,6 +528,13 @@ if want "skill size limits"; then
   [ "$(wc -c < "$skills/run/SKILL.md")" -lt 24000 ]; check "run/SKILL.md is under agy's 24000-byte skill limit" $?
   [ "$(wc -c < "$skills/setup/SKILL.md")" -lt 24000 ]; check "setup/SKILL.md is under agy's 24000-byte skill limit" $?
   [ -s "$skills/setup/references/inventory.md" ] && [ -s "$skills/setup/references/upgrading.md" ]; check "setup/references/inventory.md and upgrading.md exist and are not empty" $?
+  # every worker reads these at launch: keep them small
+  [ "$(wc -c < "$tpl/AGENTS.md")" -lt 8192 ]; check "templates/AGENTS.md is under 8192 bytes" $?
+  [ "$(wc -c < "$tpl/handoffs/briefs/TEMPLATE.md")" -lt 4096 ]; check "handoffs/briefs/TEMPLATE.md is under 4096 bytes" $?
+  # spawn.sh's own prompt lines, run for the longest case (agy, with --after, a 60-char brief path)
+  prompt_src=$(sed -n '/^  prompt="You are a Jarvis worker/,/Put every question in one first handoff/p' "$tpl/handoffs/bin/lib/spawn.sh")
+  prompt_len=$(brief=$(printf 'handoffs/briefs/%042d.md' 0) after=$(printf 'handoffs/%047d.md' 0) worker=agy bash -c "$prompt_src"'; printf %s "$prompt" | wc -c' | tr -d ' ')
+  [ -n "$prompt_src" ] && [ "${prompt_len:-9999}" -gt 100 ] && [ "$prompt_len" -lt 512 ]; check "the worst-case worker launch prompt is under 512 bytes ($prompt_len)" $?
 fi
 
 [ -z "$list" ] || exit 0

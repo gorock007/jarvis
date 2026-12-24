@@ -99,8 +99,8 @@ doc_lost() { # $1 = host list, $2 = doc_procs lines: "<run> <brief>" for each ru
   for f in "$RUNS"/*; do
     [ -f "$f" ] || continue
     r=${f##*/}
-    hl_is "$r" && continue   # doc_headless has those
     [ "$(run_get "$r" state)" = running ] || continue
+    hl_is "$r" && continue   # doc_headless has those
     printf '%s\n' "$1" | grep -qxF "$r" && continue
     printf '%s\n' "$2" | awk -v r="$r" '$6 == r {f = 1} END {exit !f}' && continue
     echo "$r $(run_get "$r" brief)"

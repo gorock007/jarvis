@@ -57,15 +57,25 @@ from **read-only provider advisories** across Claude, Codex, agy and OpenCode:
   after cooldown or verified recovery). Routes are grouped per CLI/provider
   (multiple credentials on one route share the advisory), and `green` means no
   recent observed limit — not guaranteed remaining quota.
-- **agy/Gemini quota tracking**: `agy -p /quota` (no model call) is refreshed
-  in the background every `JARVIS_AGY_QUOTA_REFRESH_MIN=15` minutes (`0`
-  disables) into `~/.jarvis/agy-quota.json`; `jarvis band --refresh` refreshes
-  on demand. It feeds advisory `amber` (`JARVIS_AGY_QUOTA_AMBER_5H=50`,
-  `JARVIS_AGY_QUOTA_AMBER_7D=40`) and `red` (`JARVIS_AGY_QUOTA_RED_5H=20`,
-  `JARVIS_AGY_QUOTA_RED_7D=15`) warnings, as % remaining, on
+- **agy/Gemini quota tracking**: read with `agy usage --json` (Antigravity
+  1.5.22+), falling back to `agy -p /quota`, with no model call. The reading
+  goes into `~/.jarvis/agy-quota.json`, refreshed in the background at most
+  every `JARVIS_AGY_QUOTA_REFRESH_MIN=15` minutes (`0` disables) by these,
+  sharing one lock:
+  - `jarvis status` and `band`;
+  - `jarvis watch`, while agy leads or is the lead-handover target;
+  - the GUI chat (`jarvis ui`), while agy leads.
+
+  `jarvis band --refresh` refreshes on demand. The reading shows as % left on
   `agy:google:default` in `status`, `band` (`--json` includes `quota`) and
-  `spawn`. Advisory only: it never blocks `worker: agy` or changes Claude
-  enforcement.
+  `spawn`:
+  - `amber` (`JARVIS_AGY_QUOTA_AMBER_5H=50`, `JARVIS_AGY_QUOTA_AMBER_7D=40`)
+    warns;
+  - a fresh `red` (`JARVIS_AGY_QUOTA_RED_5H=20`, `JARVIS_AGY_QUOTA_RED_7D=15`)
+    refuses new `worker: agy` spawns unless `--force` (logged in `audit.log`),
+    naming Codex as the fallback. That keeps Gemini quota for an agy Jarvis.
+
+  It never changes Claude enforcement.
 
 ## Unified multi-CLI `jarvis usage`
 

@@ -4,7 +4,7 @@ Read this when `install.sh --upgrade` (`SKILL.md`, section 5) printed "do by
 hand" items, or the repo predates jarvis 0.3 (which `--upgrade` refuses). The
 numbered sections here keep their numbers: "section 1–4" means the sections of
 `SKILL.md` ("section 2, heavy suites" is its Interview; "section 3" is Write
-the files; "section 4" is Verify and hand over). Sections 5–14 are below; the
+the files; "section 4" is Verify and hand over). Sections 5–15 are below; the
 `SKILL.md` section 5 is only the entry point, and the first one here (5) is the
 migration from 0.2 or earlier.
 `install.sh --upgrade` does what sections 11 to 14 describe, and finds what to
@@ -96,7 +96,7 @@ the band fail closed, adds worker budgets and extends `jarvis usage`.
 5. Ask the user before `handoffs/bin/jarvis fable backstop --apply` (section
    4), saying it is user-level.
 6. Tell the user: Jarvis no longer routes to Fable and sends top-tier work to
-   Codex `gpt-6-astra`; to use Fable for one brief they type `jarvis fable
+   Codex `gpt-6.3-astra`; to use Fable for one brief they type `jarvis fable
    allow <brief>` themselves; spawns are refused past any Claude session cap
    `jarvis.conf` sets (machine-wide, here, Opus; `unlimited` by default); workers are asked for a partial handoff past
    a budget; and `jarvis usage` now shows per-worker cost.
@@ -283,3 +283,18 @@ To turn Vision on later, put the `vision` CLI on `PATH` (or set
 `JARVIS_VISION_BIN` to its path) and set `JARVIS_VISION=1` in
 `handoffs/jarvis.conf` or `handoffs/jarvis.local.conf`. Setting it back to
 `0` turns it off again.
+
+## 15. Upgrading a repo set up with jarvis 1.5
+
+Workers no longer run the project's full checks for a change those checks
+can't reach, such as a landing page or docs that no test reads.
+
+1. In `AGENTS.md`, find the **Checks** rule and add after "report the
+   results.": "Skip that only when your change can't affect anything it tests
+   (a static page, or docs no test reads): run the brief's own checks instead
+   and say so in your handoff." Keep the project's own check commands and any
+   wording the user added.
+
+This step is always by hand: the **Checks** rule holds the project's own
+commands, so it sits outside the `jarvis:begin`/`jarvis:end` blocks and
+`install.sh --upgrade` leaves it alone.

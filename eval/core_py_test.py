@@ -35,7 +35,10 @@ MAIN = LIB / "jarvis_core/__main__.py"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(LIB))
 
-from jarvis_core import Die, bridge, budget, caps, cksum, context, fsutil, gitio, handoff, locks, logs, merge, models, openmd, procs, prompt_guard, records, runs, textio, watch  # noqa: E402
+from jarvis_core import Die, bridge, budget, caps, cksum, context, fsutil, gitio, handoff, lead_state, locks, logs, merge, models, openmd, procs, prompt_guard, records, runs, textio, watch  # noqa: E402
+
+# this machine's real load and leftover selftest servers stay out of the watcher's ticks (eval/machine_test.py covers them)
+watch.machine.watch_events = lambda *a, **k: []
 
 BASH = os.environ.get("CORE_TEST_BASH") or shutil.which("bash")
 PY = sys.executable
@@ -393,6 +396,33 @@ class MainTest(Temp):
         self.assertEqual(p.returncode, 2)
         self.assertIn("_core: no command nope", p.stderr.decode())
 
+    def test_lead_commands_registered(self):
+        root = self.path("r")
+        os.makedirs(os.path.join(root, "handoffs/.jarvis"))
+        env = {"PATH": "/usr/bin:/bin", "HOME": self.tmp}
+        for k in context.CORE:
+            env["JARVIS_CORE_" + k] = ""
+        env.update(JARVIS_CORE_ROOT=root, JARVIS_CORE_ROOTP=root, JARVIS_CORE_OPEN="handoffs/OPEN.md", JARVIS_CORE_LIB=str(LIB),
+                   JARVIS_LEAD_AGENT="agy", JARVIS_LEAD_MODEL="gemini-4-neon-high")
+        p = subprocess.run([PY, "-I", "-B", str(MAIN), "lead-effective"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual((p.returncode, p.stdout), (0, b"agy\0gemini-4-neon-high\0\0"), p.stderr)
+        p = subprocess.run([PY, "-I", "-B", str(MAIN), "lead-effective", "--json"], env=env, stdout=subprocess.PIPE)
+        self.assertEqual(json.loads(p.stdout)["source"], "primary")
+        for argv, code in ((["lead-supervisor"], 2), (["lead-supervisor", "run"], 2), (["lead-supervisor", "rpc", "nope"], 2),
+                           (["lead-supervisor", "rpc", "status"], 75), (["lead-supervisor", "recover"], 0),
+                           (["lead-handover", "--status"], 0), (["lead-handover", "--bogus"], 2),
+                           (["lead-handover", "--to", "claude"], 1), (["lead-prepare"], 2), (["lead-prepare", "bind"], 2),
+                           (["lead-prepare", "check", "--request", "a" * 32], 0), (["lead-start", "--terminal", "t"], 0),
+                           (["lead-start"], 2), (["lead-projection"], 0), (["lead-primary"], 0)):
+            p = subprocess.run([PY, "-I", "-B", str(MAIN)] + argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               stdin=subprocess.DEVNULL)
+            self.assertEqual(p.returncode, code, (argv, p.stdout, p.stderr))
+        p = subprocess.run([PY, "-I", "-B", str(MAIN), "lead-handover", "--to", "claude"], env=dict(env, JARVIS_ROLE="worker"),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+        self.assertEqual((p.returncode, b"JARVIS_ROLE=worker" in p.stderr), (1, True), "a worker never hands the lead over")
+        p = subprocess.run([PY, "-I", "-B", str(MAIN), "lead-projection"], env=env, stdout=subprocess.PIPE)
+        self.assertEqual(p.stdout, b"", "no owner state: jarvis.conf's lead, nothing projected")
+
     def test_lightweight_command_imports_only_its_dependencies(self):
         handoff_file = self.path("handoff.md")
         with open(handoff_file, "w") as fh:
@@ -646,18 +676,18 @@ class ModelsParseTest(unittest.TestCase):
         self.assertEqual(tm.suggest("claude", "claude-opus-6"), "top,workhorse")
         self.assertEqual(tm.suggest("claude", "claude-sonnet-6"), "light")
         self.assertEqual(tm.suggest("claude", "claude-opus-4-8"), "")  # older
-        self.assertEqual(tm.suggest("codex", "gpt-6-sol"), "workhorse")
-        self.assertEqual(tm.suggest("codex", "gpt-6-sol-high"), "")  # another effort
+        self.assertEqual(tm.suggest("codex", "gpt-6.3-sol"), "workhorse")
+        self.assertEqual(tm.suggest("codex", "gpt-6.3-sol-high"), "")  # another effort
         self.assertEqual(tm.suggest("agy", "gemini-5-neon-high"), "workhorse")
         self.assertEqual(tm.suggest("agy", "gemini-5-neon-low"), "")
         self.assertEqual(tm.suggest("opencode", "opencode/tidepool-free"), "free")
         for f in ("claude-fable-6", "CLAUDE-FABLE-5-1", "anthropic/claude-Fable-7", "opencode/fable"):
             self.assertEqual(tm.suggest("claude", f), "gated", f)
             self.assertEqual(tm.note("claude", f, "new"), "gated: jarvis fable allow")
-        self.assertEqual(tm.note("codex", "gpt-6-sol", "new"), "new — suggest tier workhorse?")
-        self.assertEqual(tm.note("codex", "gpt-6-sol", "seen"), "unmapped")
+        self.assertEqual(tm.note("codex", "gpt-6.3-sol", "new"), "new — suggest tier workhorse?")
+        self.assertEqual(tm.note("codex", "gpt-6.3-sol", "seen"), "unmapped")
         self.assertEqual(tm.note("agy", "gemini-5-neon-low", "new"), "new — suggest ignore? (no mapped family)")
-        self.assertEqual(tm.note("codex", "gpt-5.6-sol", "new"), "workhorse")
+        self.assertEqual(tm.note("codex", "gpt-6.2-sol", "new"), "workhorse")
 
     def test_well_formed(self):
         self.assertEqual(models.well_formed(["a-1\tName", "bad id", "a-1", "", "-x", "x" * 101, "o/p@q:r+s"]), ["a-1", "o/p@q:r+s"])
@@ -1764,6 +1794,68 @@ class TreeRunsTest(RunsBase):
         self.assertEqual(e.exception.msg, "--run term-plain: not a run of %s with a worktree (those: term-one term-two)"
                          % self.B)
 
+    def test_pr_fix(self):
+        """merge refuses a pr-fix handoff: by the brief's header, any pr-fix run's record (its tree gone too) matched by
+        brief or handoff path however spelt, or by slug for a handoff naming no brief, or the manifest; fails closed."""
+        calls = []
+        H = "handoffs/2026-12-09-1800-b.md"
+
+        def manifest(rc, d):
+            def fake(ctx, op, *flags):
+                calls.append((op,) + flags)
+                return rc, d
+            return unittest.mock.patch.object(runs, "wt", fake)
+
+        self.put(self.B, "# b\nworktree: yes\n")
+        self.rec("term-plain", "run: term-plain\nbrief: %s\nstate: closed\nspawned: 10\n" % self.B)
+        self.assertFalse(merge._pr_fix(self.ctx, H, self.B, ""))
+        self.assertFalse(merge._pr_fix(self.ctx, H, "", ""))
+        self.tree("term-one", "active", 100)
+        with manifest(0, {"manifest": {"purpose": ""}}):
+            self.assertFalse(merge._pr_fix(self.ctx, H, self.B, "term-one"))
+        with manifest(0, {"manifest": {"purpose": "pr-fix"}}):   # an older or incomplete run record: the manifest says so
+            self.assertTrue(merge._pr_fix(self.ctx, H, self.B, "term-one"))
+        self.assertEqual(calls[-1], ("describe", "--id", "wid-term-one"))
+        with manifest(1, {"ok": False, "error": "not this user's manifest"}):   # can't be ruled out: refused
+            with self.assertRaises(Die) as e:
+                merge._pr_fix(self.ctx, H, self.B, "term-one")
+        self.assertEqual(e.exception.msg, "worktree wid-term-one of run term-one: its manifest can't be read (not this "
+                                          "user's manifest), so it can't be ruled out as a pr-fix tree: jarvis doctor "
+                                          "shows it (nothing merged)")
+        with manifest(127, {}):
+            with self.assertRaises(Die):
+                merge._pr_fix(self.ctx, H, self.B, "term-one")
+        self.put(self.B, "# b\nworktree: yes\nworktree-base: %s\nworktree-purpose:  pr-fix\n" % ("a" * 40))
+        self.assertTrue(merge._pr_fix(self.ctx, H, self.B, ""))
+        self.put(self.B, "# b\nworktree: yes\n")
+        P = "handoffs/briefs/2026-12-09-1700-pr-seven.md"
+        self.rec("term-gone", "run: term-gone\nbrief: %s\nstate: closed\nspawned: 50\nworktree: /trees/g\n"
+                              "worktree_id: wid-g\nworktree_purpose: pr-fix\nworktree_state: removed\n" % P)
+        n = len(calls)
+        for ho, brief in ((H, P),                                          # its tree removed: still never merged
+                          (H, "./" + P), (H, "`%s`" % P), (H, os.path.join(self.root, P)),   # however spelt
+                          (H, "handoffs/briefs/../briefs/" + P[16:]),
+                          (P, ""),                                          # the handoff given is the brief itself
+                          ("handoffs/2026-12-09-1900-pr-seven.md", "")):    # no brief: named: its slug
+            self.assertTrue(merge._pr_fix(self.ctx, ho, brief, ""), (ho, brief))
+        self.assertFalse(merge._pr_fix(self.ctx, "handoffs/2026-12-09-1900-pr-seven.md", self.B, ""))  # names another
+        self.assertFalse(merge._pr_fix(self.ctx, "handoffs/2026-12-09-1900-pr-eight.md", "", ""))
+        self.assertFalse(merge._pr_fix(self.ctx, H, "handoffs/briefs/other.md", ""))
+        self.assertEqual(len(calls), n)
+        self.assertEqual(merge._slug("handoffs/2026-12-09-1755-pr-head-fixes.md"), "pr-head-fixes")
+        self.assertEqual(merge._slug("handoffs/briefs/plain.md"), "plain")
+
+    def test_pr_fix_refused_before_anything_runs(self):
+        self.put(self.B, "# b\nworktree: yes\nworktree-purpose: pr-fix\n")
+        self.put("handoffs/h.md", "# h\nstatus: done\nbrief: %s\n## Files\n- a.txt\n" % self.B)
+        for flags in ([], ["--check"], ["--force"], ["--check", "--verify"]):
+            out = io.StringIO()
+            with self.assertRaises(Die) as e, contextlib.redirect_stdout(out):
+                merge.cmd_merge(self.ctx, ["handoffs/h.md"] + flags)
+            self.assertEqual(out.getvalue(), "handoffs/h.md · status: done · brief: %s\n" % self.B)   # nothing past it
+            self.assertIn("pr-fix worktrees never merge into the shared checkout", e.exception.msg)
+            self.assertIn("separate lead-owned checkout of the verified PR branch", e.exception.msg)
+
     def test_wt_finish_messages(self):
         self.tree("term-w", "active", 100)
         self.rec("term-none", "run: term-none\nbrief: %s\n" % self.B)
@@ -2304,6 +2396,48 @@ def norm_rows(text):
 
 
 class CapsHelpersTest(CapsBase):
+    def owner_state(self, phase, agent="agy", target="claude"):
+        """A managed lead's lead-owner.json in phase (active, starting or failed), its supervisor
+        this test's own process: a live one."""
+        model = {"agy": "gemini-4-neon-high", "claude": "claude-opus-5-5"}
+        doc = lead_state.initial(self.root, os.path.join(self.root, "handoffs/OPEN.md"), "fakeh", "jt-1",
+                                 {"pid": os.getpid(), "start": procs.lstart_of(os.getpid()), "boot_id": "b" * 32},
+                                 lead_state.owner_tuple(agent, model[agent], "high" if agent == "claude" else "", 1))
+        if phase != "active":
+            doc = lead_state.open_request(doc, {"agent": target, "model": model[target], "effort": "high" if target == "claude" else ""},
+                                          "zero", True, {}, 1000, 120)
+            rid = doc["request"]["id"]
+            doc = lead_state.begin_start(doc, rid)
+            if phase == "failed":
+                doc = lead_state.fail(doc, rid, "test")
+        path = lead_state.owner_path(os.path.join(self.root, "handoffs/.jarvis"))
+        with open(path, "w") as fh:
+            fh.write(lead_state.dumps(doc).decode())
+        return path
+
+    def test_effective_lead(self):
+        """A managed lead's runtime owner overrides jarvis.conf for the caps; no state, or an
+        unreadable one, leaves the configured lead (bash's lead_agent) in charge."""
+        agy = self.mkctx(JARVIS_LEAD_AGENT="agy", JARVIS_LEAD_MODEL="gemini-4-neon-high")
+        self.assertEqual(context.primary_lead(agy.config), ("agy", "gemini-4-neon-high", ""))
+        self.assertEqual(context.primary_lead(self.mkctx(JARVIS_LEAD_AGENT="bogus").config)[0], "claude")
+        self.assertEqual((caps.lead_agent(agy), caps.lead_model(agy), context.effective_lead(agy)["source"]),
+                         ("agy", "gemini-4-neon-high", "primary"))
+        path = self.owner_state("active", agent="claude")
+        self.assertEqual((caps.lead_agent(agy), caps.lead_model(agy), caps.lead_n(agy)), ("claude", "claude-opus-5-5", 1),
+                         "the runtime owner, not jarvis.conf's agy")
+        self.assertEqual(context.effective_lead(agy)["primary"], ["agy", "gemini-4-neon-high", ""])
+        self.owner_state("starting", agent="agy", target="claude")
+        self.assertEqual((caps.lead_agent(agy), caps.lead_n(agy)), ("claude", 1), "the starting target counts")
+        self.owner_state("failed", agent="agy", target="claude")
+        self.assertEqual((caps.lead_agent(agy), caps.lead_n(agy), caps.lead_is_claude(agy)), ("none", 0, False))
+        self.assertIn("no Jarvis runs", caps.lead_who(agy))
+        with open(path, "w") as fh:
+            fh.write("{broken")
+        self.assertEqual((caps.lead_agent(agy), context.effective_lead(agy)["source"]), ("agy", "invalid"))
+        os.unlink(path)
+        self.assertEqual(caps.lead_agent(agy), "agy")
+
     def test_model_canon_matches_fable_sh(self):
         models_ = ["fable", "FABLE", "claude-fable-5-1", "claude-fable-5-1[1m]", "opus", "OPUS", "Opus[1M]", "claude-opus-5-5",
                    "claude-opus-5-5[1m]", "opus[1m]", "sonnet", "claude-sonnet-5-5", "claude-sonnet-5-5[1m]", "haiku",
@@ -3513,7 +3647,7 @@ WATCH_PRELUDE = ('cd "$1" || exit 1; ROOT=$2; ROOTP=$3; shift 3; H=handoffs; STA
 
 
 def watch_ctx(root, rootp=None, **config):
-    cfg = {"JARVIS_FASTPATH": "trust edit nudge"}
+    cfg = {"JARVIS_FASTPATH": "trust edit nudge", "JARVIS_AGY_QUOTA_REFRESH_MIN": "0", "JARVIS_AGY_BIN": "/nonexistent/agy"}  # never the host's agy
     cfg.update(config)
     return context.Context(root, rootp or os.path.realpath(root), "handoffs/OPEN.md", "fakeh", "lead", "", os.path.join(root, "jh"),
                            os.path.join(root, "cc"), BASH, os.path.join(root, "handoffs/bin/jarvis"), root, str(LIB), [],
@@ -3877,6 +4011,29 @@ class WatchPendingTest(WatchBase):
             watch.pending_lock = orig
 
 
+    def test_pr_meta_line_parity(self):
+        """A batch with PR alerts: bash's pending_get and pending_token read its five lines as
+        before (the sixth is invisible to them), and the token is still cksum("opened|events")."""
+        from jarvis_core import watch_pending
+        meta = watch_pending.new_meta(None)
+        watch_pending.add(meta, " stall", " worker w1 stalled;", [], 100)
+        meta["items"] = [{"id": "a" * 64, "seq": 1, "repo": "github.com/o/r", "number": 7, "kind": "pr-comment", "object_id": 9,
+                          "revision": "0123456789abcdef", "first_at": 90, "last_at": 90, "head_sha": "b" * 40, "count": 2}]
+        self.assertTrue(watch_pending.write(self.state, None, meta))
+        text = self.pending()
+        self.assertEqual(text.splitlines()[5][:9], "pr_meta: ")
+        self.assertEqual(len(text.splitlines()), 6)
+        for key in ("opened", "kinds", "events", "nojarvis", "told"):
+            self.assertEqual(watch.pending_get(self.state, key), self.sh('pending_get "$1"', key).stdout.decode().rstrip("\n"), key)
+        self.assertEqual(watch.pending_get(self.state, "events"),
+                         " worker w1 stalled; PR github.com/o/r#7 comments: 2 changes (latest id 9, rev 01234567);")
+        tok = watch.pending_token(self.state)
+        self.assertEqual(tok, self.sh("pending_token").stdout.decode().strip())
+        self.assertEqual(tok, str(cksum.crc("90|" + watch.pending_get(self.state, "events"))))
+        r = self.py_ack(tok)
+        self.assertEqual(r[0], 0)
+        self.assertFalse(os.path.exists(watch.pending_path(self.state)))
+
 class WatchRunningTest(WatchBase):
     def owner(self, pid, start):
         write(os.path.join(self.state, "watch.owner.json"), json.dumps({"job": "w", "pid": pid, "start": start, "generation": "g"}))
@@ -4082,11 +4239,11 @@ class TickBase(WatchBase):
         self.br.budget_screens.append((run, screen))
         return self.br.budget.get(run, "")
 
-    def tick(self):
+    def tick(self, pr=None):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
                 unittest.mock.patch.object(budget, "budget_tick", budget.budget_tick if self.real_budget else self.fake_budget):
-            self.assertEqual(watch.watch_tick(self.ctx, self.br, self.pat), 0)
+            self.assertEqual(watch.watch_tick(self.ctx, self.br, self.pat, pr=pr), 0)
         self.err = err.getvalue()
         self.assertFalse([c for c in self.br.calls if c[0] == "budget-tick"], "budget never goes over the bridge")
         return out.getvalue()
@@ -4135,6 +4292,18 @@ class WatchTickTest(TickBase):
         self.assertEqual(self.br.budget_screens[0], (self.RUN, "Working… esc to interrupt"), "budget_tick gets the screen, called directly")
         self.assertFalse([n for n in os.listdir(self.state) if n.startswith(".budget-screen.")], "no temp file")
         os.unlink(f)
+
+    def test_no_owner_state_runs_no_handover_job(self):
+        """A legacy lead (no lead-owner.json): the automatic handover reads nothing and starts no
+        quota job; delivery and its log are as they always were."""
+        self.br.screens[self.RUN] = "busy"
+        self.handoff()
+        with unittest.mock.patch.object(watch.lead_quota, "BoundedJob", side_effect=AssertionError("a job ran")), \
+                unittest.mock.patch.object(watch.lead_state, "update", side_effect=AssertionError("the owner state written")):
+            self.tick()
+        self.assertEqual(len(self.br.sends("jt")), 1)
+        self.assertFalse(os.path.exists(os.path.join(self.state, watch.HOLD)))
+        self.assertFalse([line for line in watch_log_lines(self.state) if "\thandover-" in line])
 
     def test_budget_events(self):
         self.br.screens[self.RUN] = "busy"
@@ -4663,6 +4832,79 @@ class WatchHeadlessTest(TickBase):
         self.assertEqual(watch.hl_msg(None), "the headless helper gave no reason")
         self.assertEqual(watch.hl_msg({"message": "busy"}), "busy")
 
+
+class WatchPrTest(TickBase):
+    """PR alerts in a real tick (pr_watch_test.py covers the poller itself): the batch stays the
+    plain five lines without them, and a running worker holds a PR-only wake until it is through."""
+
+    PR = {"JARVIS_PR_POLL_MIN": "1", "JARVIS_PR_REPO": "github.com/o/r", "JARVIS_GH_BIN": "/nonexistent/gh",
+          "JARVIS_PR_WARM_SEC": "0", "JARVIS_PR_COLD_SEC": "0"}
+
+    def setUp(self):
+        TickBase.setUp(self)
+        from jarvis_core import pr_watch
+        self.prw = pr_watch
+        self.br.answers["band"] = (0, "green\tfine\n", "")
+
+    def outbox(self, n=1):
+        st = self.prw.new_state("github.com/o/r")
+        st["outbox"] = [{"id": ("%x" % i) * 64, "seq": i, "repo": "github.com/o/r", "number": i, "kind": "pr-opened", "object_id": i,
+                         "revision": "0123456789abcdef", "first_at": self.now - 60, "last_at": self.now - 60, "head_sha": "c" * 40,
+                         "count": 1} for i in range(1, n + 1)]
+        self.prw.save_state(self.state, st)
+
+    def tick(self):
+        """Polling on with no slice due: the saved state drains as it is (with polling off nothing is read)."""
+        prw, state = self.prw, self.state
+
+        class Idle:
+            sync, enabled = False, True
+
+            def collect(self, queued):
+                return prw.load_state(state)
+
+            def submit(self):
+                pass
+        return TickBase.tick(self, Idle())
+
+    def test_empty_pr_state_keeps_legacy_bytes(self):
+        self.config(**self.PR)
+        self.prw.save_state(self.state, self.prw.new_state("github.com/o/r"))
+        self.br.screens[self.RUN] = "Working… esc to interrupt"
+        self.config(JARVIS_BATCH_SEC="600", **self.PR)
+        self.handoff(status="blocked", brief="handoffs/briefs/other.md")
+        self.tick()
+        with open(watch.pending_path(self.state)) as fh:
+            text = fh.read()
+        self.assertEqual(len(text.splitlines()), 5, "no PR alert: the plain batch")
+        self.assertNotIn("pr_meta", text)
+
+    def test_active_worker_holds_then_rides_along(self):
+        self.config(**self.PR)
+        self.outbox()
+        self.br.screens[self.RUN] = "Working… esc to interrupt"
+        self.tick()
+        self.assertEqual(self.br.sends("jt"), [], "PR only while a worker runs: held for its wake")
+        self.assertEqual(watch.pending_get(self.state, "kinds"), " pr-opened")
+        self.assertIn("pr-hold", "\n".join(watch_log_lines(self.state)))
+        self.assertFalse([c for c in self.br.calls if c[0] == "band"], "workers decide it first: no band read")
+        self.handoff()
+        self.tick()
+        sends = self.br.sends("jt")
+        self.assertEqual(len(sends), 1)
+        self.assertIn("handoff handoffs/2026-12-06-1000-w.md (done); PR github.com/o/r#1 opened (head cccccccccccc);", sends[0][0])
+        self.assertFalse(self.has_pending())
+
+    def test_worker_through_without_a_wake(self):
+        self.config(**self.PR)
+        self.outbox()
+        self.br.screens[self.RUN] = "Working… esc to interrupt"
+        self.tick()
+        self.assertEqual(self.br.sends("jt"), [])
+        self.record(self.RUN, state="closed")
+        self.tick()
+        self.assertEqual(len(self.br.sends("jt")), 1, "no worker left: the PR alert goes on its own")
+        self.assertIn("PR github.com/o/r#1 opened", self.br.sends("jt")[0][0])
 
 class BudgetTest(WatchBase):
     """budget.py: lib/budget.sh's limits, working time, ask and pause, respawn gate and jarvis budget."""
@@ -5240,8 +5482,11 @@ class WatchBinTest(Temp):
     """jarvis watch through bin/jarvis, core_exec and the _bridge rows, in a throwaway repo with a fake host."""
 
     MULTI = BinJarvisTest.MULTI
-    setUp = BinJarvisTest.setUp
     jarvis = BinJarvisTest.jarvis
+
+    def setUp(self):
+        BinJarvisTest.setUp(self)
+        self.env["JARVIS_LOAD_WARN"] = "0"  # this machine's real load stays out of the tick
 
     def test_bridge_rows(self):
         p = self.jarvis("_bridge", "watch-patterns")

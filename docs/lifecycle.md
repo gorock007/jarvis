@@ -97,6 +97,38 @@ lifecycle rules differ:
   runs, and `--apply` never stops a running invocation just because a handoff
   exists.
 
+## Lead handover
+
+A managed Jarvis (agy or Claude started with `handoffs/bin/jarvis lead`; see
+[hosts](hosts.md#managed-lead-and-lead-handover)) can be handed to the other
+agent in the same terminal. Each handover moves through phases recorded in
+`handoffs/.jarvis/lead-owner.json`:
+
+1. **`preparing`.** Jarvis is asked to update `OPEN.md` and write a handover.
+   After `JARVIS_LEAD_HANDOVER_GRACE_SEC` (120), the handover is written from
+   `OPEN.md` alone. An emergency (a limit hit, or 0% left) skips this step.
+2. **`quiescing`.** The old lead is stopped. Only its own process group is
+   signalled, and never while a worker's process is in it.
+3. **`starting`.** The new lead is launched once. It must run `jarvis
+   handover --accept` within `JARVIS_LEAD_HANDOVER_READY_SEC` (90).
+4. **`active`.** The new lead now leads.
+
+If a transition ends with no lead, the request is **`failed`**. Nothing is
+relaunched on its own: `jarvis handover --retry <id>` or `jarvis lead
+--primary` moves it on, after `jarvis lead --recover` if the supervisor died.
+
+While a handover runs, the watcher **holds** every alert for Jarvis and types
+nothing. Alerts go to whoever leads once it ends, and `jarvis status` shows
+them as held. Every send is **pinned** to the lead's current generation, so
+nothing meant for the old lead reaches the new one. A `/clear` or start
+prompt left over from an earlier generation is archived, not sent. When an
+automatic handover is due but must wait (the target low or unknown, the
+cooldown, an attempt already used), `jarvis status` says why: `automatic
+handover held since HH:MM: …`.
+
+An agy Jarvis is never idle-cleared unless `JARVIS_AGY_IDLE_CLEAR=1`. The
+default is `0`, since agy's window is 1M tokens.
+
 **Heavy suites take turns.** Workers run targeted checks (unit tests, lint,
 typecheck) freely. Suites your repo marks heavy (Docker, e2e, the full
 suite) run only under a lease shared by every process on the machine. Wrap

@@ -108,9 +108,12 @@ class CoreTests(unittest.TestCase):
         body = next(s["text"] for s in bundle["sources"] if s["kind"] == "handoff")
         self.assertIn("a" * 85000, body)
         self.assertLessEqual(len(core.dump(bundle).encode()), 160000)
-        # Current evidence is mandatory; a second large group remains queued.
+        # Cited evidence is resent shortened, so the second large group gets its turn.
         dry = json.loads(self.run_cli("propose", "--dry-run").stdout)
-        self.assertEqual(dry["queued_handoffs"], 1)
+        self.assertEqual((len(dry["selected_handoffs"]), dry["queued_handoffs"]), (1, 0))
+        self.accept()
+        self.assertIn("b" * 85000, "".join(s["text"] for s in self.bundle()["sources"]))
+        # Nothing new: no model call.
         calls = len(self.calls.read_text().splitlines())
         self.run_cli("propose")
         self.assertEqual(len(self.calls.read_text().splitlines()), calls)

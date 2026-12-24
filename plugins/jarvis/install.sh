@@ -143,7 +143,7 @@ model_ok() { # $1 = lead, $2 = model: prints why not and returns 1
   return 0
 }
 default_model() {
-  case "$1" in claude) echo claude-opus-5-5 ;; agy) echo gemini-4-neon-high ;; codex) echo gpt-6-astra ;; *) echo "" ;; esac
+  case "$1" in claude) echo claude-opus-5-5 ;; agy) echo gemini-4-neon-high ;; codex) echo gpt-6.3-astra ;; *) echo "" ;; esac
 }
 model_note() {
   case "$1" in claude) echo " (recommended)" ;; agy) echo " (recommended)" ;; *) echo "" ;; esac
@@ -472,7 +472,7 @@ $running"
     if [ "${f##*/}" = jev.sh ] && [ ! -e handoffs/bin/jev.sh ]; then u_note "handoffs/bin/jev.sh isn't there (Jev was left out at setup), so it wasn't added"; continue; fi
     cp -p "$f" "$UN/handoffs/bin/${f##*/}" || die "can't stage handoffs/bin/${f##*/}"
   done
-  chmod +x "$UN/handoffs/bin/jarvis" "$UN/handoffs/bin/jarvis-lock.pl" "$UN/handoffs/bin/jarvis-headless.py" || die "can't chmod the staged handoffs/bin"
+  chmod +x "$UN/handoffs/bin/jarvis" "$UN/handoffs/bin/jarvis-lock.pl" "$UN/handoffs/bin/jarvis-headless.py" "$UN/handoffs/bin/jarvis-ui.py" || die "can't chmod the staged handoffs/bin"
   [ ! -f "$UN/handoffs/bin/jev.sh" ] || chmod +x "$UN/handoffs/bin/jev.sh" || die "can't chmod the staged jev.sh"
 
   # 2. the other template files under handoffs/: the ones missing added, the rest kept
@@ -846,7 +846,7 @@ say "checks:  $checks"
 
 say ""
 copy_tree "$T/handoffs" handoffs
-chmod +x handoffs/bin/jarvis handoffs/bin/jarvis-lock.pl handoffs/bin/jarvis-headless.py handoffs/bin/jev.sh || die "can't chmod handoffs/bin"
+chmod +x handoffs/bin/jarvis handoffs/bin/jarvis-lock.pl handoffs/bin/jarvis-headless.py handoffs/bin/jarvis-ui.py handoffs/bin/jev.sh || die "can't chmod handoffs/bin"
 fill handoffs/JARVIS.md
 fill handoffs/jarvis.conf
 conf_put handoffs/jarvis.conf JARVIS_HOST "$host"

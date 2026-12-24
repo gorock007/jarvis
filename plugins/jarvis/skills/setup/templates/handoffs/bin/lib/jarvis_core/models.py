@@ -50,7 +50,7 @@ def is_fable(model):
 # ---------------------------------------------------------------- the parser and suggester
 
 def parse(model):
-    """(family, version, effort): gpt-5.6-sol is gpt-sol 5.6, gemini-4-neon-high is gemini-neon 4 high,
+    """(family, version, effort): gpt-6.2-sol is gpt-sol 6.2, gemini-4-neon-high is gemini-neon 4 high,
     claude-opus-5-5 is claude-opus 5.5; a provider prefix (opencode/…) is dropped."""
     s = model.rsplit("/", 1)[-1]
     eff = ""

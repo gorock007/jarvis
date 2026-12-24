@@ -124,6 +124,17 @@ EOF
       && grep -q "rex send-key -b block:$W enter" "$REX_LOG"
     check "send flattens newlines, types text and presses Enter" $?
 
+    long=$(i=1; while [ $i -le 30 ]; do printf '%s. item %s answer text long enough to pass a paste threshold\n' $i $i; i=$((i + 1)); done)
+    n0=$(wc -l < "$REX_LOG")
+    R send "$W" "$long" >/dev/null
+    tail -n +$((n0 + 1)) "$REX_LOG" > "$rx/long.log"
+    got=$(sed -n "s/^rex send -b block:$W -- //p" "$rx/long.log" | tr -d '\n')
+    [ "$got" = "$(printf '%s' "$long" | tr '\n' ' ')" ] \
+      && [ "$(grep -c "^rex send -b block:$W -- " "$rx/long.log")" -gt 1 ] \
+      && sed -n "s/^rex send -b block:$W -- //p" "$rx/long.log" | awk 'length($0) > 256 {bad = 1} END {exit bad}' \
+      && [ "$(tail -n 1 "$rx/long.log")" = "rex send-key -b block:$W enter" ]
+    check "send types a long message in ordered pieces of at most 256 bytes that rejoin to the flattened text, Enter last" $?
+
     R send "$W" --keys "a,shift+tab,ctrl+c,enter" >/dev/null \
       && grep -q "rex send -b block:$W -- a" "$REX_LOG" \
       && grep -q "rex send-key -b block:$W shift+tab" "$REX_LOG" \

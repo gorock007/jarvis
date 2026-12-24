@@ -67,7 +67,9 @@ terminal read per worker. `jarvis merge` replaces the 6–10 turns of checking
 the file list, reading the diff stat, committing, moving the handoff,
 pushing, closing the terminal and editing `OPEN.md`. `jarvis spawn`
 replaces writing the command, parsing its JSON and editing the brief and
-`OPEN.md`. The watcher replaces sleep loops.
+`OPEN.md`. The watcher replaces sleep loops. With `JARVIS_PR_POLL_MIN` set
+it also polls GitHub PRs, with no model and cached requests, and batches PR
+alerts around your cache and the band (`pr-watching.md`).
 
 **Your part:** spend turns on judgement. If you catch yourself doing the same
 three steps again, suggest adding them to the script.
@@ -117,7 +119,7 @@ MCP instructions (~2k) and the agent listing (~1k).
 - **Model choice** roughly doubles or halves the cost per worker turn:
   Fable $0.20, Opus 5 $0.14, Opus 5.5 $0.10, Sonnet 5 $0.04. So use
   `claude-opus-5-5` at `medium` for tightly fenced briefs, and Codex
-  `gpt-6-astra` when the shape is genuinely undecided. Fable only when the
+  `gpt-6.3-astra` when the shape is genuinely undecided. Fable only when the
   user authorizes that brief (see below).
 
 ## The burst: pacing the fleet
@@ -155,7 +157,7 @@ which task cost what. Each now has a mechanism.
 
 | Audit finding | Mechanism |
 | --- | --- |
-| The routing table sent the top tier to `fable` automatically, and "came back with questions" and "go back up after amber" escalated to it | Fable is default-deny. The top tier is Codex `gpt-6-astra`. A Claude worker runs on `fable` only after the user runs `jarvis fable allow <brief>` in their own terminal: one brief, one spawn, an audit line. The escalations are gone from the docs. |
+| The routing table sent the top tier to `fable` automatically, and "came back with questions" and "go back up after amber" escalated to it | Fable is default-deny. The top tier is Codex `gpt-6.3-astra`. A Claude worker runs on `fable` only after the user runs `jarvis fable allow <brief>` in their own terminal: one brief, one spawn, an audit line. The escalations are gone from the docs. |
 | Only the literal `fable` counted as Fable, so `claude-fable-5-1`, `Fable` and `fable[1m]` skipped every check, and `--force` skipped them all | One canonical model check, run in spawn and again inside the host launch. Any alias, on any worker agent, is Fable. `--force` never passes it. |
 | Inside any session, an Agent-tool `model: "fable"`, a settings allowlist or `/model fable` reached it unguarded | A user-level `availableModels` backstop (`jarvis fable backstop --apply`, asked of the user first), a PreToolUse hook that denies a Fable subagent and a settings edit that lets Fable in, and a spawn preflight that refuses when the environment or settings would route to it |
 | The cap counted one repo's `OPEN.md`, so 11 Claude sessions across two repos didn't trip it | 4 machine-wide, 3 per checkout, 2 on Opus, counting every repo's active sessions and the user's own, claimed under a machine-wide lease so two spawns can't take one slot. `jarvis sessions` lists them. (Since December 7 every cap is `unlimited` by default and these numbers are opt-in; the counting and the lease are unchanged.) |

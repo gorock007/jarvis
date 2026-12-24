@@ -121,9 +121,13 @@ tm_ms() { perl -MTime::HiRes=time -e 'printf "%d", time() * 1000' 2>/dev/null ||
 
 run_resolve() { core_py runs resolve "$1"; } # $1 = a terminal id, maybe cut short: the run whose id it is or starts, else $1; dies when it starts several
 
-run_get() { # $1 = run, $2 = key
+run_get() { # $1 = run, $2 = key; no fork: status and doctor call it for every run there ever was
+  local l
   run_ok "$1" && [ -f "$RUNS/$1" ] || return 0
-  awk -v k="$2" 'index($0, k ": ") == 1 {print substr($0, length(k) + 3); exit}' "$RUNS/$1"
+  while IFS= read -r l || [ -n "$l" ]; do
+    case "$l" in "$2: "*) printf '%s\n' "${l#"$2: "}"; return 0 ;; esac
+  done < "$RUNS/$1"
+  return 0
 }
 
 runs_of() { core_py runs of "$1" "${2:-}"; } # $1 = brief, $2 = only runs in this state: the runs spawned from that brief, oldest first
