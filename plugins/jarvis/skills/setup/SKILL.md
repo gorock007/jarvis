@@ -305,7 +305,9 @@ version. Then run section 4's checks.
   `<!-- jarvis:end <id> -->` blocks (`AGENTS.md`, `CLAUDE.md`,
   `handoffs/JARVIS.md`, `handoffs/briefs/TEMPLATE.md`). `install.sh --upgrade`
   refreshes marked blocks, wraps unmarked old repos by anchor, and lists
-  malformed markers under "do by hand". In a judgment upgrade, keep those
+  malformed markers under "do by hand". Never write project rules inside a
+  block: the upgrade moves such a section out, or quotes its lines under "do
+  by hand" for you to put back outside. In a judgment upgrade, keep those
   markers around the Jarvis-owned sections and leave the project's text
   outside them as it is.
 - `bin/jarvis` and `bin/lib/` are one unit: every upgrade copies both, lib
