@@ -286,6 +286,13 @@ echo done
 EOF
 V handoffs/hT.md >/dev/null 2>&1; check "a check that leaves a process behind still passes" $?
 waitfor 3 gone "$(cat "$tmp/kid-L")"; check "…and what it left is stopped" $?
+brief bT <<'EOF'
+```bash verify class=light timeout=10
+[ -z "$(cat)" ]
+```
+EOF
+V handoffs/hT.md 3</dev/null 4</dev/null 5</dev/null 6</dev/null 7</dev/null 8</dev/null 9</dev/null >/dev/null 2>&1
+check "a check's stdin is empty, and a caller with many open files changes nothing" $?
 
 echo "7. a stopped or killed verifier cleans up"
 brief bS <<EOF
@@ -307,6 +314,26 @@ for sig in TERM INT HUP KILL; do
   waitfor 10 leftover; check "$sig: no worktree or attempt directory left" $?
   waitfor 10 gone "$(cat "$tmp/kid-S")"; check "$sig: the check's processes are stopped" $?
 done
+# the check is held until its group is on record: a verifier that dies before that never starts it
+python3 -I -B - "$tpl/handoffs/bin/jarvis-verify.py" "$tmp" <<'EOF'
+import importlib.util, os, sys, types
+spec = importlib.util.spec_from_file_location("jv", sys.argv[1])
+jv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(jv)
+cls = next(c for c in vars(jv).values() if isinstance(c, type) and hasattr(c, "supervise"))
+v = cls.__new__(cls)
+v.tree, v.child, v.a = sys.argv[2], None, types.SimpleNamespace(bash="/bin/bash", lock_wait=5, grace=1)
+def dies(**kv):
+    raise KeyboardInterrupt
+v.save_owner = dies
+ran = os.path.join(sys.argv[2], "ran-early")
+try:
+    v.supervise(["touch", ran], dict(os.environ), os.path.join(sys.argv[2], "gate.log"), ran, {"n": 1, "timeout": 5})
+except KeyboardInterrupt:
+    pass
+sys.exit(0 if v.child[0].wait(10) == 125 and not os.path.exists(ran) else 1)
+EOF
+check "a verifier that dies before the check is on record never starts it" $?
 alive "$outsider"; check "the outside process survived all of it" $?
 stop "$outsider"
 

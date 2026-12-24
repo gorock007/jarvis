@@ -1329,27 +1329,27 @@ class Verify:
 
     def supervise(self, argv, env, log, marker, b):
         """(exit code, ok | timeout | queue | nolease, seconds run) of one check in its own process group."""
-        # The check waits at a gate (a sh that reads one line from a pipe, then execs it) until its
+        # The check waits at a gate (a shell that reads one line from its stdin, then execs it) until its
         # group is in the owner record: a verifier killed before that (KILL can't be caught) would leave
         # its watchdog no group to stop, and the check running. If the verifier dies first, the gate
         # reads EOF and the check never starts. exec keeps the PID, so the group and start time hold.
-        gate_r, gate_w = os.pipe()
-        gate = ["/bin/sh", "-c", 'read -r _ <&%d || exit 125; exec %d<&-; exec "$@"' % (gate_r, gate_r),
+        # On stdin, not a spare descriptor: dash can't name one above 9. The check itself gets /dev/null.
+        gate = [self.a.bash, "--noprofile", "--norc", "-c", 'read -r _ || exit 125; exec "$@" </dev/null',
                 "jarvis-verify-gate"]
+        gate_r, gate_w = os.pipe()
         try:
-            with open(log, "wb") as out:
-                p = subprocess.Popen(gate + list(argv), cwd=self.tree, env=env, stdin=subprocess.DEVNULL,
-                                     stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
-                                     pass_fds=(gate_r,))
-        except BaseException:
-            os.close(gate_w)
-            raise
-        finally:
-            os.close(gate_r)
-        try:
+            try:
+                with open(log, "wb") as out:
+                    p = subprocess.Popen(gate + list(argv), cwd=self.tree, env=env, stdin=gate_r, stdout=out,
+                                         stderr=subprocess.STDOUT, start_new_session=True)
+            finally:
+                os.close(gate_r)
             self.child = (p, p.pid)
             self.save_owner(phase="check %d" % b["n"], pgid=p.pid, pgid_start=lstart_of(p.pid))
-            os.write(gate_w, b"go\n")
+            try:
+                os.write(gate_w, b"go\n")
+            except BrokenPipeError:
+                pass   # the gate was killed already: the loop below reports how it ended
         finally:
             os.close(gate_w)
         started = None
