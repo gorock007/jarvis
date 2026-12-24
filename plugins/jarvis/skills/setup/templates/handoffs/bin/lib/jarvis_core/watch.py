@@ -1961,7 +1961,8 @@ class PrLoop:
             return None
         changed = False
         if self.enabled and st["repo"] != self.repo.canon:
-            st, changed = pr_watch.new_state(self.repo.canon, keep=st), True  # a new repo starts a fresh baseline
+            # a new repo starts a fresh baseline; the PRs already open there are alerted once it's done
+            st, changed = pr_watch.new_state(self.repo.canon, keep=st, catch_up=st.get("catch_up", False) or bool(st["repo"])), True
         res = self._take()
         if res is not None:
             snap, job, items, err = res

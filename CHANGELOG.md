@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **PR polling starts with the PRs already open:** turning it on for a repo now ends its first scan with one alert naming them (`PR polling is on for …, 3 PRs already open: #7, #12, #40`). They used to be learned silently, so an open PR waited until someone touched it. A repo already being polled gets no such alert when it upgrades.
 - **`merge --check --verify` never leaves a check running:** a verifier killed in the moment between starting a check and recording its process group left that check running with nothing to stop it. The check now waits until the group is on record, and never starts if the verifier dies first.
 - **`install.sh` runs no agent CLI:** its closing `jarvis status` could start a background `agy -p /quota`, which wrote to the home folder. It no longer does.
 - **Breaking: worker worktrees are gone** (`worktree: yes`, `worktree-purpose:`, `worktree-base:`, `jarvis spawn --worktree`, `jarvis close --drop-worktree`, `jarvis merge --run`, `JARVIS_WORKTREE_DIR`, `JARVIS_WORKTREE_KEEP_DAYS`, a host's `_worktree`, `handoffs/bin/jarvis-worktree.py`, `lib/worktree.sh`). Every worker edits the shared checkout, and spawn refuses `--worktree` (or any option it doesn't know) and a brief that still says `worktree: yes`. Merge or close worktree workers before you upgrade: the old version's `jarvis doctor` lists their trees and removes them, the new one doesn't know them. A PR fix now happens in a scratch clone (`references/pr-watching.md`). `jarvis merge --check --verify` keeps its own throwaway worktree.

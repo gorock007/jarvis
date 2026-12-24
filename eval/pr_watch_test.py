@@ -492,6 +492,33 @@ class SliceTest(SliceBase):
         self.assertEqual((st["seeded"], st["scan"]), (False, None), "reseeded")
         self.assertTrue([n for n in os.listdir(self.state) if n.startswith("pr-state.json.corrupt-")], "kept aside")
 
+    def test_catch_up_on_open_prs(self):
+        self.st = pr_watch.new_state(CANON, catch_up=True)
+        self.gh.repo([pull(1), pull(2), pull(3)], comments={2: [comment(5)]})
+        with unittest.mock.patch.object(pr_watch, "SLICE_REQUESTS", 3):
+            self.assertEqual(self.slice(), ([], None))
+            self.gh.repo([pull(1), pull(3), pull(4)])  # 2 closed and 4 opened while the first scan runs
+            got = []
+            for _ in range(12):
+                self.st["next_poll_at"] = 0
+                items, err = self.slice()
+                self.assertIsNone(err)
+                self.assertTrue(self.st["seeded"] or not items, "nothing before the whole scan is done")
+                got += self.kinds(items)
+        self.assertEqual([n for n, k in got if k == "pr-waiting"], [1, 2, 3], "every PR of the baseline, once")
+        self.assertEqual([x for x in got if x[1] != "pr-waiting"], [(4, "pr-opened")], "a later one is new, not waiting")
+        self.assertFalse(self.st["catch_up"])
+
+    def test_catch_up_is_for_a_new_repo_only(self):
+        self.assertTrue(pr_watch.load_state(self.state)["catch_up"], "no state yet: polling was just turned on")
+        write(pr_watch.state_path(self.state), "{garbage")
+        self.assertFalse(pr_watch.load_state(self.state)["catch_up"], "a corrupt file: a quiet reseed")
+        self.assertTrue(pr_watch.valid_state({k: v for k, v in self.st.items() if k != "catch_up"}), "older files lack it")
+        self.assertFalse(pr_watch.valid_state(dict(self.st, catch_up="yes")))
+        self.st = pr_watch.new_state(CANON, catch_up=True)
+        self.gh.repo([])
+        self.assertEqual(self.slice(), ([], None), "no open PRs: no alert")
+
     def test_new_pr_during_seed_wakes(self):
         self.gh.repo([pull(1), pull(2)])
         with unittest.mock.patch.object(pr_watch, "SLICE_REQUESTS", 3):
@@ -1160,8 +1187,10 @@ class LoopTest(LoopBase):
     def test_seed_then_alert_then_delivery(self):
         self.gh.repo([pull(1)])
         lp = self.loop(sync=True)
-        self.assertEqual(self.tick(lp), "")
-        self.assertEqual(self.br.sends(), [], "the first poll only learns")
+        self.assertIn("woke Jarvis", self.tick(lp))
+        self.assertEqual([s[0] for s in self.br.sends()],
+                         ["[jarvis watch] PR polling is on for github.com/o/r, 1 PR already open: #1;"], "caught up, once")
+        self.br.calls.clear()
         self.assertTrue(pr_watch.load_state(self.state)["seeded"])
         self.assertEqual(stat.S_IMODE(os.stat(pr_watch.state_path(self.state)).st_mode), 0o600)
         self.assertIsNone(self.pending())
