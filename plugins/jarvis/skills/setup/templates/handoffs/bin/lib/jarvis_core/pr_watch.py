@@ -42,7 +42,6 @@ BACKOFF_CAP = 3600
 AUTH_BACKOFF = 900         # auth / forbidden / not found / no gh: at least 15 minutes
 ACTOR_TTL = 86400          # the authenticated login is revalidated once a day
 PRUNE_SEC = 30 * 86400     # closed PRs' baselines go after 30 days with nothing queued
-OWN_ID_SEC = 90 * 86400
 KINDS = ("pr-opened", "pr-updated", "pr-comment", "pr-review-comment", "pr-review")
 FAMILIES = ("issue_comments", "review_comments", "reviews")
 FAMILY_KIND = {"issue_comments": "pr-comment", "review_comments": "pr-review-comment", "reviews": "pr-review"}

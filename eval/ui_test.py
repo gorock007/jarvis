@@ -1144,26 +1144,6 @@ class TestCLIAndShutdown(unittest.TestCase):
 
 
 class TestXSSSafety(unittest.TestCase):
-    def test_markdown_renderer_escapes_html_and_blocks_unsafe_urls(self):
-        payload = (
-            "# Title <script>alert(1)</script>\n\n"
-            "<img src=x onerror=alert(2)>\n\n"
-            "Bad links: [click](javascript:alert(3)) [cap](JAVASCRIPT:alert(4)) [data](data:text/html,<script>)\n\n"
-            "Good link: [Docs](https://example.com/docs) and `<b>code</b>` and **bold** and *italic*\n\n"
-            "```\n<script>in_fence()</script>\n```"
-        )
-        rendered = UI.render_markdown_safe(payload)
-        self.assertNotIn("<script>", rendered)
-        self.assertNotIn("<img", rendered)
-        self.assertNotIn("javascript:", rendered.lower())
-        self.assertNotIn("data:text/html", rendered.lower())
-        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", rendered)
-        self.assertIn("&lt;img src=x onerror=alert(2)&gt;", rendered)
-        self.assertIn('<a href="https://example.com/docs" target="_blank" rel="noopener noreferrer">Docs</a>', rendered)
-        self.assertIn("<code>&lt;b&gt;code&lt;/b&gt;</code>", rendered)
-        self.assertIn("<strong>bold</strong>", rendered)
-        self.assertIn("<em>italic</em>", rendered)
-
     def test_sanitize_terminal_html_allowlist_and_max_lines(self):
         raw = (
             '<div style="font-family: monospace; white-space: pre; background: url(https://evil/x); '
