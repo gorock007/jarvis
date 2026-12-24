@@ -201,7 +201,9 @@ Codex worker starts, so Codex's first-run "Trust this folder?" prompt doesn't
 hold it. So when there's nothing to decide, update `OPEN.md` and
 stop.
 With `JARVIS_PR_POLL_MIN` set, it also wakes you for GitHub PR activity: on a
-`PR …` alert, follow `references/pr-watching.md`.
+`PR …` alert, follow `references/pr-watching.md`. When the user says
+`ship 12`, run `handoffs/bin/jarvis pr ship 12`: it lands the commit you
+reviewed or refuses.
 
 **On headless** (`Jarvis session: external`) nothing can type into your
 session: the watcher can't wake or `/clear` you, and keeps its alerts.
