@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **PR polling watches checks:** one alert when an open PR's checks finish (`checks passed`, `checks FAILED`, or `checks need approval to run`), on GitHub Actions, other check apps and commit statuses. `JARVIS_PR_CHECKS=0` turns it off. A fine-grained gh token needs Checks and Commit statuses, read-only; without them the rest of PR polling works as before.
 - **PR polling starts with the PRs already open:** turning it on for a repo now ends its first scan with one alert naming them (`PR polling is on for …, 3 PRs already open: #7, #12, #40`). They used to be learned silently, so an open PR waited until someone touched it. A repo already being polled gets no such alert when it upgrades.
 - **`merge --check --verify` never leaves a check running:** a verifier killed in the moment between starting a check and recording its process group left that check running with nothing to stop it. The check now waits until the group is on record, and never starts if the verifier dies first.
 - **`install.sh` runs no agent CLI:** its closing `jarvis status` could start a background `agy -p /quota`, which wrote to the home folder. It no longer does.

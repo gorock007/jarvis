@@ -15,6 +15,7 @@ import string
 from jarvis_core import fsutil, pr_watch, records, textio
 
 META = "pr_meta"
+_CHECKS = {"PASSED": "checks passed", "FAILED": "checks FAILED", "NEEDS_APPROVAL": "checks need approval to run"}
 _LABEL = {"pr-comment": "comments", "pr-review-comment": "review comments"}
 WAITING_SHOWN = 20  # PR numbers named in one "already open" line; the rest are counted
 _ORDER = {k: i for i, k in enumerate(pr_watch.KINDS)}
@@ -118,6 +119,8 @@ def summaries(items):
             text = "%s opened (head %s)" % (pr, head)
         elif kind == "pr-updated":
             text = "%s updated (head %s, rev %s)" % (pr, head, rev)
+        elif kind == "pr-checks":
+            text = "%s %s (head %s)" % (pr, _CHECKS.get(g.get("state"), "checks finished"), head)
         elif kind == "pr-review":
             text = "%s review %s (id %d, rev %s)" % (pr, g.get("state") or "SUBMITTED", g["object_id"], rev)
             if g["count"] > 1:

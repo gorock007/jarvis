@@ -1,7 +1,7 @@
 # PR watching — GitHub pull requests in `jarvis watch`
 
 `jarvis watch` can poll GitHub for this repo's open pull requests, their
-comments and their reviews. It adds what changed to the alerts it wakes
+comments, reviews and checks. It adds what changed to the alerts it wakes
 Jarvis with. No model runs to poll. Polling is read-only: nothing is posted,
 pushed or merged, and no PR code is fetched or run. It is off by default.
 
@@ -33,6 +33,7 @@ or for a fork's upstream: the watcher never guesses the upstream.
 | `JARVIS_PR_WARM_SEC` | `60` | 0–3600. PR alerts' batch window while Jarvis's idle time is known and under `JARVIS_IDLE_MIN`. |
 | `JARVIS_PR_COLD_SEC` | `600` | 0–86400, and at least the warm value. The window while Jarvis is idle longer, or its idle time is unknown. |
 | `JARVIS_PR_AMBER_MIN` | `30` | 1–1440. In amber, PR-only alerts wait at least this long after the first one. |
+| `JARVIS_PR_CHECKS` | `1` | `0` stops the poller looking at checks. |
 | `JARVIS_PR_IGNORE_AUTHORS` | empty | GitHub logins, space-separated, matched in any case. Their comments and reviews never wake Jarvis. |
 
 A bad value turns polling off and says why once, in the watcher's terminal
@@ -46,9 +47,10 @@ login there hides their real comments too. No bot is ignored by default.
 
 The watcher calls `gh api` with gh's own login. It never logs in, prompts,
 or reads or prints a token. The login needs read access to the repo's pull
-requests: with a fine-grained token, Metadata and Pull requests, both
-read-only; with a classic token, `repo` for a private repo. It also reads
-`user` once a day, to learn the login it runs as. Posting reviews or pushing
+requests: with a fine-grained token, Metadata, Pull requests, Checks and
+Commit statuses, all read-only (the last two only for the checks alerts);
+with a classic token, `repo` for a private repo. It also reads `user` once a
+day, to learn the login it runs as. Posting reviews or pushing
 fixes needs more than this, and polling never does either.
 
 If gh isn't logged in, the watcher records `auth` and tries again after at
@@ -57,7 +59,7 @@ the user to.
 
 ## What wakes Jarvis
 
-Six kinds of alert, each one line in the batch:
+Seven kinds of alert, each one line in the batch:
 
 ```text
 PR polling is on for github.com/octo/app, 3 PRs already open: #7, #12, #40;
@@ -66,6 +68,7 @@ PR github.com/octo/app#42 updated (head abcdef123456, rev 12ab34cd);
 PR github.com/octo/app#42 comments: 3 changes (latest id 123, rev 12ab34cd);
 PR github.com/octo/app#42 review comments: 2 changes (latest id 456, rev 12ab34cd);
 PR github.com/octo/app#42 review CHANGES_REQUESTED (id 789, rev 12ab34cd);
+PR github.com/octo/app#42 checks FAILED (head abcdef123456);
 ```
 
 The lines hold ids and hashes only. PR titles, bodies and comments never
@@ -82,6 +85,12 @@ reach your prompt through the watcher.
 - **comments**, **review comments**, **reviews**: new or edited ones. A
   pending review counts once it's submitted. A deleted comment wakes
   nothing.
+- **checks**: a PR's checks finished: `checks passed`, `checks FAILED`, or
+  `checks need approval to run` (GitHub holds an outside contributor's
+  workflows until a maintainer allows them; read the diff first). One alert
+  per result, after the last check ends, so a re-run that turns green is a
+  second one. A cancelled check counts as failed. A PR with no checks gets no
+  alert, and no checks is never a pass.
 - A PR's `updated_at` changing alone wakes nothing. Nor does a PR closing or
   merging.
 - Draft PRs are watched too. Never merge a draft.
@@ -100,6 +109,15 @@ PR's comments and reviews only when the PR's `updated_at` or head moved.
 GitHub doesn't promise that every comment or review edit moves `updated_at`.
 A PR opened and closed between two polls is never seen. This is not a
 lossless event stream.
+
+**Checks are watched for a while, not for ever.** For each head the poller
+looks until 15 minutes after they pass, for a day while they are unfinished
+or failed, and for 30 minutes when there are none. A re-run after that isn't
+seen. A PR that was open before polling started gets a checks alert only if
+its checks were still running at the first look. If gh's login can't read
+checks, `jarvis status` says so and the poller asks again a day later; the
+rest of PR polling goes on. An alert says how the checks stood then: look
+again (`gh pr checks <N>`) before you act on it.
 
 **The poll interval is a lower bound.** Each poll does at most 20 requests in
 8 seconds, then saves its place. A repo with many PRs takes several polls to

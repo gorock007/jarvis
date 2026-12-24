@@ -2083,6 +2083,9 @@ def pr_status(ctx):
         print("PR polling: every %d min · %s · %s · last success %s · next poll %s%s"
               % (conf.poll_min, st["repo"], phase, hm(st.get("last_success_at")), hm(nxt) if nxt > _now() else "due",
                  " · error: %s since %s" % (err, hm(st.get("last_error_at"))) if err else ""))
+        if conf.checks and st.get("checks_off", 0) > _now():
+            print("PR checks: gh's login can't read this repo's checks; next try %s"
+                  % time.strftime("%Y-%m-%d %H:%M", time.localtime(st["checks_off"])))
     p = watch_pending.read(ctx.state)
     if p is not None and p.bad:
         print("PR alerts: watch.pending's PR metadata is unreadable: held until jarvis watch --ack %s" % pending_token(ctx.state))
