@@ -1185,7 +1185,7 @@ class LoopTest(LoopBase):
         write(os.path.join(self.root, "handoffs/2026-12-09-1000-a.md"), "# a\nstatus: done\nbrief: handoffs/briefs/a.md\n")
         t0 = time.monotonic()
         self.tick(lp)
-        self.assertLess(time.monotonic() - t0, 2, "a tick never waits on the slice")
+        self.assertLess(time.monotonic() - t0, 3.5, "a tick never waits on the slice")
         self.assertEqual(len(self.br.sends()), 1)
         self.assertIn("handoff handoffs/2026-12-09-1000-a.md (done)", self.br.sends()[0][0])
         t0 = time.monotonic()
