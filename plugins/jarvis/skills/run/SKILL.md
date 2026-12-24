@@ -15,7 +15,9 @@ Reference files next to this skill. Read them when you need the detail:
   launches, adding hosts/agents, raw host commands, `jarvis lead`, lead
   handover, and `jarvis ui`. Reading from `handoffs/skills/jarvis-run/` works
   the same (references relative to it).
-- `references/model-routing.md`: routing table, Fable rule, usage bands, caps.
+- `references/model-routing.md`: routing table, Fable rule, usage bands.
+- `references/routing-details.md`: how Fable is authorized, the tier map, caps
+  and usage readings work; only when one of those comes up.
 - `references/handoffs.md`: brief/handoff formats and review checklist.
 - `references/efficiency.md`: measured usage costs and loop efficiency rules.
 - `references/lifecycle.md`: close/reap, run registry, worker budgets, respawn
@@ -154,18 +156,11 @@ handoffs/bin/jarvis spawn handoffs/briefs/<file>.md --after handoffs/merged/<pre
   use instead; `--force` can pass that one. Likewise, a fresh red Gemini
   5h or 7d quota refuses `worker: agy` and names Codex (`--force` passes it,
   logged). See `model-routing.md`.
-- **The caps.** They are `unlimited` by default, so Opus and the other
-  Claude models can be used fully; `jarvis.conf` opts into any of them with a
-  whole number. A cap that is set refuses a Claude worker that would pass the
-  machine-wide cap (Jarvis sessions not counted), this checkout's (Jarvis
-  included) or the Opus-worker cap (Jarvis doesn't count), counting every
-  repo's sessions and the user's own; the amber and red ones apply in their
-  band. The refusal names the live limits and who holds each slot, and
-  `jarvis sessions` shows them any time (`— uncapped` when none is set); go
-  by those. Queue the brief under **To-do**, or route it to OpenCode or Codex
-  if it passes their tests. Don't `--force` past a cap to go faster. With no
-  caps, the band is what guards the 5-hour window: watch it before fanning
-  out, since parallel Claude sessions can burn a day's usage in one window.
+- **The caps.** `unlimited` unless `jarvis.conf` sets one. A refusal names the
+  limit and who holds each slot: queue the brief under **To-do**, or route it
+  to an agent whose test it passes. With no caps, the band is what guards the
+  5-hour window: watch it before fanning out, since parallel Claude sessions
+  can burn a day's usage in one window.
 - **The respawn gate.** A brief whose run hit its budget, or that has used
   its attempts, is refused until you sharpen or split it and respawn with
   `--after <its latest handoff>`. See `references/lifecycle.md`.
@@ -250,7 +245,7 @@ when a worker needs you. Then act on what it shows:
   `--force` a respawn to dodge a budget.
 - **Band tightened to amber or red while workers run**: nothing happens to
   them. New spawns follow the band's caps, if any are set, and red's routing. Move a worker to a cheaper tier
-  only if the user asks, as `references/model-routing.md` describes.
+  only if the user asks, as `references/routing-details.md` describes.
 - **"left running by closed workers"**: processes a finished worker started
   are still going. Stop them with `handoffs/bin/jarvis leftovers <brief>
   --stop`, unless the worker's handoff explains why one must stay up; ask the
@@ -283,7 +278,7 @@ list is the contract.
    `handoffs/bin/jarvis lessons select --audience review --paths-from <file
    holding the handoff's file list>` and weigh what it prints. If the diff is
    big, have the `diff-reviewer` subagent summarise it. Run the targeted
-   checks from `CLAUDE.md` yourself if the handoff's **Checks run** is thin.
+   checks from `AGENTS.md` yourself if the handoff's **Checks run** is thin.
    **The merge gate:** the heavy suites (Docker, e2e, the full suite) run once,
    by you, for the integration candidate: after merging a wave, or before
    merging a handoff that touches what they cover. Run them through the
