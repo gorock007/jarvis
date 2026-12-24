@@ -156,6 +156,14 @@ need jq
     st | grep -q '^lessons: '; [ $? != 0 ]; check "status: no lessons hint with 9 merged handoffs" $?
     printf '# t\nstatus: done\n' > handoffs/merged/zz-lessons-10.md
     st | grep -qx 'lessons: 10 handoffs since the last pass — jarvis lessons propose'; check "status: the lessons hint at 10 merged handoffs" $?
+    mv handoffs/bin/jarvis-lessons.py "$tmp/lessons.real"; echo 'raise SystemExit(1)' > handoffs/bin/jarvis-lessons.py
+    st | grep -qx 'lessons: 10 handoffs since the last pass — jarvis lessons propose'; check "…kept, without reading every handoff again, while nothing changed" $?
+    mv "$tmp/lessons.real" handoffs/bin/jarvis-lessons.py; rm -f handoffs/merged/zz-lessons-10.md
+    st | grep -q '^lessons: '; [ $? != 0 ]; check "…and worked out again once the merged handoffs change" $?
+    mv handoffs/bin/jarvis-lessons.py "$tmp/lessons.real"; printf '%s\n' 'import sys' 'sys.exit("lessons: too much evidence")' > handoffs/bin/jarvis-lessons.py
+    printf '# t\nstatus: done\n' > handoffs/merged/zz-lessons-10.md
+    st | grep -qx "lessons: can't be checked (too much evidence) — jarvis lessons status"; check "…and a lessons check that fails says so" $?
+    mv "$tmp/lessons.real" handoffs/bin/jarvis-lessons.py
     rm -f handoffs/merged/zz-lessons-*.md; rm -rf handoffs/.jarvis/lessons
 
     # handoffs/LESSONS.md and Ultron's NOTES.md are not handoffs: status doesn't name them, watch raises no event

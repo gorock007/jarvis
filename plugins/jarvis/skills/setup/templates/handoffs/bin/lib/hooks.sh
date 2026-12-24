@@ -680,7 +680,7 @@ EOF
 # done, telemetry's tap.observed: when it came, whether it had a window, and whether it was
 # saved (no-window; failed: parse, write, dependency). Never what it was handed.
 cmd_statusline() {
-  local in cmd line rx rc=0 vw=false st=no-window ec=""
+  local in cmd line rx last rc=0 vw=false st=no-window ec=""
   in=$(cat); rx=$(tm_ms)
   if have jq; then
     line=$(printf '%s' "$in" | jq -c --argjson ts "$(now)" 'select(.rate_limits.five_hour) | .rate_limits + {ts: $ts}' 2>/dev/null) || rc=$?
@@ -702,6 +702,14 @@ cmd_statusline() {
   elif have jq; then printf '%s' "$in" | jq -r '"\(.model.display_name // "") · 5h \(.rate_limits.five_hour.used_percentage // "?" | tostring | .[0:4])%"'
   fi
   exec >/dev/null   # the statusline is done: Claude Code needn't wait on the ledger
+  # a saved reading speaks for itself (usage.json's ts), and Claude Code redraws many times a
+  # minute: one row a minute is enough. Every failed or empty one is still recorded.
+  if [ "$st" = saved ]; then
+    read -r last 2>/dev/null < "$STATE/tap.stamp" || last=""
+    case "$last" in ""|*[!0-9]*) ;; *) [ $((rx - last)) -ge 60000 ] || [ "$rx" -lt "$last" ] || return 0 ;; esac
+    printf '%s\n' "$rx" 2>/dev/null > "$STATE/tap.stamp"
+  else rm -f "$STATE/tap.stamp"
+  fi
   tm_json s:event tap.observed s:source statusline s:agent claude n:observed_at_ms "$rx" \
     j:tap "{\"received_at_ms\":$rx,\"valid_window\":$vw,\"save_status\":\"$st\"${ec:+,\"error_code\":\"$ec\"}}" | telemetry_emit
 }

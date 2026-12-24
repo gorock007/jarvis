@@ -518,16 +518,23 @@ EOF
   echo "made $OPEN"
 }
 
-lessons_hint() { # one line when 10+ merged handoffs are unread by the lessons pass, or a lesson has expired; silent otherwise
-  local out n
+lessons_hint() { # one line when 10+ merged handoffs are unread by the lessons pass, a lesson has expired or the check fails; silent otherwise
+  local out n key line="" c="$STATE/lessons-hint"
   command -v python3 >/dev/null 2>&1 && [ -f "$BIN/jarvis-lessons.py" ] || return 0
-  out=$(python3 -I "$BIN/jarvis-lessons.py" status 2>/dev/null) || return 0
+  # it reads every merged handoff, so the answer is kept until one of these changes: the day
+  # (an entry can expire), the merged handoffs, LESSONS.md or the lessons pass's own state
+  key=$( { date +%F; ls -lR "$H/merged" "$H/LESSONS.md" "$STATE/lessons"; } 2>/dev/null | cksum)
+  if [ -f "$c" ] && [ "$(sed -n 1p "$c")" = "$key" ]; then sed -n 2p "$c"; return 0; fi
+  out=$(python3 -I "$BIN/jarvis-lessons.py" status 2>&1) \
+    || { line="lessons: can't be checked (${out##*lessons: }) — jarvis lessons status"; line=$(printf '%s' "$line" | tr '\n' ' '); out=""; }
   n=$(printf '%s' "$out" | sed -n 's/.*"new_handoffs":\([0-9][0-9]*\).*/\1/p')
   if [ "${n:-0}" -ge 10 ]; then
-    printf 'lessons: %s handoffs since the last pass — jarvis lessons propose\n' "$n"
+    line="lessons: $n handoffs since the last pass — jarvis lessons propose"
   elif printf '%s' "$out" | grep -q '"expired_ids":\["'; then
-    printf 'lessons: an entry has expired — jarvis lessons propose\n'
+    line="lessons: an entry has expired — jarvis lessons propose"
   fi
+  [ -d "$STATE" ] && printf '%s\n' "$key" ${line:+"$line"} 2>/dev/null > "$c.$$" && mv -f "$c.$$" "$c"
+  [ -z "$line" ] || printf '%s\n' "$line"
   return 0
 }
 
