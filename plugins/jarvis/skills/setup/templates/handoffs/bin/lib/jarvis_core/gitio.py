@@ -1,5 +1,5 @@
-"""git, as merge runs it. Every call names its checkout (cwd, never the process's own, so a
-merge in a worktree can come later), passes argv as a list and puts paths after `--`.
+"""git, as merge runs it. Every call names its checkout (cwd, never the process's own),
+passes argv as a list and puts paths after `--`.
 Paths given as pathspecs carry :(literal), so a `*`, `?` or leading `:` in a file name is that
 name and nothing else. Output is decoded with surrogateescape: any byte in a name round-trips."""
 import os

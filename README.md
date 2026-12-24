@@ -122,10 +122,9 @@ what it did. When the workers finish, it reviews their work, commits it, and
 tells you what to check. Claude session caps are `unlimited` by default (opt
 into numeric limits in `handoffs/jarvis.conf`); if you set a cap and
 `jarvis spawn` refuses a worker, it names who holds each slot — see the
-[FAQ entry](docs/faq.md). Briefs can also opt into an isolated git worktree
-(`worktree: yes` or `jarvis spawn --worktree`), and `jarvis status`,
-`jarvis band` and `jarvis usage` report provider advisories and unified
-multi-CLI activity across Claude, Codex, OpenCode and agy.
+[FAQ entry](docs/faq.md). `jarvis status`, `jarvis band` and `jarvis usage`
+report provider advisories and unified multi-CLI activity across Claude,
+Codex, OpenCode and agy.
 
 On Superset, Araniko, Rex or headless, the start command differs: see
 [docs/hosts.md](docs/hosts.md).
