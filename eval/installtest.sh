@@ -14,6 +14,7 @@ here=$(cd "$(dirname "$0")" && pwd -P)
 root=$(cd "$here/.." && pwd -P)
 INST="$root/plugins/jarvis/install.sh"
 TPL="$root/plugins/jarvis/skills/setup/templates"
+SHIPPED="$root/plugins/jarvis/skills/setup/shipped-lines.txt"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/jarvis-installtest.XXXXXX")
 tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
@@ -434,7 +435,7 @@ swap_para "$tmp/agents.before" "This repo runs the Jarvis workflow." "$(blk "$TP
 unmark "$R/AGENTS.md" | cmp -s "$tmp/agents.before" -; check "…and nothing else in it changed but the marker lines" $?
 same_blocks AGENTS.md agents-role agents-budget-lock && same_blocks CLAUDE.md claude-lead-note \
   && same_blocks handoffs/JARVIS.md jarvis-merge-gate jarvis-team-mode jarvis-loop jarvis-budget-rules; check "every block of AGENTS.md, CLAUDE.md and JARVIS.md is the template's now, between its markers" $?
-said "\"## The loop\" section is the template's now" && said "\"## Budget rules\" section is the template's now"; check "…and the two replaced JARVIS.md sections are named, to check in git diff" $?
+said "\"## The loop\" section is the template's now" && said "\"## Budget rules\" section is the template's now"; check "…and the two replaced JARVIS.md sections are named" $?
 awk '/then run `handoffs\/bin\/jarvis start`\.$/ { getline; exit !/^  <!-- jarvis:begin claude-lead-note -->$/ } END { }' "$R/CLAUDE.md" && same_blocks CLAUDE.md claude-lead-note; check "CLAUDE.md: the non-Claude-lead sentence after jarvis start, in its block" $?
 awk '/\*\*Jarvis on another agent\*\*/ { p = NR } /^## Budget rules/ { b = NR } END { exit !(p && b && p < b) }' "$R/handoffs/JARVIS.md"; check "JARVIS.md: the Jarvis-on-another-agent paragraph, before ## Budget rules" $?
 [ -z "$(cd "$R" && git diff --stat -- handoffs/briefs/TEMPLATE.md)" ] && hand_list | grep -q 'handoffs/briefs/TEMPLATE.md differs'; check "an older brief template: kept, and listed to do by hand" $?
@@ -688,11 +689,49 @@ commit "edited inside the blocks"; inst "$F" --upgrade
 r=0; for f in AGENTS.md CLAUDE.md handoffs/JARVIS.md handoffs/briefs/TEMPLATE.md; do cmp -s "$tmp/want/${f##*/}" "$R/$f" || { echo "    $f"; r=1; }; done
 [ $RC = 0 ] && [ $r = 0 ]; check "--upgrade: every block the template's again; the project's text above, between and below them byte for byte" $?
 [ "$(changed_list)" = "$(printf '%s\n' AGENTS.md CLAUDE.md handoffs/JARVIS.md handoffs/briefs/TEMPLATE.md | LC_ALL=C sort)" ] \
-  && [ "$(changed_list)" = "$(git_list)" ] && hand_list | grep -qx -- '- nothing'; check "…exactly those four files changed, nothing to do by hand" $?
+  && [ "$(changed_list)" = "$(git_list)" ]; check "…exactly those four files changed" $?
+[ "$(hand_list | grep -c "^- .*: these lines aren't Jarvis's")" = 4 ] && [ "$(hand_list | grep -c '^      .*EDITED')" = 7 ] && [ "$(hand_list | grep -c '^      ')" = 8 ] \
+  && hand_list | grep -q '^      .*Fable is on'; check "…and the eight edited lines it put back, only those, quoted to do by hand" $?
 commit "synced"; before=$(sums); inst "$F" --upgrade
 [ $RC = 0 ] && said "changed: nothing" && [ "$(sums)" = "$before" ] && hand_list | grep -qx -- '- nothing'; check "…and a second run is a no-op" $?
 
+# the project's own text written inside a block: a section above "## The loop", one in the middle holding a
+# code block and one of Jarvis's lines, one stray line; and a line Jarvis shipped once and dropped since
+newrepo "Makefile=test:"; inst "$F" --yes --host tmux; commit "fresh"; cp "$R/handoffs/JARVIS.md" "$tmp/j.fresh"
+printf '## Our releases\n\nNothing goes live without the owner.\n\n1. Ask.\n   Then wait.\n' > "$tmp/own1"
+printf '### Our suites\n\n```bash\n## not a heading\nmake ours\nhandoffs/bin/jarvis start\n```\n\nWhen `status` or `start` ends with a `doctor:` line, act on it: run\nours first.\n\n```bash\nmake last\n```\n' > "$tmp/own2"
+old=$(awk 'NR == FNR { t[$0] = 1; next } /^- \*\*Cap:\*\*/ && !($0 in t) { print; exit }' "$TPL/handoffs/JARVIS.md" "$SHIPPED")
+A="$tmp/own1" B="$tmp/own2" OLD=$old awk '
+  function put(f,   l) { while ((getline l < f) > 0) print l; close(f) }
+  /^## The loop/ { put(ENVIRON["A"]); print "" } { print }
+  /^lost things\. Details:/ { print ""; put(ENVIRON["B"]) }
+  /^## Budget rules/ { print ""; print ENVIRON["OLD"]; print "- **Ours:** never on a Friday." }' "$tmp/j.fresh" > "$R/handoffs/JARVIS.md"
+[ -n "$old" ] && [ "$(grep -c 'Our \|never on a Friday' "$R/handoffs/JARVIS.md")" = 3 ]; check "the fixture: three texts of the project's inside Jarvis's blocks, one old line of Jarvis's" $?
+commit "our text inside the blocks"; inst "$F" --upgrade
+[ $RC = 0 ] && same_blocks handoffs/JARVIS.md jarvis-merge-gate jarvis-team-mode jarvis-loop jarvis-budget-rules; check "--upgrade: the blocks are the template's again" $?
+A="$tmp/own1" B="$tmp/own2" awk '
+  function put(f,   l) { while ((getline l < f) > 0) print l; close(f) }
+  /^<!-- jarvis:begin jarvis-loop -->$/ { put(ENVIRON["A"]); print "" } { print }
+  /^<!-- jarvis:end jarvis-loop -->$/ { print ""; put(ENVIRON["B"]) }' "$tmp/j.fresh" | cmp -s - "$R/handoffs/JARVIS.md"; check "…the project's sections kept whole: the first just above the block, the other just below it" $?
+said 'your own text from "## Our releases" on was inside'; check "…and it says so" $?
+[ "$(hand_list | grep '^      ')" = "      - **Ours:** never on a Friday." ]; check "…the stray line quoted to do by hand; Jarvis's own old line isn't" $?
+commit "moved out"; before=$(sums); inst "$F" --upgrade
+[ $RC = 0 ] && said "changed: nothing" && [ "$(sums)" = "$before" ] && hand_list | grep -qx -- '- nothing'; check "…and a second run is a no-op" $?
+# the same in a repo with no markers yet, whose sections are found by their headings
+newrepo "Makefile=test:"; inst "$F" --yes --host tmux; strip_marks handoffs/JARVIS.md
+grep -v '^## not a heading' "$tmp/own2" > "$tmp/a" && cp "$tmp/a" "$tmp/own2"
+B="$tmp/own2" awk '{ print } /^lost things\. Details:/ { print ""; while ((getline l < ENVIRON["B"]) > 0) print l } /^- \*\*The merge gate/ { print "  Ours: never on a Friday." }' "$R/handoffs/JARVIS.md" > "$tmp/a" && cp "$tmp/a" "$R/handoffs/JARVIS.md"
+commit "no markers, our text"; inst "$F" --upgrade
+[ $RC = 0 ] && same_blocks handoffs/JARVIS.md jarvis-loop jarvis-merge-gate && [ "$(sed -n '/^<!-- jarvis:end jarvis-loop -->$/,/^<!-- jarvis:begin/p' "$R/handoffs/JARVIS.md" | sed '1,2d;$d' | sed '$d')" = "$(cat "$tmp/own2")" ] \
+  && [ "$(hand_list | grep '^      ')" = "      Ours: never on a Friday." ]; check "a repo without markers: the project's section kept, its stray line quoted" $?
+# the record those tell Jarvis's lines from: complete, or an old line of Jarvis's would be taken for the project's
+for f in AGENTS.md CLAUDE.md handoffs/JARVIS.md handoffs/briefs/TEMPLATE.md; do unmark "$TPL/$f"; done | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '{{' | grep . \
+  | grep -vxF -f "$SHIPPED" > "$tmp/unlisted"
+[ ! -s "$tmp/unlisted" ] || { echo "    append these to plugins/jarvis/skills/setup/shipped-lines.txt:"; sed 's/^/    /' "$tmp/unlisted"; }
+[ ! -s "$tmp/unlisted" ]; check "shipped-lines.txt has every line of the managed files' templates" $?
+
 # malformed markers: an unclosed begin, a duplicate begin, an end before its begin
+newrepo "Makefile=test:"; inst "$F" --yes --host tmux; commit "fresh"
 awk '!/^<!-- jarvis:end jarvis-team-mode -->$/' "$R/handoffs/JARVIS.md" > "$tmp/a" && cp "$tmp/a" "$R/handoffs/JARVIS.md"
 edit handoffs/JARVIS.md 'your notes file is' 'EDITED'
 awk '{ print } /^<!-- jarvis:begin agents-role -->$/ { print }' "$R/AGENTS.md" > "$tmp/a" && cp "$tmp/a" "$R/AGENTS.md"

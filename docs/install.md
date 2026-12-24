@@ -109,10 +109,12 @@ The Jarvis-owned sections of `AGENTS.md`, `CLAUDE.md`, `handoffs/JARVIS.md` and
 `handoffs/briefs/TEMPLATE.md` sit between `<!-- jarvis:begin <id> -->` and
 `<!-- jarvis:end <id> -->` lines (eight blocks in all). `--upgrade` makes each
 marked block match the template and leaves everything outside the markers
-alone, so keep your own text outside them. In a repo without markers it
-wraps the old sections by anchor; `## The loop` and `## Budget rules` in
-`JARVIS.md` are replaced whole and named in the summary, so check them with
-`git diff`. A file with malformed markers (unclosed, duplicate, or end before
+alone, so keep your own text outside them. Text of yours that ended up inside
+a block isn't lost: a section with a heading of its own moves, unchanged, to
+just outside the block, and any other line that isn't Jarvis's is quoted under
+"do by hand". In a repo without markers it wraps the old sections by anchor;
+`## The loop` and `## Budget rules` in `JARVIS.md` are replaced whole, with the
+same care for your text, and named in the summary. A file with malformed markers (unclosed, duplicate, or end before
 begin), or a customized `TEMPLATE.md` with no markers, is left untouched and
 listed under "do by hand".
 
