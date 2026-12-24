@@ -234,9 +234,8 @@ alone. It moves no worker to headless.
 ## 13. Upgrading a repo set up with jarvis 1.3
 
 This release adds local telemetry, provider advisories and the multi-CLI
-usage report, opt-in worker worktrees, the Rex host and the Python 3.9+
-core. It also changes two defaults: the Claude session caps now default to
-unlimited (a repo keeps any numeric caps already in `handoffs/jarvis.conf`
+usage report, the Rex host and the Python 3.9+ core. It also changes two
+defaults: the Claude session caps now default to unlimited (a repo keeps any numeric caps already in `handoffs/jarvis.conf`
 until they are changed to `unlimited`), and `JARVIS_BUDGET_CTX` is now
 600000 (was 300000).
 
@@ -244,11 +243,9 @@ until they are changed to `unlimited`), and `JARVIS_BUDGET_CTX` is now
    `telemetry.sh` and the Python 3.9+ `jarvis_core/`), then copy
    `handoffs/bin/jarvis`, `handoffs/bin/jarvis-telemetry.py`,
    `handoffs/bin/jarvis-provider.py`, `handoffs/bin/jarvis-usage.py`,
-   `handoffs/bin/cc_usage_audit.py`, `handoffs/bin/jarvis-worktree.py`,
-   `handoffs/bin/jarvis-headless.py` and `handoffs/bin/lead-opencode.mjs`
-   (both updated in 1.4.0). The three new helpers run as `python3 -I -B`,
-   no `chmod`; `jarvis-worktree.py`, `jarvis-headless.py` and `jarvis` stay
-   executable.
+   `handoffs/bin/cc_usage_audit.py`, `handoffs/bin/jarvis-headless.py` and
+   `handoffs/bin/lead-opencode.mjs` (both updated in 1.4.0). The three new helpers run as `python3 -I -B`,
+   no `chmod`; `jarvis-headless.py` and `jarvis` stay executable.
 2. Copy `skills/run/SKILL.md` and `skills/run/references/` to
    `handoffs/skills/jarvis-run/` when the repo has that copy.
 3. Set `JARVIS_PLUGIN_VERSION` (section 3).
@@ -299,6 +296,19 @@ can't reach, such as a landing page or docs that no test reads.
    `handoffs/bin/jarvis ui --stop` first, then delete
    `handoffs/bin/jarvis-ui.py` and any `JARVIS_UI` line in
    `handoffs/jarvis.conf`. `install.sh --upgrade` deletes the file itself.
+
+3. Worker worktrees (`worktree: yes`, `spawn --worktree`) are gone. **Before
+   upgrading**, merge or close every worker that has one: the old version's
+   `handoffs/bin/jarvis doctor` lists the trees, and `doctor --apply` removes
+   the finished ones. It keeps a closed run's tree for
+   `JARVIS_WORKTREE_KEEP_DAYS`; `jarvis close <terminal> --drop-worktree`
+   removes that one now and saves its changes as a patch. The new version
+   doesn't know the trees. Then delete `handoffs/bin/jarvis-worktree.py`
+   (`install.sh --upgrade` does), any `JARVIS_WORKTREE_*` line in
+   `handoffs/jarvis.conf`, the `worktree` lines in
+   `handoffs/briefs/TEMPLATE.md` and in briefs still to be spawned (spawn
+   refuses `worktree: yes`), and the "If your prompt says you work in a
+   worktree" rule in `AGENTS.md`.
 
 Step 1 is always by hand: the **Checks** rule holds the project's own
 commands, so it sits outside the `jarvis:begin`/`jarvis:end` blocks and

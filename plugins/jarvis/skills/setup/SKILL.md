@@ -185,7 +185,7 @@ Then:
   needs no `chmod`, and `handoffs/bin/jarvis-verify.py`,
   `handoffs/bin/jarvis-scope.py`, `handoffs/bin/jarvis-telemetry.py`,
   `handoffs/bin/jarvis-provider.py` and `handoffs/bin/jarvis-usage.py`,
-  which run through `python3 -I -B` and need no `chmod`, and so do `jarvis-lessons.py` and `lessons-prompt.txt`), and `chmod +x handoffs/bin/jarvis handoffs/bin/jarvis-lock.pl handoffs/bin/jarvis-headless.py handoffs/bin/jarvis-worktree.py handoffs/bin/jev.sh`.
+  which run through `python3 -I -B` and need no `chmod`, and so do `jarvis-lessons.py` and `lessons-prompt.txt`), and `chmod +x handoffs/bin/jarvis handoffs/bin/jarvis-lock.pl handoffs/bin/jarvis-headless.py handoffs/bin/jev.sh`.
   Skip `jev.sh` if the user said no to Jev. This also brings
   `handoffs/bin/lead-opencode.mjs`, the OpenCode lead's plugin.
 - Copy this plugin's `skills/run/SKILL.md` and `skills/run/references/` to

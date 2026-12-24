@@ -473,7 +473,9 @@ $running"
     cp -p "$f" "$UN/handoffs/bin/${f##*/}" || die "can't stage handoffs/bin/${f##*/}"
   done
   # helpers a release retired
-  [ ! -f handoffs/bin/jarvis-ui.py ] || echo handoffs/bin/jarvis-ui.py >> "$UDEL"
+  for f in jarvis-ui.py jarvis-worktree.py; do
+    [ ! -f "handoffs/bin/$f" ] || echo "handoffs/bin/$f" >> "$UDEL"
+  done
   chmod +x "$UN/handoffs/bin/jarvis" "$UN/handoffs/bin/jarvis-lock.pl" "$UN/handoffs/bin/jarvis-headless.py" || die "can't chmod the staged handoffs/bin"
   [ ! -f "$UN/handoffs/bin/jev.sh" ] || chmod +x "$UN/handoffs/bin/jev.sh" || die "can't chmod the staged jev.sh"
 

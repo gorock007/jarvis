@@ -22,10 +22,6 @@
 #   clear <id>                           optional: restart Jarvis's agent on a fresh
 #                                        context in the same terminal; without it the
 #                                        watcher types /clear
-#   worktree <agent>                     optional: succeeds when spawn can start that agent
-#                                        with its cwd in SPAWN_CWD, a worker's own git
-#                                        worktree (a `worktree: yes` brief); without it, or
-#                                        when it fails, such a spawn is refused
 #   lead_supervised                      optional, a custom host's: succeeds when a managed lead
 #                                        (agy, claude) may run under the lead supervisor here: its
 #                                        self id stays the same for the terminal's lifetime and
@@ -62,10 +58,6 @@ host_pick() {
 
 need_host() {
   [ -n "$HOST" ] || die "no host: run Jarvis in a Superset terminal, an Ultron session, a Rex tab or inside tmux, or set JARVIS_HOST in $H/jarvis.conf"
-}
-
-host_worktree() { # $1 = agent: whether $HOST can start it in a worker worktree (fails closed)
-  type "${HOST}_worktree" >/dev/null 2>&1 && "${HOST}_worktree" "$1"
 }
 
 # Whether a managed lead may run on $HOST: the built-in hosts, or a custom one declaring it

@@ -137,7 +137,7 @@ class ParseTest(unittest.TestCase):
             self.assertEqual(machine.selftest_script(cmd), want, cmd)
         for cmd in ("perl -MFcntl=:DEFAULT,:flock -e x /bin/bash eval/selftest.sh",
                     "perl /r/handoffs/bin/jarvis-lock.pl run selftest host 1 /r 3600 0 /bin/bash eval/selftest.sh",
-                    "vim eval/selftest.sh", "/bin/bash eval/worktree/core.sh",
+                    "vim eval/selftest.sh", "/bin/bash eval/hook-payloads/x.sh",
                     "tee /tmp/x/eval/selftest.sh", "/bin/bash eval/run.sh", ""):
             self.assertEqual(machine.selftest_script(cmd), "", cmd)
 

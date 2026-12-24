@@ -145,9 +145,9 @@ def selftest_script(cmd):
 
 
 def _homes(ctx):
-    """(dev, ino) of this checkout and its workers' live worktrees."""
+    """(dev, ino) of this checkout."""
     out = set()
-    for d in [ctx.root, ctx.rootp] + procs.live_worktrees(ctx):
+    for d in (ctx.root, ctx.rootp):
         with contextlib.suppress(OSError):
             st = os.stat(d)
             out.add((st.st_dev, st.st_ino))
@@ -189,7 +189,7 @@ def cwds(pids):
 
 
 def selftest_roots(ctx, table):
-    """[(Proc, script)] for each selftest of this checkout (or a worker's worktree) with no selftest above it."""
+    """[(Proc, script)] for each selftest of this checkout with no selftest above it."""
     uid = os.getuid()
     found = {p.pid: s for p in table.values() if p.uid == uid for s in [selftest_script(p.cmd)] if s}
     roots = [(table[pid], s) for pid, s in found.items() if not any(a in found for a in _chain(table, pid))]
@@ -209,12 +209,10 @@ def selftest_roots(ctx, table):
 
 def _claude_pids(ctx, table):
     """{pid: session} for this checkout's Claude processes: procs.claude_here's matching, on table."""
-    uid, here, out = os.getuid(), None, {}
+    uid, out = os.getuid(), {}
     for pid, sid, cwd, start, _status in procs._session_records(ctx):
         if cwd not in (ctx.root, ctx.rootp):
-            here = set(procs.live_worktrees(ctx)) if here is None else here
-            if cwd not in here:
-                continue
+            continue
         p = table.get(int(pid)) if _DIGITS.fullmatch(pid) else None
         if p is None or p.uid != uid:
             continue
@@ -226,10 +224,6 @@ def _claude_pids(ctx, table):
             continue
         out[p.pid] = sid
     return out
-
-
-def _projs(ctx):
-    return [re.sub(r"[^A-Za-z0-9]", "-", d) for d in [ctx.root] + procs.live_worktrees(ctx)]
 
 
 def _run_of_session(ctx, sid, start):
@@ -246,7 +240,7 @@ def who(ctx, table, proc, claude=None):
     """Whose a selftest is: 'worker <brief> (run <id>)', 'not a worker's (session <id>)', or ''."""
     claude = _claude_pids(ctx, table) if claude is None else claude
     uid = str(os.getuid())
-    scratch = re.compile(r"/claude-%s/(?:%s)/%s" % (uid, "|".join(re.escape(p) for p in _projs(ctx)), _SID))
+    scratch = re.compile(r"/claude-%s/%s/%s" % (uid, re.sub(r"[^A-Za-z0-9]", "-", ctx.root), _SID))
     sid = start = ""
     for pid in [proc.pid] + _chain(table, proc.pid):
         p = table.get(pid)

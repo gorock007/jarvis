@@ -58,7 +58,6 @@ sections_for() {
     site/*|docs/*|handoffs/*|README.md|CHANGELOG.md|CONTRIBUTING.md|LICENSE|AGENTS.md|CLAUDE.md|.gitignore|.github/*) ;;
     eval/selftest.sh|eval/selftest-lib.sh|eval/headless_fakes.py|eval/hook-payloads/*) echo ALL ;;
     eval/briefs/*|eval/terminals/*) printf '%s\n' fail-open 'request shape' masking ;;
-    eval/worktree/*) echo eval/worktreetest.sh ;;
     # run by hand or by CI, never from here
     eval/headless_py_test.py|eval/lessons/*|eval/models/*|eval/jarvis-model/*|eval/labels.json|eval/run.sh|eval/phase3-measure.sh|eval/vision-e2e.sh) ;;
     eval/*test.sh|eval/selftest-*.sh|eval/*_test.py) echo "$f" ;;
@@ -66,8 +65,7 @@ sections_for() {
     "$t"/handoffs/bin/jarvis-usage.py) echo eval/usagetest.sh ;;
     "$t"/handoffs/bin/cc_usage_audit.py) printf '%s\n' eval/usagetest.sh eval/budgettest.sh eval/core_py_test.py ;;
     "$t"/handoffs/bin/jarvis-verify.py) echo eval/verifytest.sh ;;
-    "$t"/handoffs/bin/jarvis-worktree.py|"$t"/handoffs/bin/lib/worktree.sh) printf '%s\n' eval/worktreetest.sh eval/selftest-events.sh eval/core_py_test.py ;;
-    "$t"/handoffs/bin/jarvis-scope.py) printf '%s\n' eval/selftest-overlap.sh eval/worktreetest.sh ;;
+    "$t"/handoffs/bin/jarvis-scope.py) echo eval/selftest-overlap.sh ;;
     "$t"/handoffs/bin/jarvis-lessons.py|"$t"/handoffs/bin/lessons-prompt.txt) echo eval/selftest-core.sh ;;
     "$t"/handoffs/bin/jev.sh) printf '%s\n' fail-open 'request shape' masking eval/selftest-core.sh ;;
     "$t"/handoffs/bin/lib/host-rex.sh) echo eval/selftest-rex.sh ;;
@@ -478,7 +476,6 @@ suite "claude caps and band (eval/captest.sh)" captest.sh cap                   
 suite "bin/jarvis leftovers, lifecycle and doctor (eval/selftest-reap.sh)" selftest-reap.sh reap  # [85]
 suite "bin/jarvis (throwaway repo, fake superset) (eval/selftest-core.sh)" selftest-core.sh core  # [85]
 suite "bin/jarvis watch fast paths (eval/selftest-fastpath.sh)" selftest-fastpath.sh fastpath     # [85]
-suite "worker worktrees (eval/worktreetest.sh)" worktreetest.sh worktree                          # [80]
 suite "merge --verify (eval/verifytest.sh)" verifytest.sh verify                                  # [65]
 suite "telemetry ledger and producers (eval/telemetrytest.sh)" telemetrytest.sh telemetry         # [60]
 suite "fable gate (eval/fabletest.sh)" fabletest.sh fable                                         # [55]
