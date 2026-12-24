@@ -51,6 +51,7 @@ JARVIS_PR_COLD_SEC=${JARVIS_PR_COLD_SEC:-600}      # …while it is idle longer,
 JARVIS_PR_AMBER_MIN=${JARVIS_PR_AMBER_MIN:-30}     # in amber, PR-only alerts wait at least this long (no worker left to ride on)
 JARVIS_PR_IGNORE_AUTHORS=${JARVIS_PR_IGNORE_AUTHORS-}  # GitHub logins whose comments and reviews never wake Jarvis
 JARVIS_PR_MAX_COMMENT_WAKES=${JARVIS_PR_MAX_COMMENT_WAKES:-10}  # consecutive comment-only wakes per PR, 0-100; 0 = no cap
+JARVIS_PR_CHECKS=${JARVIS_PR_CHECKS:-1}            # alert when an open PR's checks finish, passed or failed; 0 = don't look
 JARVIS_WAKE_VERIFY_SEC="${JARVIS_WAKE_VERIFY_SEC:-3}"  # a wake counts once Jarvis's screen changes within this many seconds; 0 = the send's exit status alone
 JARVIS_STALL_MIN=15      # unchanged this long: nudge once, then wake after another interval
 JARVIS_BUSY_STALL_MIN=45 # mid-turn (last hook event: working) and unchanged this long: wake, no nudge

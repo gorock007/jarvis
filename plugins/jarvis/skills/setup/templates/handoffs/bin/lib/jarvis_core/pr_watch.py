@@ -3,6 +3,7 @@ cached `gh api` requests. Nothing here runs a model, fetches git objects or writ
 
   PrConfig / discover_repo     the seven settings and the repo they watch (local only)
   run_gh / parse_http          one bounded gh child: argv, no shell, capped output, reaped
+  poll_checks                  whether the open PRs' checks finished, with what is left of the slice
   poll_slice                   one slice of a scan, on a copy of the state: <= 20 requests, <= 8 s
   load_state / apply_result    handoffs/.jarvis/pr-state.json, merged on the watcher's thread
   drain_outbox / retire_ids    outbox records into watch.pending, and out once delivered or acked
@@ -42,10 +43,15 @@ BACKOFF_CAP = 3600
 AUTH_BACKOFF = 900         # auth / forbidden / not found / no gh: at least 15 minutes
 ACTOR_TTL = 86400          # the authenticated login is revalidated once a day
 PRUNE_SEC = 30 * 86400     # closed PRs' baselines go after 30 days with nothing queued
-KINDS = ("pr-waiting", "pr-opened", "pr-updated", "pr-comment", "pr-review-comment", "pr-review")
+KINDS = ("pr-waiting", "pr-opened", "pr-updated", "pr-comment", "pr-review-comment", "pr-review", "pr-checks")
 FAMILIES = ("issue_comments", "review_comments", "reviews")
 FAMILY_KIND = {"issue_comments": "pr-comment", "review_comments": "pr-review-comment", "reviews": "pr-review"}
 OWN_KIND = {"issue_comments": "issue_comment", "review_comments": "review_comment", "reviews": "review"}
+CHECKS_NONE_SEC = 1800     # a head with no check at all: looked at for this long, then left alone
+CHECKS_SETTLE_SEC = 900    # a pass is looked at again for this long: a slower check may only start later
+CHECKS_MAX_SEC = 86400     # unfinished or failed (it may be re-run): given up after a day on the same head
+CHECKS_OFF_SEC = 86400     # gh's login may not read checks: asked again after a day
+CHECK_STATES = ("WAIT", "NONE", "PASSED", "FAILED", "NEEDS_APPROVAL")
 AUTH_CODES = ("auth", "forbidden", "not-found", "missing-gh")
 
 _HOST = re.compile(r"(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
@@ -76,9 +82,11 @@ def _h(*parts):
 class PrConfig:
     """The PR settings, read once at the watcher's start; error says why polling stays off."""
 
-    def __init__(self, poll_min=0, gh="gh", repo="", warm=60, cold=600, amber_min=30, ignore=(), error="", comment_cap=10, warning=""):
+    def __init__(self, poll_min=0, gh="gh", repo="", warm=60, cold=600, amber_min=30, ignore=(), error="", comment_cap=10, warning="",
+                 checks=False):
         self.poll_min, self.gh, self.repo = poll_min, gh, repo
         self.comment_cap, self.warning = comment_cap, warning  # consecutive comment-only wakes per PR; 0 = no cap
+        self.checks = checks  # alert when a PR's checks finish
         self.warm, self.cold, self.amber_min = warm, cold, amber_min
         self.ignore = frozenset(ignore)
         self.error = error
@@ -106,6 +114,7 @@ class PrConfig:
             warm = num("JARVIS_PR_WARM_SEC", 60, 0, 3600)
             cold = num("JARVIS_PR_COLD_SEC", 600, 0, 86400)
             amber = num("JARVIS_PR_AMBER_MIN", 30, 1, 1440)
+            checks = num("JARVIS_PR_CHECKS", 1, 0, 1)
             if cold < warm:
                 raise ValueError("JARVIS_PR_COLD_SEC=%d is below JARVIS_PR_WARM_SEC=%d" % (cold, warm))
             gh = raw("JARVIS_GH_BIN", "gh") or "gh"
@@ -126,7 +135,7 @@ class PrConfig:
             cap = num("JARVIS_PR_MAX_COMMENT_WAKES", 10, 0, 100)
         except ValueError as e:  # a bad cap never turns polling off: it falls back to 10
             warning = "%s; using 10" % e
-        return cls(poll, gh, repo, warm, cold, amber, ignore, comment_cap=cap, warning=warning)
+        return cls(poll, gh, repo, warm, cold, amber, ignore, comment_cap=cap, warning=warning, checks=checks == 1)
 
 
 def valid_gh(gh):
@@ -400,6 +409,41 @@ def norm_user(o):
     return {"id": o["id"], "login": o["login"]}
 
 
+def norm_suites(o):
+    """A commit's check suites, one {status, conclusion} each. A suite with no runs is an installed
+    app that never reports here: it stays queued for ever, so it is left out."""
+    suites = o.get("check_suites") if isinstance(o, dict) else None
+    if not isinstance(suites, list):
+        raise Stop("invalid-json")
+    out = []
+    for s in suites:
+        if not isinstance(s, dict) or type(s.get("latest_check_runs_count", 0)) is not int:
+            raise Stop("invalid-json")
+        if s.get("latest_check_runs_count", 1) > 0:
+            out.append({"done": s.get("status") == "completed", "result": str(s.get("conclusion") or "")})
+    return out
+
+
+def norm_status(o):
+    """The older commit statuses, combined by GitHub, as one such entry; none when nothing reported."""
+    if not isinstance(o, dict) or type(o.get("total_count")) is not int or not isinstance(o.get("state"), str):
+        raise Stop("invalid-json")
+    return [{"done": o["state"] != "pending", "result": o["state"]}] if o["total_count"] else []
+
+
+def checks_state(entries):
+    """WAIT while any is unfinished, else the worst of them; NONE when there are none."""
+    if not entries:
+        return "NONE"
+    if not all(e["done"] for e in entries):
+        return "WAIT"
+    r = {e["result"] for e in entries}
+    if r - {"success", "neutral", "skipped", "action_required"}:
+        return "FAILED"  # failure, error, timed_out, cancelled, startup_failure, stale: none is a pass
+    return "NEEDS_APPROVAL" if "action_required" in r else "PASSED"
+
+
+WHOLE = {"user": lambda o: [norm_user(o)], "suites": norm_suites, "status": norm_status}  # one object, not a list
 NORM = {"pulls": norm_pull, "issue_comments": norm_comment, "review_comments": norm_comment, "reviews": norm_review}
 
 
@@ -459,12 +503,21 @@ def valid_state(s):
         if not isinstance(p, dict) or any(k in p and (type(p[k]) is not int or p[k] < 0)
                                           for k in ("comment_streak", "comment_suppressed")):
             return False
+        if "checks" in p and not _valid_checks(p["checks"]):
+            return False
+    if type(s.get("checks_off", 0)) is not int:
+        return False
     a = s.get("actor", False)
     if a is not None and not (isinstance(a, dict) and type(a.get("id")) is int and isinstance(a.get("login"), str)
                               and type(a.get("checked_at")) is int):
         return False
     return isinstance(s.get("repo"), str) and type(s.get("seeded")) is bool \
         and all(valid_item(i) for i in s["outbox"]) and (s.get("scan") is None or _valid_scan(s["scan"]))
+
+
+def _valid_checks(c):
+    return isinstance(c, dict) and isinstance(c.get("head"), str) and c.get("state") in CHECK_STATES \
+        and type(c.get("since")) is int and type(c.get("looked")) is int and type(c.get("quiet")) is bool
 
 
 _OBS_FIELDS = {"updated_at": str, "head_sha": str, "material_hash": str, "draft": bool}
@@ -612,10 +665,10 @@ class Slice:
                 data = json.loads(body.decode("utf-8")) if body.strip() else None
             except (ValueError, UnicodeDecodeError):
                 raise Stop("invalid-json")
-            norm = NORM.get(kind, norm_user)
-            if kind == "user":
-                objs = [norm_user(data)]
+            if kind in WHOLE:
+                objs = WHOLE[kind](data)
             else:
+                norm = NORM[kind]
                 if not isinstance(data, list):
                     raise Stop("invalid-json")
                 objs = [norm(o) for o in data]
@@ -702,6 +755,10 @@ def _finish_detail(sl, cur):
             if fam == "reviews":
                 e.update(state=o["state"], submitted_at=o["submitted_at"], commit_id=o["commit_id"])
             new[fam][str(o["id"])] = e
+    if prev is not None and prev.get("checks") and prev["checks"]["head"] == obs["head_sha"] and not reopened:
+        new["checks"] = prev["checks"]
+    elif emit and (prev is None or reopened or prev.get("head_sha") != obs["head_sha"]):
+        new["checks"] = _new_checks(obs["head_sha"], sl.now)
     if emit and (prev is None or reopened):
         _add_item(sl, n, "pr-opened", n, _h("open", episode, obs["head_sha"])[:16], obs["head_sha"])
     elif emit:
@@ -743,6 +800,67 @@ def _finish_detail(sl, cur):
     elif prev is not None:
         new["comment_streak"], new["comment_suppressed"] = prev.get("comment_streak", 0), prev.get("comment_suppressed", 0)
     st["prs"][key] = new
+
+
+def _new_checks(head, now, quiet=False):
+    """What is known of one head's checks. quiet: a PR first looked at long after it was opened (it was
+    in the baseline): a result that is already in is recorded, not alerted."""
+    return {"head": head, "state": "WAIT", "since": now, "looked": 0, "quiet": quiet}
+
+
+def _checks_wanted(p, now):
+    if not p.get("open"):
+        return False
+    c = p.get("checks")
+    if c is None or c["head"] != p["head_sha"]:
+        return True
+    age = now - c["since"]
+    if c["state"] == "PASSED":
+        return age < CHECKS_SETTLE_SEC
+    return c["state"] != "NONE" and age < CHECKS_MAX_SEC
+
+
+def _drop_check_pages(st, keep):
+    """Cached check answers go, but for the heads (keep) still being looked at."""
+    for k in [k for k in st["pages"] if "/commits/" in k.split("|", 1)[0]]:
+        if k.split("/commits/", 1)[1].split("/", 1)[0] not in keep:
+            del st["pages"][k]
+
+
+def poll_checks(sl):
+    """The checks of open PRs whose result isn't in yet, the longest unlooked-at first, while the slice
+    has requests left (Stop() when it has none). One pr-checks item per finished result."""
+    st, now = sl.st, sl.now
+    if now < st.get("checks_off", 0):
+        return
+    due = [int(k) for k, p in st["prs"].items() if _checks_wanted(p, now)]
+    _drop_check_pages(st, {st["prs"][str(n)]["head_sha"] for n in due})
+    for n in sorted(due, key=lambda n: ((st["prs"][str(n)].get("checks") or {}).get("looked", 0), n)):
+        p = st["prs"][str(n)]
+        c = p.get("checks")
+        if c is None or c["head"] != p["head_sha"]:
+            c = _new_checks(p["head_sha"], now, quiet=c is None)
+        base = "%s/commits/%s/" % (sl.repo.path, c["head"])
+        try:
+            got = checks_state(sl.pages_of(base + "check-suites?per_page=100&page=1", "suites", n)
+                               + sl.get(base + "status?per_page=1", "status", n)[0])  # the state counts them all: no paging
+        except Stop as e:
+            if e.code in ("forbidden", "not-found"):  # this login can't read checks: the rest of the poll is fine
+                st["checks_off"] = now + CHECKS_OFF_SEC
+                return
+            if e.code is None or e.code in ("rate-limit", "timeout", "missing-gh", "auth"):
+                raise
+            if e.code != "http-422":  # shown in status; this PR waits its turn again, and PR polling itself doesn't back off
+                p["checks"] = dict(c, looked=now)
+                st["last_error"], st["last_error_at"] = "checks-" + e.code, now
+                continue
+            got = "NONE"  # 422: GitHub no longer has that commit
+        old, quiet = c["state"], c["quiet"]
+        if got == "NONE" and now - c["since"] < CHECKS_NONE_SEC:
+            got = "WAIT"
+        c = p["checks"] = dict(c, state=got, looked=now, quiet=False)
+        if got in ("PASSED", "FAILED", "NEEDS_APPROVAL") and got != old and not quiet:
+            _add_item(sl, n, "pr-checks", n, _h(c["head"], got)[:16], c["head"], state=got)
 
 
 def _catch_up(sl, baseline):
@@ -847,6 +965,8 @@ def poll_slice(st, conf, repo, now, root, runner=None, clock=time.monotonic):
                 _catch_up(sl, scan.get("baseline_numbers"))
             if err is None:
                 st["failures"], st["last_error"], st["last_success_at"] = 0, None, now
+                if conf.checks:
+                    poll_checks(sl)
     except Stop as e:
         if e.code is not None:
             err = e
