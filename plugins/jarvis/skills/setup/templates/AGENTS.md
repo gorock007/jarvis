@@ -23,10 +23,6 @@ Several workers edit the same checkout at once, on separate terminals. So:
   `git clean`, `git switch`, `git worktree`, or `git rebase`/`merge`.** Any of
   them silently reverts other workers' uncommitted edits. Read-only git
   (`status`, `diff`, `log`, `show`, `blame`) is fine.
-- **If your prompt says you work in a worktree:** edit only inside it; read
-  the brief and write your handoff in the main checkout, at the paths the
-  prompt gives; list paths relative to the repo root; the git rules above
-  apply in both.
 - **Touch only the files your task needs.** The brief's "may touch" list is a
   hard boundary, not a hint — several workers share this checkout, and a file
   you edit outside it is someone else's work you just broke. If you must edit a shared file
@@ -79,7 +75,10 @@ Several workers edit the same checkout at once, on separate terminals. So:
     holder.
 <!-- jarvis:end agents-budget-lock -->
 - **Verification:** {{VERIFY}}
-- **Checks:** run `{{CHECKS}}` before handing off and report the results. Say
+- **Checks:** run `{{CHECKS}}` before handing off and report the results.
+  Skip that only when your change can't affect anything it tests (a static
+  page, or docs no test reads): run the brief's own checks instead and say so
+  in your handoff. Say
   plainly what you didn't check. Never edit a test script while another
   worker may be running it: bash reads a script as it goes, so a mid-run edit
   can replay part of it in that worker's checkout.

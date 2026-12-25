@@ -476,10 +476,6 @@ def watch_auto_prompt(t, run, detected, src="screen"):
     agent, brief = rs.get(run, "agent"), rs.get(run, "brief")
     if rs.get(run, "state") != "running" or not brief or not os.path.isfile(os.path.join(ctx.root, brief)):
         return False
-    # a worker in its own worktree: the guard's path checks resolve against the main checkout,
-    # not the tree it edits, so its prompts wake Jarvis instead (fail closed)
-    if rs.get(run, "worktree"):
-        return False
     if not ((agent == "codex" and fastpath_on(ctx, "trust")) or (agent == "claude" and fastpath_on(ctx, "edit"))):
         return False
     screen = detected
@@ -1965,7 +1961,8 @@ class PrLoop:
             return None
         changed = False
         if self.enabled and st["repo"] != self.repo.canon:
-            st, changed = pr_watch.new_state(self.repo.canon, keep=st), True  # a new repo starts a fresh baseline
+            # a new repo starts a fresh baseline; the PRs already open there are alerted once it's done
+            st, changed = pr_watch.new_state(self.repo.canon, keep=st, catch_up=st.get("catch_up", False) or bool(st["repo"])), True
         res = self._take()
         if res is not None:
             snap, job, items, err = res
@@ -2086,6 +2083,9 @@ def pr_status(ctx):
         print("PR polling: every %d min · %s · %s · last success %s · next poll %s%s"
               % (conf.poll_min, st["repo"], phase, hm(st.get("last_success_at")), hm(nxt) if nxt > _now() else "due",
                  " · error: %s since %s" % (err, hm(st.get("last_error_at"))) if err else ""))
+        if conf.checks and st.get("checks_off", 0) > _now():
+            print("PR checks: gh's login can't read this repo's checks; next try %s"
+                  % time.strftime("%Y-%m-%d %H:%M", time.localtime(st["checks_off"])))
     p = watch_pending.read(ctx.state)
     if p is not None and p.bad:
         print("PR alerts: watch.pending's PR metadata is unreadable: held until jarvis watch --ack %s" % pending_token(ctx.state))

@@ -6,16 +6,12 @@ nothing else should call it.
   jarvis-verify.py run --root <checkout> --handoff <file> --runner <bin/jarvis>
                        --bash <path> [--max-sec N] [--lock-wait N] [--grace N]
                        [--reuse=0|1] [--max-age N] [--reuse-env "NAMES"] [--lock-dir DIR]
-                       [--source DIR [--worktree DIR]]
   jarvis-verify.py doctor --root <checkout> --runner <bin/jarvis> [--lock-dir DIR] [--grace N]
                           [--apply | --quiet]      `jarvis doctor`'s verification worktrees
 
 It runs the brief's ```bash verify``` blocks under ## Checks against HEAD plus
 exactly the handoff's listed changes, in a detached worktree of its own. The listed
-files are read from the checkout, or, with --source, from that folder (a worker
-worktree's stage, what merge would write: a listed path absent there is a deletion);
---worktree names the worker's tree, so a check that needs an unlisted file there is
-caught as it is in the checkout:
+files are read from the checkout. Its state:
 
   handoffs/.jarvis/verify/<run | standalone-…>/<attempt>/   0700, removed at the end
       owner      ownership manifest, written before `git worktree add`: checkout, git
@@ -493,8 +489,6 @@ class Verify:
     def __init__(self, a):
         self.a = a
         self.root = os.path.realpath(a.root)
-        # where the listed files are read: the checkout, or a worker worktree's stage (--source)
-        self.src = os.path.realpath(a.source) if a.source else self.root
         self.attempt = self.results = self.tree = self.admin = None
         self.watchdog = self.wd_w = None
         self.child = None          # (Popen, pgid, start) of the running check
@@ -526,8 +520,6 @@ class Verify:
         self.handoff_rel = os.path.relpath(hpath, self.root)
         if self.handoff_rel.startswith(".."):
             raise Fail(2, "the handoff isn't inside this checkout")
-        if self.a.source and (not os.path.isdir(self.src) or os.path.islink(self.a.source.rstrip("/"))):
-            raise Fail(2, "--source %s isn't a directory" % self.a.source)
         self.hbytes = open(hpath, "rb").read()
         try:
             htext = self.hbytes.decode("utf-8")
@@ -612,38 +604,8 @@ class Verify:
             out[name.decode("utf-8", "surrogateescape")] = (mode, typ, oid)
         return out
 
-    def source_changed(self, head):
-        """--source: the listed paths whose bytes or mode there differ from HEAD's (absent = deleted)."""
-        out, blobs = set(), []
-        for p, _ in self.entries:
-            full = os.path.join(self.src, p)
-            here, h = os.path.lexists(full), head.get(p)
-            if not here or h is None:
-                if here or h is not None:
-                    out.add(p)
-                continue
-            if os.path.islink(full):
-                mode = "120000"
-            elif os.path.isfile(full):
-                mode = "100755" if os.lstat(full).st_mode & 0o111 else "100644"
-            else:
-                out.add(p)
-                continue
-            if mode != h[0]:
-                out.add(p)
-            else:
-                blobs.append((p, full, h[2]))
-        for p, full, oid in blobs:
-            if os.path.islink(full):
-                o = git(self.root, "hash-object", "--stdin", inp=os.fsencode(os.readlink(full))).stdout.decode().strip()
-            else:
-                o = git(self.root, "hash-object", "--no-filters", "--", full, literal=False).stdout.decode().strip()
-            if o != oid:
-                out.add(p)
-        return out
-
-    def changed_set(self, where=None):
-        raw = git(where or self.root, "status", "--porcelain=v1", "-z", "-uall").stdout.split(b"\0")
+    def changed_set(self):
+        raw = git(self.root, "status", "--porcelain=v1", "-z", "-uall").stdout.split(b"\0")
         out, i = set(), 0
         while i < len(raw):
             rec = raw[i]
@@ -664,7 +626,7 @@ class Verify:
         for x in anc:
             if x in head and head[x][0] == "160000":
                 raise Fail(2, "%s is a submodule; changes inside one can't be verified" % x)
-        changed = self.source_changed(head) if self.a.source else self.changed_set()
+        changed = self.changed_set()
         listed = set(paths)
         created = []
         bad = []
@@ -674,10 +636,10 @@ class Verify:
                 raise Fail(2, "## Files lists a directory: %s (list each file)" % p)
             if p in head and head[p][0] == "160000":
                 raise Fail(2, "## Files lists a submodule: %s (not supported)" % p)
-            link = symlinked_ancestor(self.src, p)
+            link = symlinked_ancestor(self.root, p)
             if link:
                 raise Fail(2, "## Files: %s is under a symlinked directory (%s)" % (p, link))
-            full = os.path.join(self.src, p)
+            full = os.path.join(self.root, p)
             try:
                 st = os.lstat(full)
             except FileNotFoundError:
@@ -719,8 +681,6 @@ class Verify:
             raise Fail(1, "file list doesn't match the checkout — nothing run")
         self.head_info = head
         self.listed = listed
-        if self.a.source:   # the worker's other changes are in its tree, not here
-            changed = self.changed_set(self.a.worktree) if self.a.worktree and os.path.isdir(self.a.worktree) else set()
         self.unlisted = sorted(x for x in changed
                                if x not in listed and x != self.handoff_rel and not x.startswith("handoffs/"))
 
@@ -1106,7 +1066,7 @@ class Verify:
         raise Fail(75, "inputs changed during verification; rerun (%s kept changing while read)" % p)
 
     def snapshot(self, p, snapdir, n):
-        data, mode, link = self.read_stable(os.path.join(self.src, p), p)
+        data, mode, link = self.read_stable(os.path.join(self.root, p), p)
         f = os.path.join(snapdir, str(n))
         with open(f, "wb") as out:
             out.write(data)
@@ -1273,7 +1233,7 @@ class Verify:
         for p in self.inputs["requires"]:
             if os.path.lexists(os.path.join(self.tree, p)):
                 continue
-            if any(os.path.lexists(os.path.join(w, p)) for w in (self.a.worktree, self.root) if w):
+            if os.path.lexists(os.path.join(self.root, p)):
                 raise Fail(1, "depends on an unlisted file: %s (required by Checks); add the source change to "
                               "## Files or declare a non-source verification input" % p)
             raise Fail(1, "required input missing: %s" % p)
@@ -1329,11 +1289,29 @@ class Verify:
 
     def supervise(self, argv, env, log, marker, b):
         """(exit code, ok | timeout | queue | nolease, seconds run) of one check in its own process group."""
-        with open(log, "wb") as out:
-            p = subprocess.Popen(argv, cwd=self.tree, env=env, stdin=subprocess.DEVNULL, stdout=out,
-                                 stderr=subprocess.STDOUT, start_new_session=True)
-        self.child = (p, p.pid)
-        self.save_owner(phase="check %d" % b["n"], pgid=p.pid, pgid_start=lstart_of(p.pid))
+        # The check waits at a gate (a shell that reads one line from its stdin, then execs it) until its
+        # group is in the owner record: a verifier killed before that (KILL can't be caught) would leave
+        # its watchdog no group to stop, and the check running. If the verifier dies first, the gate
+        # reads EOF and the check never starts. exec keeps the PID, so the group and start time hold.
+        # On stdin, not a spare descriptor: dash can't name one above 9. The check itself gets /dev/null.
+        gate = [self.a.bash, "--noprofile", "--norc", "-c", 'read -r _ || exit 125; exec "$@" </dev/null',
+                "jarvis-verify-gate"]
+        gate_r, gate_w = os.pipe()
+        try:
+            try:
+                with open(log, "wb") as out:
+                    p = subprocess.Popen(gate + list(argv), cwd=self.tree, env=env, stdin=gate_r, stdout=out,
+                                         stderr=subprocess.STDOUT, start_new_session=True)
+            finally:
+                os.close(gate_r)
+            self.child = (p, p.pid)
+            self.save_owner(phase="check %d" % b["n"], pgid=p.pid, pgid_start=lstart_of(p.pid))
+            try:
+                os.write(gate_w, b"go\n")
+            except BrokenPipeError:
+                pass   # the gate was killed already: the loop below reports how it ended
+        finally:
+            os.close(gate_w)
         started = None
         queue_limit = time.time() + self.a.lock_wait + 30
         while True:
@@ -1422,10 +1400,10 @@ class Verify:
             except OSError:
                 return None
         for s in self.snaps:
-            if digest(s["path"], self.src) != s["sha"]:
+            if digest(s["path"], self.root) != s["sha"]:
                 moved.append(s["path"])
         for q, action in self.entries:
-            if action == "deleted" and os.path.lexists(os.path.join(self.src, q)):
+            if action == "deleted" and os.path.lexists(os.path.join(self.root, q)):
                 moved.append(q)
         if digest(self.brief_rel) != sha(self.bbytes):
             moved.append(self.brief_rel)
@@ -1837,8 +1815,6 @@ def main():
     ap.add_argument("--max-age", type=int, default=7200)
     ap.add_argument("--reuse-env", default="")
     ap.add_argument("--lock-dir", default=os.path.join(os.path.expanduser("~"), ".jarvis", "locks"))
-    ap.add_argument("--source", default="")
-    ap.add_argument("--worktree", default="")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()

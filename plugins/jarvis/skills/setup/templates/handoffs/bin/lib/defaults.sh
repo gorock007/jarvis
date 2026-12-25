@@ -23,7 +23,7 @@ JARVIS_PROVIDER_QUOTA_COOLDOWN_MIN=60
 JARVIS_PROVIDER_DECAY_MIN=30
 # Gemini quota: `agy usage --json` (Antigravity 1.5.22+), falling back to `agy -p /quota`, cached in
 # $JARVIS_HOME/agy-quota.json (no model call). Refreshed by status and band, by jarvis watch while
-# agy leads or is the handover target, and by jarvis-ui.py while agy leads.
+# agy leads or is the handover target.
 # Amber warns; a fresh red reading refuses `worker: agy` unless --force (never affects Claude caps).
 JARVIS_AGY_QUOTA_REFRESH_MIN=${JARVIS_AGY_QUOTA_REFRESH_MIN:-15}  # each refresher runs it at most this often (minutes, 0–1440); 0 = never
 JARVIS_AGY_QUOTA_AMBER_5H=50  # 5-hour % remaining at or below this turns agy's route amber
@@ -51,6 +51,8 @@ JARVIS_PR_COLD_SEC=${JARVIS_PR_COLD_SEC:-600}      # …while it is idle longer,
 JARVIS_PR_AMBER_MIN=${JARVIS_PR_AMBER_MIN:-30}     # in amber, PR-only alerts wait at least this long (no worker left to ride on)
 JARVIS_PR_IGNORE_AUTHORS=${JARVIS_PR_IGNORE_AUTHORS-}  # GitHub logins whose comments and reviews never wake Jarvis
 JARVIS_PR_MAX_COMMENT_WAKES=${JARVIS_PR_MAX_COMMENT_WAKES:-10}  # consecutive comment-only wakes per PR, 0-100; 0 = no cap
+JARVIS_PR_CHECKS=${JARVIS_PR_CHECKS:-1}            # alert when an open PR's checks finish, passed or failed; 0 = don't look
+JARVIS_PR_LAND=${JARVIS_PR_LAND:-merge}            # how jarvis pr ship lands a PR: merge | squash | rebase (gh), or project (only check it and save its diff)
 JARVIS_WAKE_VERIFY_SEC="${JARVIS_WAKE_VERIFY_SEC:-3}"  # a wake counts once Jarvis's screen changes within this many seconds; 0 = the send's exit status alone
 JARVIS_STALL_MIN=15      # unchanged this long: nudge once, then wake after another interval
 JARVIS_BUSY_STALL_MIN=45 # mid-turn (last hook event: working) and unchanged this long: wake, no nudge
@@ -63,8 +65,6 @@ JARVIS_BUDGET_ATTEMPTS=2 # runs per brief before a respawn needs --after
 JARVIS_BUDGET_SEC=300    # the watcher reads a worker's transcript at most this often
 JARVIS_BUDGET_GRACE_MIN=10  # after the ask, minutes without a handoff before Escape
 JARVIS_OVERLAP=warn      # a running worker's May-touch scope meets the new brief's: warn and spawn, or refuse (--force doesn't pass it)
-JARVIS_WORKTREE_DIR=""   # where a `worktree: yes` brief's tree goes, under <repo>-<key>/; empty = $JARVIS_HOME/worktrees (~/.jarvis/worktrees)
-JARVIS_WORKTREE_KEEP_DAYS=7  # days doctor keeps a closed run's tree (its changes saved as a patch) before doctor --apply removes it
 JARVIS_PUSH=1
 JARVIS_REAP=1            # merge stops what the closed worker left running (0 = only list it)
 JARVIS_STOP_GRACE=10     # seconds merge/close wait for a closed worker's terminal and agent to go
@@ -77,7 +77,6 @@ JARVIS_LEAD_AGENT=claude # the agent Jarvis itself runs on: claude, or agy, code
 JARVIS_LEAD_MODEL=""     # a non-Claude Jarvis's model; empty = agy gemini-4-neon-high, codex gpt-6.3-astra; opencode needs provider/model
 JARVIS_LEAD_EFFORT=""    # a codex Jarvis's effort; empty = high. agy and opencode take none
 JARVIS_LEAD_PERMISSIONS=full  # full: the lead skips its CLI's permission prompts, as workers do; ask: it asks
-JARVIS_UI=${JARVIS_UI:-auto}  # auto = open GUI chat automatically on jarvis lead when running on Rex; 1 = always start UI on jarvis lead; 0 = off
 # Automatic lead handover between agy and Claude (lib/jarvis_core/lead_quota.py, lead_state.py):
 # a managed lead low on quota hands over to the other agent. Worker quota thresholds are separate.
 # Kept from the environment when set there, then jarvis.conf decides. Invalid values turn

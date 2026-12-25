@@ -1,8 +1,15 @@
 name: test
 
+# a push to a pull request's branch is tested as the pull request: once, not twice
 on:
   push:
+    branches: [main]
   pull_request:
+
+# a newer push to the same pull request replaces the run in progress; main's runs all finish
+concurrency:
+  group: test-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 
 jobs:
   lint:
@@ -24,7 +31,7 @@ jobs:
             plugins/jarvis/install.sh
       - name: shellcheck (errors only)
         if: ${{ !cancelled() }}
-        run: shellcheck -S error eval/verifytest.sh eval/installtest.sh eval/headlesstest.sh eval/models/test.sh eval/lessons/test.sh eval/telemetrytest.sh eval/worktreetest.sh eval/visiontest.sh
+        run: shellcheck -S error eval/verifytest.sh eval/installtest.sh eval/headlesstest.sh eval/models/test.sh eval/lessons/test.sh eval/telemetrytest.sh eval/visiontest.sh
       - name: python helpers compile
         if: ${{ !cancelled() }}
         # -I ignores PYTHONPYCACHEPREFIX; -X pycache_prefix keeps __pycache__ out of the tree
@@ -34,7 +41,6 @@ jobs:
             plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-scope.py \
             plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-lessons.py \
             plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-headless.py \
-            plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-worktree.py \
             plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-telemetry.py \
             plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-provider.py \
             plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-usage.py \
@@ -78,9 +84,16 @@ jobs:
       - name: Install packages (macOS)
         if: runner.os == 'macOS'
         run: brew install jq tmux shellcheck
+      # one child suite per CPU: the default 8 at once on a 3-CPU macOS runner starves the
+      # suites' timing checks (kill grace, stall alerts, read budgets) into failing at random
       - name: selftest
-        run: ${{ matrix.bash }} eval/selftest.sh
+        run: |
+          SELFTEST_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
+          export SELFTEST_JOBS
+          echo "SELFTEST_JOBS=$SELFTEST_JOBS"
+          ${{ matrix.bash }} eval/selftest.sh
 
+  # what eval/selftest.sh doesn't run; its own sections run in the selftest job above
   suites:
     name: suites (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -98,32 +111,6 @@ jobs:
       - name: Install packages (macOS)
         if: runner.os == 'macOS'
         run: brew install jq tmux shellcheck
-      - name: installtest
-        if: ${{ !cancelled() }}
-        run: eval/installtest.sh
-      # verifytest.sh isn't executable, so run it through bash; /bin/bash is stock 3.2 on macOS
-      - name: verifytest
-        if: ${{ !cancelled() }}
-        run: /bin/bash eval/verifytest.sh
-      - name: locktest
-        if: ${{ !cancelled() }}
-        run: eval/locktest.sh
-      - name: captest
-        if: ${{ !cancelled() }}
-        run: eval/captest.sh
-      - name: budgettest
-        if: ${{ !cancelled() }}
-        run: eval/budgettest.sh
-      - name: fabletest
-        if: ${{ !cancelled() }}
-        run: eval/fabletest.sh
-      # /bin/bash: stock 3.2 on macOS
-      - name: visiontest
-        if: ${{ !cancelled() }}
-        run: /bin/bash eval/visiontest.sh
-      - name: usagetest
-        if: ${{ !cancelled() }}
-        run: eval/usagetest.sh
       - name: lessons test
         if: ${{ !cancelled() }}
         run: eval/lessons/test.sh
@@ -133,16 +120,3 @@ jobs:
       - name: headless helper test
         if: ${{ !cancelled() }}
         run: python3 -I -B eval/headless_py_test.py
-      - name: core python test
-        if: ${{ !cancelled() }}
-        run: python3 -I -B eval/core_py_test.py
-      - name: headlesstest
-        if: ${{ !cancelled() }}
-        run: eval/headlesstest.sh
-      # worktreetest.sh isn't executable either
-      - name: worktreetest
-        if: ${{ !cancelled() }}
-        run: /bin/bash eval/worktreetest.sh
-      - name: telemetrytest
-        if: ${{ !cancelled() }}
-        run: eval/telemetrytest.sh

@@ -10,6 +10,11 @@
 #   eval/selftest.sh                 every section
 #   eval/selftest.sh --list          the section names, one per line; runs nothing
 #   eval/selftest.sh --filter <s>    only sections whose name holds <s> (any case; repeatable)
+#   eval/selftest.sh --for <path>    only the sections that cover <path> (repeatable); a path
+#                                    it can't place runs every section
+#   eval/selftest.sh --changed       --for each file git shows as changed or new (in a shared
+#                                    checkout that includes other workers' files: use --for)
+#                                    Add --list to either to see the sections and run nothing.
 #   SELFTEST_JOBS=N eval/selftest.sh  child suites in parallel (default half the CPUs,
 #                                    clamped to 2–4; 1 is sequential)
 #   SELFTEST_LOCK_WAIT=S eval/selftest.sh  give up after S seconds if another run holds
@@ -22,7 +27,7 @@ set -u
 # checkout) resumes it at a stale offset, in the caller's directory, outside every `cd`.
 {
 selftest_args=(${1+"$@"})  # kept for the lease below; the loop shifts "$@" away
-list=; filters=
+list=; filters=; paths=; by_path=
 while [ $# -gt 0 ]; do
   case "$1" in
     --list) list=1 ;;
@@ -31,15 +36,74 @@ while [ $# -gt 0 ]; do
 }$2"; shift ;;
     --filter=?*) filters="${filters:+$filters
 }${1#--filter=}" ;;
+    --for) [ -n "${2:-}" ] || { echo "selftest: --for needs a path" >&2; exit 2; }
+      by_path=1; paths="$paths$2
+"; shift ;;
+    --changed) by_path=1
+      top=$(cd "$(dirname "$0")/.." && pwd) && changed=$(git -C "$top" diff --name-only HEAD && git -C "$top" ls-files --others --exclude-standard) \
+        || { echo "selftest: --changed needs a git checkout" >&2; exit 2; }
+      paths="$paths$changed
+" ;;
     -h|--help) sed -n '2,/^set -u/p' "$0" | sed -e '/^set -u/d' -e 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "selftest: unknown option $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
 done
+# sections_for <path>: a --filter per line for the sections that cover it, ALL when only the
+# whole suite does (shared code, the harness, anything not placed here), nothing for a file
+# no section reads. Err toward ALL: a missed section shows up only in CI.
+sections_for() {
+  local f=${1#./} t=plugins/jarvis/skills/setup/templates
+  case "$f" in
+    site/*|docs/*|handoffs/*|README.md|CHANGELOG.md|CONTRIBUTING.md|LICENSE|AGENTS.md|CLAUDE.md|.gitignore|.github/*) ;;
+    eval/selftest.sh|eval/selftest-lib.sh|eval/headless_fakes.py|eval/hook-payloads/*) echo ALL ;;
+    eval/briefs/*|eval/terminals/*) printf '%s\n' fail-open 'request shape' masking ;;
+    # run by hand or by CI, never from here
+    eval/headless_py_test.py|eval/lessons/*|eval/models/*|eval/jarvis-model/*|eval/labels.json|eval/run.sh|eval/phase3-measure.sh|eval/vision-e2e.sh) ;;
+    eval/*test.sh|eval/selftest-*.sh|eval/*_test.py) echo "$f" ;;
+    plugins/jarvis/install.sh) echo eval/installtest.sh ;;
+    "$t"/handoffs/bin/jarvis-usage.py) echo eval/usagetest.sh ;;
+    "$t"/handoffs/bin/cc_usage_audit.py) printf '%s\n' eval/usagetest.sh eval/budgettest.sh eval/core_py_test.py ;;
+    "$t"/handoffs/bin/jarvis-verify.py) echo eval/verifytest.sh ;;
+    "$t"/handoffs/bin/jarvis-scope.py) echo eval/selftest-overlap.sh ;;
+    "$t"/handoffs/bin/jarvis-lessons.py|"$t"/handoffs/bin/lessons-prompt.txt) echo eval/selftest-core.sh ;;
+    "$t"/handoffs/bin/jev.sh) printf '%s\n' fail-open 'request shape' masking eval/selftest-core.sh ;;
+    "$t"/handoffs/bin/lib/host-rex.sh) echo eval/selftest-rex.sh ;;
+    "$t"/handoffs/bin/lib/host-tmux.sh) echo eval/selftest-tmux.sh ;;
+    "$t"/handoffs/bin/lib/host-ultron.sh) echo eval/selftest-ultron.sh ;;
+    "$t"/handoffs/bin/lib/jarvis_core/pr_watch.py) printf '%s\n' eval/pr_watch_test.py eval/pr_land_test.py eval/core_py_test.py ;;
+    "$t"/handoffs/bin/lib/jarvis_core/pr_land.py) echo eval/pr_land_test.py ;;
+    "$t"/handoffs/bin/lib/jarvis_core/machine.py) echo eval/machine_test.py ;;
+    "$t"/handoffs/bin/lib/jarvis_core/models.py) printf '%s\n' eval/selftest-models.sh eval/core_py_test.py ;;
+    "$t"/*.md|"$t"/handoffs/*.md) printf '%s\n' eval/installtest.sh 'brief template' 'skill size limits' eval/selftest-core.sh ;;
+    plugins/jarvis/skills/*.md) printf '%s\n' eval/installtest.sh 'skill size limits' eval/selftest-leads.sh ;;
+    *) echo ALL ;;
+  esac
+}
+if [ -n "$by_path" ]; then
+  note() { [ -n "${SELFTEST_LOCK_HOLDER:-}" ] || echo "selftest: $1" >&2; }  # once: the lease below re-runs this script
+  shell=
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    names=$(sections_for "$f")
+    case "$names" in "") ;; *) case "$f" in *.sh|*/bin/jarvis) shell=1 ;; esac ;; esac
+    filters="${filters:+$filters
+}$names"
+  done <<EOT
+$paths
+EOT
+  filters=$(printf '%s\n' "$filters" | grep . | sort -u)
+  [ -n "$filters" ] || { note "no section covers these files; nothing to run"; exit 0; }
+  if printf '%s\n' "$filters" | grep -qx ALL; then
+    note "these files need every section"; filters=
+  fi
+  [ -z "$shell" ] || [ "${BASH_VERSINFO[0]}" -lt 4 ] || note "shell changed: run this again with /bin/bash (3.2) afterwards"
+fi
 # want <name>: run this section? Under --list it prints the name and says no; picked says
 # the same without printing (for a section's skip line and shared fixtures).
-picked() { [ -z "$list" ] && { [ -z "$filters" ] || printf '%s\n' "$1" | grep -qiF -- "$filters"; }; }
-want() { [ -z "$list" ] || { echo "$1"; return 1; }; picked "$1"; }
+matches() { [ -z "$filters" ] || printf '%s\n' "$1" | grep -qiF -- "$filters"; }
+picked() { [ -z "$list" ] && matches "$1"; }
+want() { [ -z "$list" ] || { ! matches "$1" || echo "$1"; return 1; }; picked "$1"; }
 if [ -n "$filters" ] && [ -z "$list" ]; then
   names=$("${BASH:-bash}" "$0" --list)
   while IFS= read -r f; do
@@ -126,7 +190,7 @@ unset REX_BLOCK REX_BIN SUPERSET_WORKSPACE_ID SUPERSET_TERMINAL_ID ULTRON_SESSIO
   JARVIS_VERIFY_CONTEXT JARVIS_SPAWN_LEASE JARVIS_SPAWN_RAN JARVIS_HEADLESS_JOB ANTIGRAVITY_AGENT \
   JARVIS_LOCK_DIR JARVIS_LOCKS_HELD JARVIS_LOCK_NOINHERIT \
   CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT \
-  JARVIS_UI JARVIS_REX_BIN \
+  JARVIS_REX_BIN \
   JARVIS_PR_POLL_MIN JARVIS_GH_BIN JARVIS_PR_REPO JARVIS_PR_WARM_SEC JARVIS_PR_COLD_SEC JARVIS_PR_AMBER_MIN JARVIS_PR_IGNORE_AUTHORS
 export JARVIS_MODELS_REFRESH_H=0 JARVIS_AGY_QUOTA_REFRESH_MIN=0   # jarvis status lists the real agent CLIs' models, and reads agy's quota, in the background otherwise
 export JARVIS_LOAD_WARN=0   # the watcher and status would warn about this machine's real load
@@ -147,7 +211,7 @@ if want "selftest --list and --filter"; then
   out=$(TMPDIR="$tmp/st-tmp" "$BASH" "$here/selftest.sh" --list); rc=$?
   [ $rc = 0 ] && printf '%s\n' "$out" | grep -qx 'bin/jarvis (throwaway repo, fake superset) (eval/selftest-core.sh)' && printf '%s\n' "$out" | grep -qx 'setup permission allowlist' \
     && [ -z "$(ls -A "$tmp/st-tmp")" ] && ! printf '%s' "$out" | grep -q '  ok '; check "--list prints the section names, runs nothing and makes no temp dir" $?
-  missing=
+  out_list=$out; missing=
   for f in "$here"/selftest-*.sh; do
     case "$f" in */selftest-lib.sh) continue ;; esac
     printf '%s\n' "$out" | grep -qF "(eval/${f##*/})" || missing="$missing ${f##*/}"
@@ -157,6 +221,17 @@ if want "selftest --list and --filter"; then
   out=$(JARVIS_ROLE=worker JARVIS_BRIEF=b.md JARVIS_RUN=r1 REX_BLOCK=block:abc TMUX=/tmp/x,1,0 JARVIS_LOCK_DIR="$tmp/outer-locks" JARVIS_LOCKS_HELD=suite@x \
     "$BASH" "$here/selftest.sh" --filter 'CALLER ENV' 2>&1); rc=$?
   [ $rc = 0 ] && [ "$(printf '%s\n' "$out" | grep -c '^  ok ')" = 1 ] && printf '%s' "$out" | grep -q '^selftest: all passed'; check "--filter runs only its section, any case; a worker's env is cleared" $?
+  st_for() { "$BASH" "$here/selftest.sh" --list "$@" 2>/dev/null; }
+  st_bin=plugins/jarvis/skills/setup/templates/handoffs/bin
+  [ "$(st_for --for "$st_bin/jarvis-usage.py")" = 'jarvis usage (eval/usagetest.sh)' ]; check "--for a file with a section of its own picks that section only" $?
+  [ "$(st_for --for "$st_bin/jarvis-usage.py" --for "$st_bin/lib/host-rex.sh" | wc -l | tr -d ' ')" = 2 ]; check "--for twice picks both files' sections" $?
+  [ "$(st_for --for "$st_bin/lib/spawn.sh")" = "$out_list" ] && [ "$(st_for --for "$st_bin/jarvis-usage.py" --for no/such/file)" = "$out_list" ]; check "--for shared code, or a path it can't place, picks every section" $?
+  [ -z "$(st_for --for site/index.html --for README.md)" ]; check "--for files no section reads picks none" $?
+  missing=
+  for f in $(sed -n '/^sections_for() {/,/^}/p' "$here/selftest.sh" | sed -nE 's/^[^)]*\) (echo|printf) (.*);;$/\2/p' | grep -oE 'eval/[A-Za-z0-9_.-]+'); do
+    printf '%s\n' "$out_list" | grep -qF "$f" || missing="$missing $f"
+  done
+  [ -z "$missing" ]; check "every section --for names exists${missing:+ (missing:$missing)}" $?
 fi
 
 if want "fail-open"; then
@@ -357,7 +432,7 @@ print_child() {
   if [ "${child_scripts[$i]%.py}" != "${child_scripts[$i]}" ]; then  # a python unittest suite: its own summary
     tail -n 3 "$tmp/${child_stems[$i]}.out" | sed 's/^/  /'
     [ "$rc" = 0 ] && grep -qx 'OK' "$tmp/${child_stems[$i]}.out"; check "python3 -I -B eval/${child_scripts[$i]} passes" $?
-    [ "$rc" = 0 ] || grep -E '^(FAIL|ERROR):' "$tmp/${child_stems[$i]}.out" | sed 's/^/    /'
+    [ "$rc" = 0 ] || sed -n '/^=====*$/,$p' "$tmp/${child_stems[$i]}.out" | head -n 200 | sed 's/^/    /'
   else
     cat "$tmp/${child_stems[$i]}.out"
     if [ "$rc" != 0 ] || ! grep -q "^${child_scripts[$i]%.sh}: all passed" "$tmp/${child_stems[$i]}.out"; then
@@ -393,34 +468,33 @@ suite() {
   children_until $((jobs - 1))
 }
 # [sequential seconds on one machine, for the order]
-suite "worker budgets (eval/budgettest.sh)" budgettest.sh budget                                  # [150]
-suite "headless host (eval/headlesstest.sh)" headlesstest.sh headless                             # [150]
-suite "installer (eval/installtest.sh)" installtest.sh install                                    # [80]
-suite "bin/jarvis leftovers, lifecycle and doctor (eval/selftest-reap.sh)" selftest-reap.sh reap  # [70]
-suite "claude caps and band (eval/captest.sh)" captest.sh cap                                     # [70]
-suite "bin/jarvis (throwaway repo, fake superset) (eval/selftest-core.sh)" selftest-core.sh core  # [65]
+suite "lead handover state and quota policy (eval/lead_handover_test.py)" lead_handover_test.py lead_handover # [515]
+suite "headless host (eval/headlesstest.sh)" headlesstest.sh headless                             # [185]
+suite "worker budgets (eval/budgettest.sh)" budgettest.sh budget                                  # [175]
+suite "bin/jarvis git-ignored handoffs, agy and non-Claude leads (eval/selftest-leads.sh)" selftest-leads.sh leads # [160]
+suite "installer (eval/installtest.sh)" installtest.sh install                                    # [130]
+suite "claude caps and band (eval/captest.sh)" captest.sh cap                                     # [105]
+suite "bin/jarvis leftovers, lifecycle and doctor (eval/selftest-reap.sh)" selftest-reap.sh reap  # [85]
+suite "bin/jarvis (throwaway repo, fake superset) (eval/selftest-core.sh)" selftest-core.sh core  # [85]
+suite "bin/jarvis watch fast paths (eval/selftest-fastpath.sh)" selftest-fastpath.sh fastpath     # [85]
 suite "merge --verify (eval/verifytest.sh)" verifytest.sh verify                                  # [65]
-suite "worker worktrees (eval/worktreetest.sh)" worktreetest.sh worktree                          # [55]
-suite "fable gate (eval/fabletest.sh)" fabletest.sh fable                                         # [45]
-suite "bin/jarvis git-ignored handoffs, agy and non-Claude leads (eval/selftest-leads.sh)" selftest-leads.sh leads  # [45]
-suite "bin/jarvis watch fast paths (eval/selftest-fastpath.sh)" selftest-fastpath.sh fastpath     # [35]
-suite "telemetry ledger and producers (eval/telemetrytest.sh)" telemetrytest.sh telemetry          # [35]
-suite "core_py (eval/core_py_test.py)" core_py_test.py core_py                                    # [35]
-suite "PR polling (eval/pr_watch_test.py)" pr_watch_test.py pr_watch                               # [30]
-suite "Jarvis GUI chat (eval/ui_test.py)" ui_test.py ui                                           # [5]
-suite "lead handover state and quota policy (eval/lead_handover_test.py)" lead_handover_test.py lead_handover  # [2]
-suite "machine load and selftest tmux (eval/machine_test.py)" machine_test.py machine               # [5]
-suite "vision capture and Bash guard (eval/visiontest.sh)" visiontest.sh vision                   # [30]
-suite "bin/jarvis hook events (eval/selftest-events.sh)" selftest-events.sh events                # [25]
-suite "spawn overlap (eval/selftest-overlap.sh)" selftest-overlap.sh overlap                      # [25]
-suite "watch wake delivery (eval/waketest.sh)" waketest.sh wake                                   # [20]
-suite "tmux host (eval/selftest-tmux.sh)" selftest-tmux.sh tmux                                   # [15]
+suite "telemetry ledger and producers (eval/telemetrytest.sh)" telemetrytest.sh telemetry         # [60]
+suite "fable gate (eval/fabletest.sh)" fabletest.sh fable                                         # [55]
+suite "core_py (eval/core_py_test.py)" core_py_test.py core_py                                    # [50]
+suite "PR polling (eval/pr_watch_test.py)" pr_watch_test.py pr_watch                              # [35]
+suite "vision capture and Bash guard (eval/visiontest.sh)" visiontest.sh vision                   # [35]
+suite "spawn overlap (eval/selftest-overlap.sh)" selftest-overlap.sh overlap                      # [35]
+suite "bin/jarvis hook events (eval/selftest-events.sh)" selftest-events.sh events                # [30]
+suite "watch wake delivery (eval/waketest.sh)" waketest.sh wake                                   # [30]
+suite "tmux host (eval/selftest-tmux.sh)" selftest-tmux.sh tmux                                   # [20]
 suite "jarvis models (fake CLIs) (eval/selftest-models.sh)" selftest-models.sh models             # [15]
 suite "jarvis lock (eval/locktest.sh)" locktest.sh lock                                           # [10]
 suite "bin/jarvis team mode (eval/selftest-team.sh)" selftest-team.sh team                        # [10]
+suite "machine load and selftest tmux (eval/machine_test.py)" machine_test.py machine             # [5]
 suite "rex host (fake rex) (eval/selftest-rex.sh)" selftest-rex.sh rex                            # [5]
 suite "jarvis usage (eval/usagetest.sh)" usagetest.sh usage                                       # [5]
 suite "ultron host (eval/selftest-ultron.sh)" selftest-ultron.sh ultron                           # [needs ultron]
+suite "landing a pull request (eval/pr_land_test.py)" pr_land_test.py pr_land                       # [4]
 children_until 0
 
 # Keep setup's no-prompt surface equal to the security-reviewed command set.

@@ -185,7 +185,7 @@ Then:
   needs no `chmod`, and `handoffs/bin/jarvis-verify.py`,
   `handoffs/bin/jarvis-scope.py`, `handoffs/bin/jarvis-telemetry.py`,
   `handoffs/bin/jarvis-provider.py` and `handoffs/bin/jarvis-usage.py`,
-  which run through `python3 -I -B` and need no `chmod`, and so do `jarvis-lessons.py` and `lessons-prompt.txt`), and `chmod +x handoffs/bin/jarvis handoffs/bin/jarvis-lock.pl handoffs/bin/jarvis-headless.py handoffs/bin/jarvis-worktree.py handoffs/bin/jev.sh`.
+  which run through `python3 -I -B` and need no `chmod`, and so do `jarvis-lessons.py` and `lessons-prompt.txt`), and `chmod +x handoffs/bin/jarvis handoffs/bin/jarvis-lock.pl handoffs/bin/jarvis-headless.py handoffs/bin/jev.sh`.
   Skip `jev.sh` if the user said no to Jev. This also brings
   `handoffs/bin/lead-opencode.mjs`, the OpenCode lead's plugin.
 - Copy this plugin's `skills/run/SKILL.md` and `skills/run/references/` to
@@ -305,7 +305,9 @@ version. Then run section 4's checks.
   `<!-- jarvis:end <id> -->` blocks (`AGENTS.md`, `CLAUDE.md`,
   `handoffs/JARVIS.md`, `handoffs/briefs/TEMPLATE.md`). `install.sh --upgrade`
   refreshes marked blocks, wraps unmarked old repos by anchor, and lists
-  malformed markers under "do by hand". In a judgment upgrade, keep those
+  malformed markers under "do by hand". Never write project rules inside a
+  block: the upgrade moves such a section out, or quotes its lines under "do
+  by hand" for you to put back outside. In a judgment upgrade, keep those
   markers around the Jarvis-owned sections and leave the project's text
   outside them as it is.
 - `bin/jarvis` and `bin/lib/` are one unit: every upgrade copies both, lib

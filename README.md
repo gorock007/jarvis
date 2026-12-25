@@ -122,10 +122,9 @@ what it did. When the workers finish, it reviews their work, commits it, and
 tells you what to check. Claude session caps are `unlimited` by default (opt
 into numeric limits in `handoffs/jarvis.conf`); if you set a cap and
 `jarvis spawn` refuses a worker, it names who holds each slot — see the
-[FAQ entry](docs/faq.md). Briefs can also opt into an isolated git worktree
-(`worktree: yes` or `jarvis spawn --worktree`), and `jarvis status`,
-`jarvis band` and `jarvis usage` report provider advisories and unified
-multi-CLI activity across Claude, Codex, OpenCode and agy.
+[FAQ entry](docs/faq.md). `jarvis status`, `jarvis band` and `jarvis usage`
+report provider advisories and unified multi-CLI activity across Claude,
+Codex, OpenCode and agy.
 
 On Superset, Araniko, Rex or headless, the start command differs: see
 [docs/hosts.md](docs/hosts.md).
@@ -152,11 +151,6 @@ automatically when the lead runs low on its 5-hour or weekly quota. It never
 switches back on its own: `jarvis lead --primary` does that. See
 [lead handover](docs/hosts.md#managed-lead-and-lead-handover) and its
 [phases](docs/lifecycle.md#lead-handover).
-
-`jarvis ui` opens a local GUI chat with Jarvis in your browser, with
-colour-coded context and quota bars. On Rex, `jarvis lead` opens it by
-itself (`JARVIS_UI=auto`; `--no-ui` skips it). See
-[GUI chat](docs/hosts.md#gui-chat-jarvis-ui).
 
 ## Which model is which tier
 
@@ -187,7 +181,7 @@ moving from `superset-jarvis`.
 ## Learn more
 
 - [Install](docs/install.md): all options, checking it, moving from superset-jarvis
-- [Hosts](docs/hosts.md): starting Jarvis on Superset, Araniko, Rex, tmux or headless; Jarvis on another agent; lead handover; the `jarvis ui` GUI chat; agents and custom hosts
+- [Hosts](docs/hosts.md): starting Jarvis on Superset, Araniko, Rex, tmux or headless; Jarvis on another agent; lead handover; agents and custom hosts
 - [How it works](docs/how-it-works.md): what it does, talking to Jarvis, what gets added to your repo, customizing
 - [Teams](docs/teams.md): several people, one Jarvis each, contributor branches
 - [Model routing](docs/routing.md): which agent and model gets which task

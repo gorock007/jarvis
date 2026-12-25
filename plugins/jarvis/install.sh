@@ -263,6 +263,7 @@ statusline_keep() { # $1 = a jarvis.conf: the repo's own statusline, which the t
 # adds, never deletes, the project's own text; what it can't place goes under "do by hand".
 
 U="" UN="" UDEL="" UHAND="" UNOTE=""
+SHIPPED="$PLUGIN/skills/setup/shipped-lines.txt"   # every line the managed files ever shipped with
 MARK_RE='^[[:space:]]*<!-- jarvis:(begin|end) [A-Za-z0-9_-]+ -->[[:space:]]*$'   # a managed block's marker line
 u_hand() { printf -- '- %s\n' "$*" >> "$UHAND"; }
 u_note() { printf -- '- %s\n' "$*" >> "$UNOTE"; }
@@ -318,7 +319,8 @@ line_insert() { # $1 = file, $2 = before|after, $3 = ERE, $4 = new lines: prints
 }
 # Managed blocks: the lines from "<!-- jarvis:begin <id> -->" to "<!-- jarvis:end <id> -->", each
 # alone on its line (indenting allowed), are Jarvis's; --upgrade makes them the template's.
-# Every line outside them is the project's and is never changed.
+# Every line outside them is the project's and is never changed; a line of the project's own inside
+# one is moved out with its section, or listed to do by hand (own_split, own_lost).
 block_scan() { # $1 = file, $2 = id: "<begin line> <end line>"; exit 3 when $1 has neither marker,
   # 4 when its markers aren't exactly one begin before one end
   ID=$2 awk '
@@ -331,12 +333,6 @@ block_extract() { # $1 = file, $2 = id: prints the block, markers included; exit
   local r
   r=$(block_scan "$1" "$2") || return
   sed -n "${r% *},${r#* }p" "$1"
-}
-block_replace() { # $1 = file, $2 = id, $3 = a file holding the new block: prints $1 with it in place of
-  # the block, markers included; exits as block_scan does, printing nothing unless 0
-  local r
-  r=$(block_scan "$1" "$2") || return
-  lines_replace "$1" "${r% *}" "${r#* }" "$3"
 }
 lines_replace() { # $1 = file, $2 and $3 = first and last line ($3 = $2 - 1: none, so the new
   # lines go before line $2), $4 = new lines: prints $1 with them in place of that range
@@ -356,18 +352,52 @@ section_next() { # $1 = file, $2 = a "## " heading's line: the next "## " headin
 text_before() { # $1 = file, $2 = a line: the last non-blank line before it, $2 - 1 first skipped if it's a begin marker
   awk -v h="$2" 'NR < h { l[NR] = $0 } END { i = h - 1; if (l[i] ~ /^[ \t]*<!-- jarvis:begin /) i--; while (i > 0 && l[i] !~ /[^ \t]/) i--; print i }' "$1"
 }
+own_split() { # $1 = file, $2 and $3 = the lines about to be replaced: every section in them that Jarvis never
+  # shipped (its heading isn't in $SHIPPED), to its last line that wasn't shipped either, goes to $U/own.before
+  # when no shipped text comes first, else to $U/own.after
+  : > "$U/own.before" && : > "$U/own.after" || die "can't write $U"
+  awk -v a="$2" -v z="$3" -v known="$SHIPPED" -v before="$U/own.before" -v after="$U/own.after" '
+    function trim(t) { sub(/^[ \t]+/, "", t); sub(/[ \t\r]+$/, "", t); return t }
+    BEGIN { while ((getline l < known) > 0) k[trim(l)] = 1; close(known) }
+    NR < a || NR > z { next }
+    { t = trim($0) }
+    t ~ /^<!-- jarvis:(begin|end) / { next }
+    t ~ /^```/ { fence = !fence; if (fence) cut = 0 }
+    !fence && t ~ /^##+ / { own = !(t in k); if (own) out = (seen ? after : before); else held = "" }
+    own {   # a blank or shipped line waits for one of the project'"'"'s own after it; a code block it is in stays whole
+      held = held $0 "\n"
+      if ((t != "" && !(t in k)) || (t ~ /^```/ && !fence && cut)) { printf "%s", held > out; held = ""; cut = fence }
+      next
+    }
+    t != "" { seen = 1 }' "$1" || die "can't read $1"
+}
+own_lost() { # $1 = a repo file, $2 = its staged copy: $1's lines that $2 drops and Jarvis never shipped
+  awk -v known="$SHIPPED" -v new="$2" '
+    function trim(t) { sub(/^[ \t]+/, "", t); sub(/[ \t\r]+$/, "", t); return t }
+    BEGIN { while ((getline l < known) > 0) k[trim(l)] = 1; close(known)
+            while ((getline l < new) > 0) k[trim(l)] = 1; close(new) }
+    { t = trim($0) } t != "" && t !~ /^<!-- jarvis:(begin|end) / && !(t in k)' "$1"
+}
 u_block() { # $1 = staged file, $2 = its repo path, $3 = id: its block made the template's ($U/b.$3);
   # exit 3 when $1 has no markers for it, 4 (listed to do by hand) when they're malformed
-  local rc=0
-  block_replace "$1" "$3" "$U/b.$3" > "$U/x" || rc=$?
+  local rc=0 r
+  r=$(block_scan "$1" "$3") || rc=$?
   case $rc in
-    0) cat "$U/x" > "$1" || die "can't stage $2" ;;
+    0) u_lines "$1" "${r% *}" "${r#* }" "$U/b.$3" "$2" ;;
     4) u_hand "$2: its jarvis:begin/end $3 markers aren't one begin line before one end line, so that block was left as it is: fix them, or put the template's $3 block from $T/$2 in their place" ;;
   esac
   return $rc
 }
-u_lines() { # $1 = staged file, $2 and $3 = line range, $4 = new lines: lines_replace, staged
-  lines_replace "$1" "$2" "$3" "$4" > "$U/x" && cat "$U/x" > "$1" || die "can't stage $1"
+u_lines() { # $1 = staged file, $2 and $3 = line range, $4 = new lines, $5 = its repo path: lines_replace,
+  # staged, with the project's own sections in that range put just outside the new lines
+  local h
+  own_split "$1" "$2" "$3"
+  { if [ -s "$U/own.before" ]; then cat "$U/own.before" && echo; fi
+    cat "$4"
+    if [ -s "$U/own.after" ]; then echo && cat "$U/own.after"; fi; } > "$U/y" \
+    && lines_replace "$1" "$2" "$3" "$U/y" > "$U/x" && cat "$U/x" > "$1" || die "can't stage $1"
+  h=$(cat "$U/own.before" "$U/own.after" | grep -m1 '^[[:space:]]*##')
+  [ -z "$h" ] || u_note "$5: your own text from \"$h\" on was inside one of Jarvis's jarvis:begin/end blocks, which every upgrade replaces: it's unchanged, just outside that block now"
 }
 conf_missing() { # $1 = a jarvis.conf, $2 = the filled template: the template's blocks none of whose keys $1
   # mentions (set or commented), and from a block it mentions in part, the key lines it lacks
@@ -421,6 +451,7 @@ upgrade() {
   done)
   [ -z "$running" ] || die "workers are running: merge or close them first (handoffs/bin/jarvis status), then run this again
 $running"
+  [ -s "$SHIPPED" ] || die "$SHIPPED is missing: this clone is incomplete, update it and run this again"
   v_to=$(plugin_version)
   [ -n "$v_to" ] || die "can't read the version in $PLUGIN/.claude-plugin/plugin.json"
   v_from=$(conf_get JARVIS_PLUGIN_VERSION)
@@ -472,7 +503,11 @@ $running"
     if [ "${f##*/}" = jev.sh ] && [ ! -e handoffs/bin/jev.sh ]; then u_note "handoffs/bin/jev.sh isn't there (Jev was left out at setup), so it wasn't added"; continue; fi
     cp -p "$f" "$UN/handoffs/bin/${f##*/}" || die "can't stage handoffs/bin/${f##*/}"
   done
-  chmod +x "$UN/handoffs/bin/jarvis" "$UN/handoffs/bin/jarvis-lock.pl" "$UN/handoffs/bin/jarvis-headless.py" "$UN/handoffs/bin/jarvis-ui.py" || die "can't chmod the staged handoffs/bin"
+  # helpers a release retired
+  for f in jarvis-ui.py jarvis-worktree.py; do
+    [ ! -f "handoffs/bin/$f" ] || echo "handoffs/bin/$f" >> "$UDEL"
+  done
+  chmod +x "$UN/handoffs/bin/jarvis" "$UN/handoffs/bin/jarvis-lock.pl" "$UN/handoffs/bin/jarvis-headless.py" || die "can't chmod the staged handoffs/bin"
   [ ! -f "$UN/handoffs/bin/jev.sh" ] || chmod +x "$UN/handoffs/bin/jev.sh" || die "can't chmod the staged jev.sh"
 
   # 2. the other template files under handoffs/: the ones missing added, the rest kept
@@ -534,10 +569,10 @@ EOF
     rc=0; u_block "$s" AGENTS.md agents-budget-lock || rc=$?
     if [ $rc = 3 ]; then
       if ! grep -qF 'Budget reached' "$s" && ! grep -qF 'Run heavy suites only through their lock' "$s" \
-        && a=$(line_of "$s" '^- \*\*Verification:\*\*'); then u_lines "$s" "$a" $((a - 1)) "$U/b.agents-budget-lock"
+        && a=$(line_of "$s" '^- \*\*Verification:\*\*'); then u_lines "$s" "$a" $((a - 1)) "$U/b.agents-budget-lock" AGENTS.md
       elif a=$(line_of "$s" '^- \*\*When a `\[jarvis\] Budget reached` message arrives') \
         && b=$(line_of "$s" '^- \*\*Run heavy suites only through their lock\.\*\*') && [ "$b" = $(($(bullet_end "$s" "$a") + 1)) ]; then
-        u_lines "$s" "$a" "$(bullet_end "$s" "$b")" "$U/b.agents-budget-lock"
+        u_lines "$s" "$a" "$(bullet_end "$s" "$b")" "$U/b.agents-budget-lock" AGENTS.md
       else u_hand "AGENTS.md: the \"Budget reached\" and \"Run heavy suites only through their lock\" rules (jarvis:setup sections 7 and 8) aren't two bullets one after the other, nor both missing with one \"- **Verification:**\" bullet to go before: put the template's agents-budget-lock block from $T/AGENTS.md in place, markers included"; fi
     fi
   fi
@@ -545,14 +580,14 @@ EOF
   s=$(u_stage handoffs/JARVIS.md)
   rc=0; u_block "$s" handoffs/JARVIS.md jarvis-merge-gate || rc=$?
   if [ $rc = 3 ]; then
-    if a=$(line_of "$s" '^- \*\*The merge gate\.\*\*'); then u_lines "$s" "$a" "$(bullet_end "$s" "$a")" "$U/b.jarvis-merge-gate"
-    elif ! grep -qF '**The merge gate.**' "$s" && a=$(line_of "$s" '^- \*\*Also only Jarvis:\*\*'); then u_lines "$s" "$a" $((a - 1)) "$U/b.jarvis-merge-gate"
+    if a=$(line_of "$s" '^- \*\*The merge gate\.\*\*'); then u_lines "$s" "$a" "$(bullet_end "$s" "$a")" "$U/b.jarvis-merge-gate" handoffs/JARVIS.md
+    elif ! grep -qF '**The merge gate.**' "$s" && a=$(line_of "$s" '^- \*\*Also only Jarvis:\*\*'); then u_lines "$s" "$a" $((a - 1)) "$U/b.jarvis-merge-gate" handoffs/JARVIS.md
     else u_hand "handoffs/JARVIS.md: add the template's \"The merge gate\" bullet (jarvis:setup sections 7 and 9), its jarvis-merge-gate markers included, from $T/handoffs/JARVIS.md"; fi
   fi
   rc=0; u_block "$s" handoffs/JARVIS.md jarvis-team-mode || rc=$?
   if [ $rc = 3 ]; then
-    if a=$(line_of "$s" '^- \*\*Team mode:\*\*'); then u_lines "$s" "$a" "$(bullet_end "$s" "$a")" "$U/b.jarvis-team-mode"
-    elif ! grep -qF '**Team mode:**' "$s" && h=$(line_of "$s" '^## The loop[[:space:]]*$'); then a=$(text_before "$s" "$h"); u_lines "$s" $((a + 1)) "$a" "$U/b.jarvis-team-mode"
+    if a=$(line_of "$s" '^- \*\*Team mode:\*\*'); then u_lines "$s" "$a" "$(bullet_end "$s" "$a")" "$U/b.jarvis-team-mode" handoffs/JARVIS.md
+    elif ! grep -qF '**Team mode:**' "$s" && h=$(line_of "$s" '^## The loop[[:space:]]*$'); then a=$(text_before "$s" "$h"); u_lines "$s" $((a + 1)) "$a" "$U/b.jarvis-team-mode" handoffs/JARVIS.md
     else u_hand "handoffs/JARVIS.md: add the template's \"Team mode\" bullet (jarvis:setup section 10 step 3), its jarvis-team-mode markers included, from $T/handoffs/JARVIS.md"; fi
   fi
   # the two sections, each from its heading to the next: Jarvis's whole, so an old one is replaced
@@ -560,15 +595,15 @@ EOF
   if [ $rc = 3 ]; then
     if h=$(line_of "$s" '^## The loop[[:space:]]*$') && b=$(line_of "$s" '^## Budget rules[[:space:]]*$') \
       && a=$(section_next "$s" "$h") && { [ "$a" = "$b" ] || [ "$a" = $((b - 1)) ]; }; then
-      u_lines "$s" "$h" "$(text_before "$s" "$a")" "$U/b.jarvis-loop"
-      u_note "handoffs/JARVIS.md: its \"## The loop\" section is the template's now, between jarvis-loop markers: git diff shows any line of yours it dropped"
+      u_lines "$s" "$h" "$(text_before "$s" "$a")" "$U/b.jarvis-loop" handoffs/JARVIS.md
+      u_note "handoffs/JARVIS.md: its \"## The loop\" section is the template's now, between jarvis-loop markers"
     else u_hand "handoffs/JARVIS.md: no \"## Budget rules\" heading right after one \"## The loop\" section, so it wasn't upgraded: put the template's jarvis-loop block from $T/handoffs/JARVIS.md in its place, markers included"; fi
   fi
   rc=0; u_block "$s" handoffs/JARVIS.md jarvis-budget-rules || rc=$?
   if [ $rc = 3 ]; then
     if b=$(line_of "$s" '^## Budget rules[[:space:]]*$'); then
-      u_lines "$s" "$b" "$(text_before "$s" "$(section_next "$s" "$b")")" "$U/b.jarvis-budget-rules"
-      u_note "handoffs/JARVIS.md: its \"## Budget rules\" section is the template's now, between jarvis-budget-rules markers: git diff shows any line of yours it dropped"
+      u_lines "$s" "$b" "$(text_before "$s" "$(section_next "$s" "$b")")" "$U/b.jarvis-budget-rules" handoffs/JARVIS.md
+      u_note "handoffs/JARVIS.md: its \"## Budget rules\" section is the template's now, between jarvis-budget-rules markers"
     else u_hand "handoffs/JARVIS.md: no one \"## Budget rules\" heading, so that section wasn't upgraded: add the template's jarvis-budget-rules block from $T/handoffs/JARVIS.md, markers included"; fi
   fi
 
@@ -586,6 +621,15 @@ EOF
       esac
     fi
   fi
+
+  # what a replaced block held of the project's own, and no section above kept: quoted, never dropped unsaid
+  for f in AGENTS.md CLAUDE.md handoffs/JARVIS.md handoffs/briefs/TEMPLATE.md; do
+    [ -f "$f" ] && [ -f "$UN/$f" ] || continue
+    own_lost "$f" "$UN/$f" > "$U/lost" || die "can't compare $f"
+    [ -s "$U/lost" ] || continue
+    u_hand "$f: these lines aren't Jarvis's, and were in text of its own that this upgrade replaced. Put back any you still need, outside the jarvis:begin/end blocks:"
+    sed 's/^[[:space:]]*/      /' "$U/lost" >> "$UHAND"
+  done
 
   # 6. .gitignore: the local paths
   gitignore_add "$(u_stage .gitignore)"
@@ -643,10 +687,12 @@ EOF
       || { rm -f "$rel.install.$$"; die "can't write $rel"; }
   done < "$U/list"
 
-  # jarvis status's lead line; the band line status writes into the notes file is put back
+  # jarvis status's lead line; the band line status writes into the notes file is put back.
+  # No background refresh: the models list and agy's quota (`agy -p /quota`) would run an
+  # agent CLI and write to the home folder from an install.
   mkdir -p "$U/open" || die "can't make $U/open"
   for f in handoffs/OPEN*.md; do [ -f "$f" ] && cp -p "$f" "$U/open/"; done
-  st=$(JARVIS_MODELS_REFRESH_H=0 handoffs/bin/jarvis status </dev/null 2>&1) || st="jarvis: handoffs/bin/jarvis status failed: $(printf '%s\n' "$st" | tail -n 1)
+  st=$(JARVIS_MODELS_REFRESH_H=0 JARVIS_AGY_QUOTA_REFRESH_MIN=0 handoffs/bin/jarvis status </dev/null 2>&1) || st="jarvis: handoffs/bin/jarvis status failed: $(printf '%s\n' "$st" | tail -n 1)
 $st"
   for f in handoffs/OPEN*.md; do
     [ -f "$f" ] || continue
@@ -844,7 +890,7 @@ say "checks:  $checks"
 
 say ""
 copy_tree "$T/handoffs" handoffs
-chmod +x handoffs/bin/jarvis handoffs/bin/jarvis-lock.pl handoffs/bin/jarvis-headless.py handoffs/bin/jarvis-ui.py handoffs/bin/jev.sh || die "can't chmod handoffs/bin"
+chmod +x handoffs/bin/jarvis handoffs/bin/jarvis-lock.pl handoffs/bin/jarvis-headless.py handoffs/bin/jev.sh || die "can't chmod handoffs/bin"
 fill handoffs/JARVIS.md
 fill handoffs/jarvis.conf
 conf_put handoffs/jarvis.conf JARVIS_HOST "$host"

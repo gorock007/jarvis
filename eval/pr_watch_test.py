@@ -69,13 +69,16 @@ def review(i, state="COMMENTED", body="", uid=2, login="alice", submitted=T0, co
             "user": {"id": uid, "login": login}}
 
 
+A, C = "a" * 40, "c" * 40
+
+
 def write(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)
 
 
-FAKE_GH = r'''#!%(py)s -I -S
+FAKE_GH = r'''#!%(py)s -IS
 import json, os, sys, time
 D = %(dir)r
 argv = sys.argv[1:]
@@ -259,6 +262,11 @@ class ConfigTest(Temp):
         self.assertTrue(c.enabled)
         self.assertEqual((c.poll_min, c.gh, c.repo, c.warm, c.cold, c.amber_min), (5, "/opt/bin/gh", "ghe.example.com/Org/App", 30, 900, 45))
         self.assertEqual(c.ignore, {"dependabot[bot]", "renovate"})
+
+    def test_checks_setting(self):
+        self.assertTrue(self.conf(JARVIS_PR_POLL_MIN="5").checks, "on with polling")
+        self.assertFalse(self.conf(JARVIS_PR_POLL_MIN="5", JARVIS_PR_CHECKS="0").checks)
+        self.assertIn("JARVIS_PR_CHECKS", self.conf(JARVIS_PR_POLL_MIN="5", JARVIS_PR_CHECKS="yes").error)
 
     def test_comment_cap_setting(self):
         for kv, want in (({}, 10), ({"JARVIS_PR_MAX_COMMENT_WAKES": "0"}, 0), ({"JARVIS_PR_MAX_COMMENT_WAKES": "100"}, 100),
@@ -491,6 +499,33 @@ class SliceTest(SliceBase):
         st = pr_watch.load_state(self.state)
         self.assertEqual((st["seeded"], st["scan"]), (False, None), "reseeded")
         self.assertTrue([n for n in os.listdir(self.state) if n.startswith("pr-state.json.corrupt-")], "kept aside")
+
+    def test_catch_up_on_open_prs(self):
+        self.st = pr_watch.new_state(CANON, catch_up=True)
+        self.gh.repo([pull(1), pull(2), pull(3)], comments={2: [comment(5)]})
+        with unittest.mock.patch.object(pr_watch, "SLICE_REQUESTS", 3):
+            self.assertEqual(self.slice(), ([], None))
+            self.gh.repo([pull(1), pull(3), pull(4)])  # 2 closed and 4 opened while the first scan runs
+            got = []
+            for _ in range(12):
+                self.st["next_poll_at"] = 0
+                items, err = self.slice()
+                self.assertIsNone(err)
+                self.assertTrue(self.st["seeded"] or not items, "nothing before the whole scan is done")
+                got += self.kinds(items)
+        self.assertEqual([n for n, k in got if k == "pr-waiting"], [1, 2, 3], "every PR of the baseline, once")
+        self.assertEqual([x for x in got if x[1] != "pr-waiting"], [(4, "pr-opened")], "a later one is new, not waiting")
+        self.assertFalse(self.st["catch_up"])
+
+    def test_catch_up_is_for_a_new_repo_only(self):
+        self.assertTrue(pr_watch.load_state(self.state)["catch_up"], "no state yet: polling was just turned on")
+        write(pr_watch.state_path(self.state), "{garbage")
+        self.assertFalse(pr_watch.load_state(self.state)["catch_up"], "a corrupt file: a quiet reseed")
+        self.assertTrue(pr_watch.valid_state({k: v for k, v in self.st.items() if k != "catch_up"}), "older files lack it")
+        self.assertFalse(pr_watch.valid_state(dict(self.st, catch_up="yes")))
+        self.st = pr_watch.new_state(CANON, catch_up=True)
+        self.gh.repo([])
+        self.assertEqual(self.slice(), ([], None), "no open PRs: no alert")
 
     def test_new_pr_during_seed_wakes(self):
         self.gh.repo([pull(1), pull(2)])
@@ -752,6 +787,161 @@ class SliceTest(SliceBase):
         items, err = self.slice()
         self.assertEqual(err.code, "auth")
         self.assertNotIn(secret, json.dumps(self.st), "titles, bodies and error bodies never reach the state")
+
+
+
+def suites(*results, idle=1):
+    """A check-suites answer: a conclusion each (None = still running), and idle apps that never report."""
+    out = [{"status": "completed" if r else "in_progress", "conclusion": r, "latest_check_runs_count": 2} for r in results]
+    out += [{"status": "queued", "conclusion": None, "latest_check_runs_count": 0}] * idle
+    return {"total_count": len(out), "check_suites": out}
+
+
+class ChecksTest(SliceBase):
+    def setUp(self):
+        SliceBase.setUp(self)
+        self.conf = pr_watch.PrConfig(poll_min=5, gh=self.gh.path, checks=True)
+
+    def ep(self, head, what):
+        return "repos/o/r/commits/%s/%s" % (head, {"suites": "check-suites?per_page=100&page=1", "status": "status?per_page=1"}[what])
+
+    def checks(self, head, *results, status=("pending", 0)):
+        self.gh.set(self.ep(head, "suites"), suites(*results))
+        self.gh.set(self.ep(head, "status"), {"state": status[0], "total_count": status[1], "statuses": []})
+
+    def poll(self, after=300):
+        self.now += after
+        self.st["next_poll_at"] = 0
+        items, err = self.slice()
+        self.assertIsNone(err)
+        return [(i["number"], i["kind"], i.get("state")) for i in items if i["kind"] == "pr-checks"]
+
+    def start(self, *heads, **kw):
+        """Seeded with nothing open, then the PRs open with these heads."""
+        self.seed([])
+        self.gh.repo([pull(i + 1, head=h) for i, h in enumerate(heads)])
+
+    def test_state_of_entries(self):
+        e = lambda *r: [{"done": x is not None, "result": x or ""} for x in r]  # noqa: E731
+        for rs, want in (((), "NONE"), (("success", None), "WAIT"), (("failure", None), "WAIT"), (("success", "neutral", "skipped"), "PASSED"),
+                         (("success", "failure"), "FAILED"), (("cancelled",), "FAILED"), (("timed_out",), "FAILED"), (("",), "FAILED"),
+                         (("success", "action_required"), "NEEDS_APPROVAL"), (("failure", "action_required"), "FAILED")):
+            self.assertEqual(pr_watch.checks_state(e(*rs)), want, rs)
+        self.assertEqual(pr_watch.norm_suites(suites(idle=3)), [], "an app that never reports isn't a check")
+        for bad in ([], {"check_suites": {}}, {"check_suites": ["x"]}, {"check_suites": [{"latest_check_runs_count": "2"}]}):
+            with self.assertRaises(pr_watch.Stop):
+                pr_watch.norm_suites(bad)
+        for bad in ([], {"state": "success"}, {"state": 1, "total_count": 1}):
+            with self.assertRaises(pr_watch.Stop):
+                pr_watch.norm_status(bad)
+
+    def test_one_alert_when_they_finish(self):
+        self.start(A)
+        self.checks(A, "success", None)
+        self.assertEqual(self.poll(), [], "one still runs")
+        self.gh.clear()
+        self.assertEqual(self.poll(), [])
+        self.assertEqual([c["inm"] is not None for c in self.gh.calls()], [True] * 3, "unchanged: cached requests only")
+        self.checks(A, "success", "success")  # the PR itself didn't change
+        self.assertEqual(self.poll(), [(1, "pr-checks", "PASSED")])
+        self.assertEqual(self.poll(), [], "once")
+        self.gh.clear()
+        self.assertEqual(self.poll(), [])
+        self.assertEqual(self.gh.eps(), [LIST], "passed, and time for a late check to start is over: not asked again")
+        self.assertFalse([k for k in self.st["pages"] if "/commits/" in k], "its cached pages are gone")
+
+    def test_failure_rerun_and_new_head(self):
+        self.start(A)
+        self.checks(A, "failure", "success")
+        self.assertEqual(self.poll(), [(1, "pr-checks", "FAILED")])
+        self.checks(A, None, "success")
+        self.assertEqual(self.poll(), [], "re-run")
+        self.checks(A, "success", "success")
+        self.assertEqual(self.poll(), [(1, "pr-checks", "PASSED")])
+        self.gh.repo([pull(1, head=C, updated="2026-12-07T00:00:00Z")])
+        self.checks(C, None)
+        self.assertEqual(self.poll(), [])
+        self.assertEqual(self.st["prs"]["1"]["checks"]["head"], C, "a push starts over")
+        self.checks(C, "action_required")
+        self.assertEqual(self.poll(), [(1, "pr-checks", "NEEDS_APPROVAL")])
+        n = self.now
+        self.poll(pr_watch.CHECKS_MAX_SEC)
+        self.gh.clear()
+        self.poll()
+        self.assertEqual(self.gh.eps(), [LIST], "given up after a day on one head")
+        self.assertGreater(self.now, n)
+
+    def test_commit_statuses_count(self):
+        self.start(A)
+        self.checks(A, "success", status=("pending", 1))
+        self.assertEqual(self.poll(), [])
+        self.checks(A, "success", status=("failure", 1))
+        self.assertEqual(self.poll(), [(1, "pr-checks", "FAILED")])
+
+    def test_no_checks_at_all(self):
+        self.start(A)
+        self.checks(A)
+        self.assertEqual(self.poll(), [])
+        self.assertEqual(self.poll(pr_watch.CHECKS_NONE_SEC), [], "no checks is never a pass")
+        self.gh.clear()
+        self.poll()
+        self.assertEqual(self.gh.eps(), [LIST], "and it isn't asked for ever")
+
+    def test_baseline_results_are_quiet(self):
+        self.checks(A, "failure")
+        self.checks(C, None)
+        self.gh.repo([pull(1, head=A), pull(2, head=C)])
+        self.assertEqual(self.poll(), [], "in already when polling started: recorded only")
+        self.checks(C, "success")
+        self.assertEqual(self.poll(), [(2, "pr-checks", "PASSED")], "still running then: alerted when it finishes")
+
+    def test_login_without_check_access(self):
+        self.start(A)
+        for status in (403, 404):
+            self.st.pop("checks_off", None)
+            self.gh.set(self.ep(A, "suites"), {"message": "Resource not accessible"}, status=status)
+            self.assertEqual(self.poll(), [])
+            self.assertEqual((self.st["last_error"], self.st["failures"]), (None, 0), "PR polling goes on")
+            self.gh.clear()
+            self.poll()
+            self.assertEqual(self.gh.eps(), [LIST], "not asked again for a day")
+
+    def test_one_broken_answer_doesnt_stop_the_rest(self):
+        self.start(A, C)
+        self.gh.set(self.ep(A, "suites"), {}, status=502)
+        self.checks(C, "success")
+        self.assertEqual(self.poll(), [(2, "pr-checks", "PASSED")])
+        self.assertEqual((self.st["last_error"], self.st["failures"]), ("checks-server", 0), "shown, without backing off")
+        self.checks(A, "success")
+        self.assertEqual(self.poll(), [(1, "pr-checks", "PASSED")])
+        self.assertIsNone(self.st["last_error"])
+
+    def test_budget_takes_turns(self):
+        heads = ["%040x" % (0xabc0000 + i) for i in range(6)]
+        for h in heads:
+            self.checks(h, None)
+        self.start(*heads)
+        for _ in range(4):
+            self.poll()
+        with unittest.mock.patch.object(pr_watch, "SLICE_REQUESTS", 5):  # the list and two PRs
+            for h in heads:
+                self.checks(h, "success")
+            got = [self.poll() for _ in range(3)]
+        self.assertEqual([len(g) for g in got], [2, 2, 2])
+        self.assertEqual(sorted(n for g in got for n, _, _ in g), [1, 2, 3, 4, 5, 6])
+
+    def test_saved_state_and_line(self):
+        self.start(A)
+        self.checks(A, None)
+        self.poll()
+        for f in (lambda c: c.update(state="FINE"), lambda c: c.pop("head"), lambda c: c.update(since="x"), lambda c: c.update(quiet=0)):
+            s = copy.deepcopy(self.st)
+            f(s["prs"]["1"]["checks"])
+            self.assertFalse(pr_watch.valid_state(s))
+        line = lambda st: watch_pending.summaries([dict(item(1), kind="pr-checks", state=st, head_sha=A)])[0][1]  # noqa: E731
+        self.assertEqual(line("PASSED"), " PR %s#1 checks passed (head %s);" % (CANON, A[:12]))
+        self.assertEqual(line("FAILED"), " PR %s#1 checks FAILED (head %s);" % (CANON, A[:12]))
+        self.assertEqual(line("NEEDS_APPROVAL"), " PR %s#1 checks need approval to run (head %s);" % (CANON, A[:12]))
 
 
 class ErrorTest(SliceBase):
@@ -1160,8 +1350,10 @@ class LoopTest(LoopBase):
     def test_seed_then_alert_then_delivery(self):
         self.gh.repo([pull(1)])
         lp = self.loop(sync=True)
-        self.assertEqual(self.tick(lp), "")
-        self.assertEqual(self.br.sends(), [], "the first poll only learns")
+        self.assertIn("woke Jarvis", self.tick(lp))
+        self.assertEqual([s[0] for s in self.br.sends()],
+                         ["[jarvis watch] PR polling is on for github.com/o/r, 1 PR already open: #1;"], "caught up, once")
+        self.br.calls.clear()
         self.assertTrue(pr_watch.load_state(self.state)["seeded"])
         self.assertEqual(stat.S_IMODE(os.stat(pr_watch.state_path(self.state)).st_mode), 0o600)
         self.assertIsNone(self.pending())
@@ -1185,7 +1377,7 @@ class LoopTest(LoopBase):
         write(os.path.join(self.root, "handoffs/2026-12-09-1000-a.md"), "# a\nstatus: done\nbrief: handoffs/briefs/a.md\n")
         t0 = time.monotonic()
         self.tick(lp)
-        self.assertLess(time.monotonic() - t0, 2, "a tick never waits on the slice")
+        self.assertLess(time.monotonic() - t0, 3.5, "a tick never waits on the slice")
         self.assertEqual(len(self.br.sends()), 1)
         self.assertIn("handoff handoffs/2026-12-09-1000-a.md (done)", self.br.sends()[0][0])
         t0 = time.monotonic()
@@ -1503,7 +1695,8 @@ class BinTest(Temp):
         self.gh.repo([pull(1)])
         p = self.jarvis("watch", "--once")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(self.gh.eps(), ["user", LIST, ic(1), rc(1), rv(1)])
+        self.assertEqual(self.gh.eps(), ["user", LIST, ic(1), rc(1), rv(1),
+                                         "repos/o/r/commits/%s/check-suites?per_page=100&page=1" % sha(1)])
         out = self.jarvis("watch", "--pr-status").stdout.decode()
         self.assertIn("PR polling: every 5 min · github.com/o/r · up to date", out)
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.root, "handoffs/.jarvis/pr-state.json")).st_mode), 0o600)

@@ -15,7 +15,9 @@ import string
 from jarvis_core import fsutil, pr_watch, records, textio
 
 META = "pr_meta"
+_CHECKS = {"PASSED": "checks passed", "FAILED": "checks FAILED", "NEEDS_APPROVAL": "checks need approval to run"}
 _LABEL = {"pr-comment": "comments", "pr-review-comment": "review comments"}
+WAITING_SHOWN = 20  # PR numbers named in one "already open" line; the rest are counted
 _ORDER = {k: i for i, k in enumerate(pr_watch.KINDS)}
 
 
@@ -90,9 +92,13 @@ def read(state):
 
 def summaries(items):
     """One (kind, " <text>;") per repo/PR/kind: the count summed, the latest revision and head,
-    from validated ids and hashes only."""
-    groups = {}
+    from validated ids and hashes only. The PRs already open when polling was turned on are one
+    line per repo."""
+    groups, waiting = {}, {}
     for it in items:
+        if it["kind"] == "pr-waiting":
+            waiting.setdefault(it["repo"], set()).add(it["number"])
+            continue
         k = (it["repo"], it["number"], it["kind"])
         g = groups.get(k)
         if g is None:
@@ -101,6 +107,11 @@ def summaries(items):
             latest = it if it["seq"] > g["seq"] else g
             groups[k] = dict(latest, count=g["count"] + it["count"], first_at=min(g["first_at"], it["first_at"]))
     out = []
+    for repo, nums in sorted(waiting.items()):
+        n, shown = len(nums), sorted(nums)[:WAITING_SHOWN]
+        out.append(("pr-waiting", " PR polling is on for %s, %d PR%s already open: %s%s;" % (
+            repo, n, "" if n == 1 else "s", ", ".join("#%d" % x for x in shown),
+            " and %d more" % (n - len(shown)) if n > len(shown) else "")))
     for (repo, n, kind), g in sorted(groups.items(), key=lambda x: (x[0][0], x[0][1], _ORDER[x[0][2]])):
         head, rev = g["head_sha"][:12], g["revision"][:8]
         pr = "PR %s#%d" % (repo, n)
@@ -108,6 +119,8 @@ def summaries(items):
             text = "%s opened (head %s)" % (pr, head)
         elif kind == "pr-updated":
             text = "%s updated (head %s, rev %s)" % (pr, head, rev)
+        elif kind == "pr-checks":
+            text = "%s %s (head %s)" % (pr, _CHECKS.get(g.get("state"), "checks finished"), head)
         elif kind == "pr-review":
             text = "%s review %s (id %d, rev %s)" % (pr, g.get("state") or "SUBMITTED", g["object_id"], rev)
             if g["count"] > 1:

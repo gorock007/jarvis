@@ -1470,7 +1470,11 @@ class ProcsTest(ProcTemp):
         os.makedirs(self.path("home", ".claude"))
         os.symlink(sess, self.path("home", ".claude", "sessions"))  # the same folder twice: read once
         os.makedirs(self.path("bin"))
-        os.symlink(shutil.which("sleep"), self.path("bin", "claude"))
+        # a script, not a symlink to sleep: a multi-call coreutils (uutils, Ubuntu 26.04's) picks the tool by
+        # the name it's run as, so a "claude" link to it exits at once instead of sleeping
+        with open(self.path("bin", "claude"), "w") as fh:
+            fh.write("#!%s -I\nimport sys, time\ntime.sleep(float(sys.argv[1]))\n" % sys.executable)
+        os.chmod(self.path("bin", "claude"), 0o755)
         ok = self.spawn("sleep", "30")
         bad = self.spawn("sleep", "30")
         nostart = self.spawn("sleep", "30")
@@ -1638,7 +1642,7 @@ class RunsTest(RunsBase):
     def test_close_refusals_without_host(self):
         self.put("handoffs/OPEN.md", "Jarvis session: jt-1 · claude\n")
         ctx = runs_ctx(self.root, host="")
-        use = "usage: jarvis close <terminal> [--drop-worktree]"
+        use = "usage: jarvis close <terminal>"
         for args, msg in (([], use), ([""], use),
                           (["t-1"], "no host: run Jarvis in a Superset terminal, an Ultron session, a Rex tab or inside "
                                     "tmux, or set JARVIS_HOST in handoffs/jarvis.conf")):
@@ -1752,142 +1756,6 @@ class HeadlessRunsTest(RunsBase):
                          (False, "hl-00000000000000ff is not a headless run of this checkout"))
 
 
-class TreeRunsTest(RunsBase):
-    """Worker worktrees in the core: which runs have one, which one merge takes, and close's words for finish."""
-    B = "handoffs/briefs/b.md"
-
-    def tree(self, run, wstate, spawned, brief=B, wid="wid-%s"):
-        self.rec(run, "run: %s\nbrief: %s\nstate: running\nspawned: %d\nworktree: /trees/%s\nworktree_id: %s\n"
-                      "worktree_state: %s\n" % (run, brief, spawned, run, wid % run if wid else "", wstate))
-
-    def test_tree_runs(self):
-        self.tree("term-kept", "kept", 200)
-        self.tree("term-active", "active", 100)
-        for i, w in enumerate(("adopted", "released", "removed", "")):
-            self.tree("term-%s" % (w or "blank"), w, 300 + i)
-        self.tree("term-noid", "active", 400, wid="")
-        self.tree("term-other", "active", 50, brief="handoffs/briefs/other.md")
-        self.rec("term-plain", "run: term-plain\nbrief: %s\nstate: running\nspawned: 10\n" % self.B)
-        self.assertEqual(runs.tree_runs(self.ctx, self.B), ["term-active", "term-kept"])
-        self.assertEqual(runs.tree_runs(self.ctx, "handoffs/briefs/other.md"), ["term-other"])
-        self.assertEqual(runs.tree_runs(self.ctx, "handoffs/briefs/none.md"), [])
-
-    def test_tree_run(self):
-        self.rec("term-plain", "run: term-plain\nbrief: %s\nstate: running\nspawned: 10\n" % self.B)
-        self.assertEqual(merge._tree_run(self.ctx, self.B, ""), "")      # no tree run: the shared checkout
-        self.assertEqual(merge._tree_run(self.ctx, "", ""), "")
-        self.tree("term-one", "active", 100)
-        self.assertEqual(merge._tree_run(self.ctx, self.B, ""), "term-one")
-        self.tree("term-two", "kept", 200)
-        with self.assertRaises(Die) as e:
-            merge._tree_run(self.ctx, self.B, "")
-        self.assertEqual(e.exception.msg, "%s has 2 runs with a worktree: term-one term-two; say which: --run <id> "
-                                          "(nothing merged)" % self.B)
-        self.assertEqual(merge._tree_run(self.ctx, self.B, "term-two"), "term-two")
-        self.assertEqual(merge._tree_run(self.ctx, self.B, "term-tw"), "term-two")   # cut short, as status prints it
-        with self.assertRaises(Die) as e:
-            merge._tree_run(self.ctx, self.B, "term-plain")
-        self.assertEqual(e.exception.msg, "--run term-plain: not a run of %s with a worktree (those: term-one term-two)"
-                         % self.B)
-
-    def test_pr_fix(self):
-        """merge refuses a pr-fix handoff: by the brief's header, any pr-fix run's record (its tree gone too) matched by
-        brief or handoff path however spelt, or by slug for a handoff naming no brief, or the manifest; fails closed."""
-        calls = []
-        H = "handoffs/2026-12-09-1800-b.md"
-
-        def manifest(rc, d):
-            def fake(ctx, op, *flags):
-                calls.append((op,) + flags)
-                return rc, d
-            return unittest.mock.patch.object(runs, "wt", fake)
-
-        self.put(self.B, "# b\nworktree: yes\n")
-        self.rec("term-plain", "run: term-plain\nbrief: %s\nstate: closed\nspawned: 10\n" % self.B)
-        self.assertFalse(merge._pr_fix(self.ctx, H, self.B, ""))
-        self.assertFalse(merge._pr_fix(self.ctx, H, "", ""))
-        self.tree("term-one", "active", 100)
-        with manifest(0, {"manifest": {"purpose": ""}}):
-            self.assertFalse(merge._pr_fix(self.ctx, H, self.B, "term-one"))
-        with manifest(0, {"manifest": {"purpose": "pr-fix"}}):   # an older or incomplete run record: the manifest says so
-            self.assertTrue(merge._pr_fix(self.ctx, H, self.B, "term-one"))
-        self.assertEqual(calls[-1], ("describe", "--id", "wid-term-one"))
-        with manifest(1, {"ok": False, "error": "not this user's manifest"}):   # can't be ruled out: refused
-            with self.assertRaises(Die) as e:
-                merge._pr_fix(self.ctx, H, self.B, "term-one")
-        self.assertEqual(e.exception.msg, "worktree wid-term-one of run term-one: its manifest can't be read (not this "
-                                          "user's manifest), so it can't be ruled out as a pr-fix tree: jarvis doctor "
-                                          "shows it (nothing merged)")
-        with manifest(127, {}):
-            with self.assertRaises(Die):
-                merge._pr_fix(self.ctx, H, self.B, "term-one")
-        self.put(self.B, "# b\nworktree: yes\nworktree-base: %s\nworktree-purpose:  pr-fix\n" % ("a" * 40))
-        self.assertTrue(merge._pr_fix(self.ctx, H, self.B, ""))
-        self.put(self.B, "# b\nworktree: yes\n")
-        P = "handoffs/briefs/2026-12-09-1700-pr-seven.md"
-        self.rec("term-gone", "run: term-gone\nbrief: %s\nstate: closed\nspawned: 50\nworktree: /trees/g\n"
-                              "worktree_id: wid-g\nworktree_purpose: pr-fix\nworktree_state: removed\n" % P)
-        n = len(calls)
-        for ho, brief in ((H, P),                                          # its tree removed: still never merged
-                          (H, "./" + P), (H, "`%s`" % P), (H, os.path.join(self.root, P)),   # however spelt
-                          (H, "handoffs/briefs/../briefs/" + P[16:]),
-                          (P, ""),                                          # the handoff given is the brief itself
-                          ("handoffs/2026-12-09-1900-pr-seven.md", "")):    # no brief: named: its slug
-            self.assertTrue(merge._pr_fix(self.ctx, ho, brief, ""), (ho, brief))
-        self.assertFalse(merge._pr_fix(self.ctx, "handoffs/2026-12-09-1900-pr-seven.md", self.B, ""))  # names another
-        self.assertFalse(merge._pr_fix(self.ctx, "handoffs/2026-12-09-1900-pr-eight.md", "", ""))
-        self.assertFalse(merge._pr_fix(self.ctx, H, "handoffs/briefs/other.md", ""))
-        self.assertEqual(len(calls), n)
-        self.assertEqual(merge._slug("handoffs/2026-12-09-1755-pr-head-fixes.md"), "pr-head-fixes")
-        self.assertEqual(merge._slug("handoffs/briefs/plain.md"), "plain")
-
-    def test_pr_fix_refused_before_anything_runs(self):
-        self.put(self.B, "# b\nworktree: yes\nworktree-purpose: pr-fix\n")
-        self.put("handoffs/h.md", "# h\nstatus: done\nbrief: %s\n## Files\n- a.txt\n" % self.B)
-        for flags in ([], ["--check"], ["--force"], ["--check", "--verify"]):
-            out = io.StringIO()
-            with self.assertRaises(Die) as e, contextlib.redirect_stdout(out):
-                merge.cmd_merge(self.ctx, ["handoffs/h.md"] + flags)
-            self.assertEqual(out.getvalue(), "handoffs/h.md · status: done · brief: %s\n" % self.B)   # nothing past it
-            self.assertIn("pr-fix worktrees never merge into the shared checkout", e.exception.msg)
-            self.assertIn("separate lead-owned checkout of the verified PR branch", e.exception.msg)
-
-    def test_wt_finish_messages(self):
-        self.tree("term-w", "active", 100)
-        self.rec("term-none", "run: term-none\nbrief: %s\n" % self.B)
-        calls = []
-
-        def answer(rc, d):
-            def fake(ctx, op, *flags):
-                calls.append((op,) + flags)
-                return rc, d
-            return unittest.mock.patch.object(runs, "wt", fake)
-
-        self.assertEqual(runs.wt_finish(self.ctx, "term-none", "closed"), (True, ""))   # no tree: nothing asked
-        self.assertEqual(calls, [])
-        with answer(0, {"state": "removed"}):
-            self.assertEqual(runs.wt_finish(self.ctx, "term-w", "closed"), (True, "worktree removed"))
-        self.assertEqual(calls[-1], ("finish", "--id", "wid-term-w", "--how", "closed", "--run", "term-w"))
-        with answer(0, {"state": "removed", "patch": "/p/u.patch", "files": 2}):
-            self.assertEqual(runs.wt_finish(self.ctx, "term-w", "merged", ["a.txt", "b.txt"]),
-                             (True, "worktree removed (its unlisted changes kept in /p/u.patch)"))
-        self.assertEqual(calls[-1][-4:], ("--exclude", "a.txt", "--exclude", "b.txt"))
-        with answer(0, {"state": "removed", "patch": "/p/c.patch"}):
-            self.assertEqual(runs.wt_finish(self.ctx, "term-w", "drop"), (True, "worktree removed (its changes kept in /p/c.patch)"))
-        for n, words in ((1, "1 changed file"), (3, "3 changed files")):
-            with answer(0, {"state": "kept", "patch": "/p/k.patch", "files": n}):
-                self.assertEqual(runs.wt_finish(self.ctx, "term-w", "closed"), (
-                    True, "kept /trees/term-w (%s; patch at /p/k.patch): spawn --after to continue there, "
-                          "or jarvis close term-w --drop-worktree" % words))
-        with answer(1, {"ok": False, "error": "a process has its cwd there", "patch": "/p/d.patch"}):
-            self.assertEqual(runs.wt_finish(self.ctx, "term-w", "drop"), (
-                False, "worktree NOT dropped: a process has its cwd there; its changes are in /p/d.patch"))
-        with answer(1, {}):
-            self.assertEqual(runs.wt_finish(self.ctx, "term-w", "closed"), (
-                False, "worktree left at /trees/term-w (jarvis-worktree.py finish failed): jarvis doctor --apply "
-                       "removes it once nothing runs there"))
-
-
 class RunsBinTest(ProcTemp):
     """jarvis close and _run-set through bin/jarvis (core_exec) in a throwaway repo with a fake host."""
 
@@ -1943,7 +1811,7 @@ class RunsBinTest(ProcTemp):
             return fh.read()
 
     def test_close_refusals(self):
-        self.assertEqual(self.jarvis("close"), (1, "", "jarvis: usage: jarvis close <terminal> [--drop-worktree]\n"))
+        self.assertEqual(self.jarvis("close"), (1, "", "jarvis: usage: jarvis close <terminal>\n"))
         self.assertEqual(self.jarvis("close", "jt-1"), (1, "", "jarvis: jt-1 is Jarvis's own terminal\n"))
         self.assertEqual(self.jarvis("close", "hl-0123456789abcdef"),
                          (1, "", "jarvis: hl-0123456789abcdef: no headless run of this checkout (nothing closed)\n"))
@@ -5579,86 +5447,6 @@ class WatchBinTest(Temp):
         self.assertEqual(text().count("1100-y.md (done);"), 1, "the re-exec didn't re-seed or re-announce")
         p.terminate()
         self.assertEqual(p.wait(10), 143)
-
-
-class WorktreeAttributionTest(WatchBase):
-    """A worker in its own worktree (jarvis-worktree.py): claude_here, brief_of_session and the budget's
-    transcripts find it under the tree, from trusted manifests and run records' worktree: (procs.live_worktrees)."""
-
-    BRIEF = "handoffs/briefs/w.md"
-    SPAWN = "You are a Jarvis worker. Read AGENTS.md, then do the task in handoffs/briefs/w.md."
-
-    def setUp(self):
-        WatchBase.setUp(self)
-        self.tree = os.path.join(os.path.realpath(self.tmp), "wt", "repo-1", "w-20261206T000000-abcdef")
-        os.makedirs(self.tree)
-        write(os.path.join(self.tree, ".git"), "gitdir: %s/.git/worktrees/w\n" % self.root)
-        write(os.path.join(self.root, self.BRIEF), "# w\n")
-        self.manifest("w-20261206T000000-abcdef", self.tree, run="w1")
-        records.RecordStore(self.state).update("w1", [("brief", self.BRIEF), ("agent", "claude"), ("state", "running"),
-                                                      ("spawned", str(int(time.time()) - 3600)), ("worktree", self.tree),
-                                                      ("worktree_state", "active")])
-
-    def manifest(self, wid, tree, **kv):
-        m = {"schema": "jarvis-worktree-1", "id": wid, "root": self.ctx.rootp, "tree": tree, "run": "-", "phase": "bound"}
-        m.update(kv)
-        p = os.path.join(self.state, "worktrees", wid, "owner")
-        write(p, "".join("%s: %s\n" % x for x in m.items()))
-        return p
-
-    def proj(self, path):
-        return os.path.join(self.ctx.claude_dir, "projects", re.sub(r"[^A-Za-z0-9]", "-", path))
-
-    def test_live_worktrees(self):
-        good2 = os.path.join(self.tmp, "wt", "repo-1", "good2")
-        self.manifest("good2", good2)
-        self.manifest("other-root", "/x/other-root", root="/elsewhere")
-        self.manifest("old-schema", "/x/old-schema", schema="jarvis-worktree-0")
-        self.manifest("removed", "/x/removed", phase="removed")
-        self.manifest("rel", "x/rel")
-        self.manifest("run-removed", "/x/run-removed", run="w9")
-        records.RecordStore(self.state).update("w9", [("worktree", "/x/run-removed"), ("worktree_state", "removed")])
-        records.RecordStore(self.state).update("w8", [("worktree", "/x/rec-only"), ("worktree_state", "kept")])
-        link = os.path.join(self.state, "worktrees", "linked")
-        os.makedirs(link)
-        os.symlink(self.manifest("real", "/x/via-link"), os.path.join(link, "owner"))
-        os.unlink(os.path.join(self.state, "worktrees", "real", "owner"))
-        got = procs.live_worktrees(self.ctx)
-        self.assertEqual(got, [good2, os.path.realpath(good2), self.tree, "/x/rec-only"])
-
-    def test_claude_here_sees_tree_session(self):
-        sess = os.path.join(self.ctx.claude_dir, "sessions")
-        p, q = self.spawn("sleep", "30"), self.spawn("sleep", "30")
-        for n, pid, cwd in (("1", p.pid, self.tree), ("2", q.pid, "/x/not-a-tree")):
-            write(os.path.join(sess, n + ".json"), json.dumps({"pid": pid, "sessionId": "sid-" + n, "cwd": cwd,
-                                                              "procStart": procs.lstart_of(pid).replace("_", " ")}))
-        self.assertEqual(procs.claude_here(self.ctx), [(str(p.pid), procs.lstart_of(p.pid), "sid-1", "-")])
-        records.RecordStore(self.state).update("w1", [("worktree_state", "removed")])
-        self.manifest("w-20261206T000000-abcdef", self.tree, run="w1", phase="removed")
-        self.assertEqual(procs.claude_here(self.ctx), [], "a removed tree isn't this checkout's any more")
-
-    def test_brief_of_session_under_tree(self):
-        write(os.path.join(self.proj(self.tree), "s-tree.jsonl"), json.dumps({"message": self.SPAWN}) + "\n")
-        write(os.path.join(self.proj(self.root), "s-root.jsonl"), json.dumps({"message": self.SPAWN}) + "\n")
-        self.assertEqual(runs.brief_of_session(self.ctx, "s-tree"), self.BRIEF)
-        self.assertEqual(runs.brief_of_session(self.ctx, "s-root"), self.BRIEF)
-        self.assertEqual(runs.brief_of_session(self.ctx, "s-none"), "")
-
-    def test_transcript_files_and_find_session(self):
-        sp = int(records.RecordStore(self.state).get("w1", "spawned"))
-        write(os.path.join(self.proj(self.tree), "s-tree.jsonl"), json.dumps({"message": self.SPAWN}) + "\n")
-        write(os.path.join(self.proj(self.tree), "s-tree/subagents/a.jsonl"), "")
-        sdir = os.path.join(self.ctx.claude_dir, "sessions")
-        os.makedirs(os.path.join(self.tree, "src"))
-        write(os.path.join(sdir, "1.json"), json.dumps({"sessionId": "s-tree", "startedAt": (sp + 5) * 1000,
-                                                        "cwd": os.path.join(self.tree, "src")}))
-        self.assertEqual(budget.find_session(self.ctx, "w1"), "s-tree")
-        self.assertEqual(budget.transcript_files(self.ctx, "w1"),
-                         [os.path.join(self.proj(self.tree), "s-tree.jsonl"),
-                          os.path.join(self.proj(self.tree), "s-tree/subagents/a.jsonl")])
-        records.RecordStore(self.state).update("w1", [("worktree", "")])
-        budget.bud(self.ctx).update("w1", [("sid", "")])
-        self.assertEqual(budget.find_session(self.ctx, "w1"), "", "without worktree: a tree's session isn't the run's")
 
 
 class ZZPycacheTest(unittest.TestCase):

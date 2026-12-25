@@ -10,11 +10,11 @@ process, and `<terminal>` below is its run id (`hl-…`).
 You never call a host directly. These commands work the same on every host:
 
 ```bash
-handoffs/bin/jarvis spawn <brief.md> [--after <handoff>] [--attach <file>]... [--worktree]
+handoffs/bin/jarvis spawn <brief.md> [--after <handoff>] [--attach <file>]...
 handoffs/bin/jarvis read  <terminal> [<lines>]       # bottom of a worker's screen (default 80 lines)
 handoffs/bin/jarvis send  <terminal> "<text>"        # types it and presses Enter; prints whom it reached
 handoffs/bin/jarvis send  <terminal> --keys enter    # or esc, tab, shift+tab, up, down, 1, y, ctrl+c, comma-separated
-handoffs/bin/jarvis close <terminal> [--drop-worktree]  # cancel a worker: close, verify it exited, record; merge closes finished ones
+handoffs/bin/jarvis close <terminal>                  # cancel a worker: close, verify it exited, record; merge closes finished ones
 handoffs/bin/jarvis watch --start                    # the watcher, in a terminal of its own
 ```
 
@@ -184,9 +184,7 @@ minutes (default 15, 0–1440, `0` disables) by:
 - `jarvis status` and `jarvis band`, while agy leads, an agy worker runs, or a
   reading already exists (`jarvis band --refresh` refreshes on demand);
 - `jarvis watch`, while a managed agy lead runs or agy is the handover target
-  (below);
-- the GUI chat (`jarvis ui`), while agy leads, unless started with
-  `--no-quota-refresh`.
+  (below).
 
 All of them share one lock and the `agy-quota.tried` stamp, so agy is asked
 at most once per interval whoever asks. The cached reading (stale after
@@ -304,39 +302,15 @@ unattended.
   --stop` stops that background watcher.
 - No idle `/clear`: start a fresh session yourself when the context is long.
 
-## Worker worktrees on each host
-
-A brief with `worktree: yes` (or `spawn --worktree`) runs its worker in a git
-worktree of its own (`lifecycle.md`, Worker worktrees). The host has to start
-the agent with that tree as its cwd. Not every host can do that yet:
-
-| Host | Worker worktrees |
-| --- | --- |
-| tmux | yes: the launch script `cd`s into the tree |
-| rex | yes: the tab opens in the tree and its launch script `cd`s there |
-| headless | yes: every turn starts in the tree |
-| superset | agy only: its launch script can `cd` there. `superset agents create` has no cwd, so its agents run in the workspace folder |
-| ultron | refused: Ultron launches the agent itself, and whether it takes a cwd outside a registered project is unchecked |
-| an added host | refused, unless it defines `_worktree` (below) |
-
-`opencode` is refused on every host: whether it can write its handoff into
-the main checkout without a permission prompt is unchecked. A refused spawn
-says `host <host> can't start a <agent> worker in a worktree (nothing
-spawned)` and starts nothing.
-
 ## Adding a host
 
 A host is seven shell functions, `<name>_self`, `_spawn`, `_run`, `_list`,
-`_read`, `_send` and `_close`, in `handoffs/bin/hosts/<name>.sh`. Three more
+`_read`, `_send` and `_close`, in `handoffs/bin/hosts/<name>.sh`. Two more
 are optional:
 
 - `_clear`, if the host can restart an agent on a fresh context.
 - `_titles`, printing `<id><TAB><title>` per open terminal, so `jarvis
   doctor` can name the terminals it doesn't know.
-- `_worktree <agent>`, succeeding when `_spawn` can start that agent with its
-  cwd in `$SPAWN_CWD`, a worker's own worktree. Spawn sets `SPAWN_CWD` only for
-  a `worktree: yes` brief. Without this function, or when it fails, such a
-  spawn is refused.
 
 Select it with `JARVIS_HOST=<name>` in `jarvis.conf`. The contract is spelled out in
 the "hosts" comment block of `handoffs/bin/lib/hosts.sh`, and
@@ -469,15 +443,13 @@ agent can instead be told to follow `handoffs/JARVIS.md` and the
 handoffs/bin/jarvis lead            # --print shows the launch instead, and starts nothing
 ```
 
-Its flags: `jarvis lead [--print] [--force] [--detach] [--no-ui] [--primary |
+Its flags: `jarvis lead [--print] [--force] [--detach] [--primary |
 --recover]`.
 
 - `--print` writes a preview launch (`handoffs/.jarvis/launch/lead/preview`,
   never the running one's files), shows it, and starts nothing. It can't be
   combined with `--primary`, `--recover` or `--detach`.
 - `--force` skips only the check that agy has the jarvis plugin.
-- `--no-ui` skips the GUI chat's automatic start for this run
-  ([below](#jarvis-gui-chat-jarvis-ui)).
 - `--primary` asks a running managed lead to hand the lead back to
   `jarvis.conf`'s agent; with none running, that agent starts.
 - `--recover` verifies and stops what a supervisor that died left behind,
@@ -690,44 +662,3 @@ On failure it exits with its own code:
 `jarvis close` is refused on that terminal: `jarvis handover` replaces the
 lead in place. The watcher's hold and pinning are in `lifecycle.md`
 ([Managed lead handover](lifecycle.md#managed-lead-handover)).
-
-### Jarvis GUI chat (`jarvis ui`)
-
-`handoffs/bin/jarvis-ui.py` is a local web chat for this checkout. It is a
-Python 3.9+ stdlib server bound to `127.0.0.1`. It renders the lead's agy or
-Claude Code transcript live and shows workers, questions and handoffs from
-`OPEN.md`. Replies go to the Jarvis terminal with `jarvis send`.
-
-```text
-jarvis ui --start [--no-open]   # in the background; on Rex it opens in a browser pane (not with --no-open)
-jarvis ui --stop
-jarvis ui --status              # pid and port only
-jarvis ui --open                # focus or open it in Rex; elsewhere, where the URL is; starts it if needed
-jarvis ui [jarvis-ui.py args]   # foreground, e.g. --port N, --no-quota-refresh, --once-state
-```
-
-- **Started by `jarvis lead`.** `JARVIS_UI` decides: `auto` (the default)
-  starts it whenever `jarvis lead` starts a lead on Rex, whatever the agent
-  (managed or not). `1` starts it on any host, and `0` never does.
-  `jarvis lead --no-ui` skips it for one start. `--print`, `--recover` and
-  `--detach` never start it.
-- **On Rex.** It opens in a Rex browser pane that is zoomed, and later opens
-  focus and zoom that same pane again. Failing to open warns and never stops
-  the lead.
-- **Survives the terminal.** `--start` detaches it into an OS session of its
-  own, so it outlives the terminal, `SIGHUP` and Ctrl-C. Its files are
-  `handoffs/.jarvis/ui.{pid,url,log,block}`, all `0600`. `ui.url` holds the
-  secret token: `--status` never prints it, and `--open` off Rex names the
-  file instead.
-- **The page.**
-  - A Chat | Terminal tab. Terminal shows the lead's screen, or a chosen
-    worker's.
-  - A Status drawer, collapsed by default (Esc or ✕ closes it).
-  - Header bars, coloured green, amber or red:
-    - context and Claude quota turn amber at 50% used and red at 75%;
-    - agy quota bars use the default agy cuts (5h amber at 50% left and red
-      at 20%; 7d amber at 40% and red at 15%).
-- **Refreshing agy quota.** While agy leads, it starts the agy quota refresh
-  in the background when it is due (`JARVIS_AGY_QUOTA_REFRESH_MIN`, sharing
-  the same stamp as `status` and the watcher). It never waits for it.
-  `--no-quota-refresh` turns this off.

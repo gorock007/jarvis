@@ -1282,6 +1282,17 @@ class SupTemp(Temp):
                 out.append(g)
         return out
 
+    def closed_request(self, rid):
+        """A closed request's archive. Waited for: it leaves the state first and is archived a moment later."""
+        p = os.path.join(lead_state.archive_dir(self.state), rid, "request.json")
+        until(lambda: os.path.isfile(p), what="request %s's archive" % rid)
+        with open(p) as f:
+            return json.load(f)
+
+    def only_cli(self, gen):
+        """Exactly this generation's agent runs. Waited for: a fake accepts first and notes its PID a moment later."""
+        until(lambda: self.live_clis() == [gen], what="generation %d to be the one agent running (now %s)" % (gen, self.live_clis()))
+
 
 class SupervisorRunTest(SupTemp):
     def test_start_send_read_stop(self):
@@ -1386,13 +1397,13 @@ class HandoverRunTest(SupTemp):
         self.assertEqual((doc["active"]["agent"], doc["active"]["native_session"], doc["active"]["request_id"]),
                          ("claude", "sess-2", rid))
         self.assertFalse(alive(self.pid_of(1)), "the source is gone")
-        self.assertEqual(self.live_clis(), [2], "one agent child")
+        self.only_cli(2)
         self.assertIsNone(worker.poll(), "the worker untouched")
         self.assertEqual(self.launches(), ["1", "2"])
         with open(self.open, "rb") as f:
             got = f.read()
         self.assertEqual(got, OPEN_TEXT.replace("jt-1 · agy/gemini-4-neon-high", "jt-1 · claude/claude-opus-5-5").encode())
-        self.assertTrue(os.path.isfile(os.path.join(lead_state.archive_dir(self.state), rid, "request.json")))
+        self.assertEqual(self.closed_request(rid)["id"], rid)
         self.assertEqual(json.loads(self.fake("env", 2))["JARVIS_LEAD_REQUEST"], rid)
         acc = json.loads(self.fake("accept", 2))
         self.assertTrue(acc["ok"], acc)
@@ -1405,7 +1416,7 @@ class HandoverRunTest(SupTemp):
         self.rpc("handover", request_id=rid)
         self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2")
         self.assertIn("INT", self.fake("sig", 1), "interrupted mid-turn first")
-        self.assertEqual(self.live_clis(), [2])
+        self.only_cli(2)
         self.assertEqual(self.launches(), ["1", "2"])
 
     def test_stubborn_child_and_its_tool(self):
@@ -1464,9 +1475,7 @@ class HandoverRunTest(SupTemp):
         self.assertEqual(doc["active"]["generation"], 1, "the source keeps the lead")
         self.assertTrue(alive(self.pid_of(1)))
         self.assertTrue(doc["episodes"]["agy"]["attempted"], "the attempt stays consumed")
-        with open(os.path.join(lead_state.archive_dir(self.state), rid, "request.json")) as f:
-            r = json.load(f)
-        self.assertIn("target red now", r["error"])
+        self.assertIn("target red now", self.closed_request(rid)["error"])
         self.assertTrue(self.rpc("send", text="still here", enter=True)["ok"], "deliveries resume")
 
     def test_acceptance_timeout_then_retry(self):
@@ -1942,7 +1951,8 @@ class HandleTest(Temp):
             return sup.handle(raw, me).get("code")
         self.assertEqual(code(req(action="status", boot="é" * 32)), "boot", "a non-ASCII boot token")
         deep = b'{"id":"abababababababab","action":"status","x":' + b"[" * 60000 + b"]" * 60000 + b"}"
-        self.assertEqual(code(deep), "usage", "nesting past the recursion limit")
+        # Python 3.14's json reads this far down, so the request gets on to its missing boot token
+        self.assertIn(code(deep), ("usage", "boot"), "nesting past the recursion limit")
         self.assertEqual(code(req(action="send", text="\ud800")), "usage", "a lone surrogate")
         for action, kw in (("send", {"text": 5}), ("send", {"text": "x", "enter": "yes"}), ("read", {"bytes": True}),
                            ("accept", {"request_id": "ab" * 16, "native_session": 5}), ("cancel", {"request_id": "x"}),
@@ -2919,7 +2929,7 @@ class LeadHostTest(SupTemp):
         self.assertIsNone(CREATE_CLOSE.search(log), "no host create, close or clear: %s" % log)
         with open(self.open) as f:
             self.assertEqual(f.read(), self.open_text(lead, worker, "claude/claude-opus-5-5"), "the lead's and the worker's ids kept")
-        self.assertEqual(self.live_clis(), [2])
+        self.only_cli(2)
 
     def test_rex(self):
         self.host_case("rex")
@@ -3595,8 +3605,11 @@ class AutoTemp(WatchTemp, CliTemp):
     def requests(self):
         """Every request ever opened: the current one and the archived ones."""
         d = lead_state.archive_dir(self.state)
+        doc = self.doc()
+        rid, cur = (doc["active"] or {}).get("request_id"), doc["request"]
+        if rid and not (cur and cur["id"] == rid):
+            self.closed_request(rid)  # accepted: its archive is on its way
         done = sorted(n for n in os.listdir(d) if os.path.isfile(os.path.join(d, n, "request.json"))) if os.path.isdir(d) else []
-        cur = self.doc()["request"]
         return done + ([cur["id"]] if cur and cur["id"] not in done else [])
 
     def preps(self, gen=1):
@@ -3710,7 +3723,7 @@ class AutoHandoverTest(AutoTemp):
         self.limit(gen=1)
         self.tick()
         rid = self.rid() if self.doc()["request"] else self.requests()[0]
-        req = self.jload(os.path.join(lead_state.archive_dir(self.state), rid, "request.json")) if not self.doc()["request"] \
+        req = self.closed_request(rid) if not self.doc()["request"] \
             else self.doc()["request"]
         self.assertEqual((req["reason"], req["emergency"]), ("limit", True), "the bound limit beats the stale high quota")
         self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2")
@@ -3732,7 +3745,7 @@ class AutoHandoverTest(AutoTemp):
         self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2")
         self.tick()
         self.assertEqual(self.requests(), [rid], "no second request")
-        self.assertEqual(self.jload(os.path.join(lead_state.archive_dir(self.state), rid, "request.json"))["reason"], "low-5h")
+        self.assertEqual(self.closed_request(rid)["reason"], "low-5h")
 
     def test_target_no_longer_eligible_before_the_stop_keeps_the_source(self):
         self.behave(eligible=False, reason="target-red")
@@ -3748,7 +3761,7 @@ class AutoHandoverTest(AutoTemp):
         self.assertEqual(self.exec_(rid)[0], 0)
         doc = self.wait_state(lambda d: d["request"] is None, "the request called off")
         self.assertEqual((doc["phase"], doc["active"]["generation"]), ("active", 1), "the source keeps the lead")
-        closed = self.jload(os.path.join(lead_state.archive_dir(self.state), rid, "request.json"))
+        closed = self.closed_request(rid)
         self.assertIn("target-red", closed["error"])
         self.tick()
         until(lambda: a in self.typed_into(1), what="delivery resumed to the source")
@@ -3757,7 +3770,7 @@ class AutoHandoverTest(AutoTemp):
         self.assertEqual(self.requests(), [rid], "no new request for the same episode")
         self.assertIn("episode-attempted", self.text(os.path.join(self.state, watch.HOLD)))
         self.assertEqual(self.log().count("\thandover-hold\tepisode-attempted"), 1, "a hold reason logged once")
-        self.assertEqual(self.live_clis(), [1])
+        self.only_cli(1)
 
     def test_no_supervisor_no_request(self):
         self.quota(agy=(3, 80))
@@ -3859,9 +3872,9 @@ class AutoHandoverTest(AutoTemp):
         ho = watch.Handover(ctx, argv=[PY, "-I", "-B", "-c", "import time; time.sleep(120)"])
         self.addCleanup(ho.shutdown)
         a = self.handoff()
-        t0 = time.monotonic()
         self.tick(ho=ho)
-        self.assertLess(time.monotonic() - t0, lead_quota.JOB_SEC, "the tick never waits on the job")
+        # not a stopwatch, which a busy machine fails: a tick that waited would come back with the job killed
+        self.assertIsNone(ho.job.proc.returncode, "the tick never waits on the job")
         until(lambda: a in self.typed_into(1), what="the worker event delivered meanwhile")
         pid = ho.job.proc.pid
         self.assertTrue(alive(pid))
@@ -4070,13 +4083,11 @@ class AgyRefreshTest(AutoTemp):
             ho = watch.Handover(ctx, refresh_argv=slow)
             self.addCleanup(ho.shutdown)
             a = self.handoff()
-            t0 = time.monotonic()
             self.tick(ho=ho)
-            self.assertLess(time.monotonic() - t0, 2, "the tick never waits on the refresh")
             until(lambda: a in self.typed_into(1), what="the worker event delivered meanwhile")
             job = ho.refresh_job
             self.assertIsNotNone(job)
-            self.assertIsNone(job.proc.returncode)
+            self.assertIsNone(job.proc.returncode, "the tick never waits on the refresh: it would come back with it killed")
             time.sleep(max(0, job.deadline - time.monotonic()) + 0.2)
             self.tick(ho=ho)
             self.assertIsNone(ho.refresh_job, "timed out")

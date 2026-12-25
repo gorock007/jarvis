@@ -122,7 +122,7 @@ high. A Claude Jarvis started by hand, as above, still works but is never
 handed over. Codex and OpenCode leads run unmanaged.
 
 ```bash
-handoffs/bin/jarvis lead [--print] [--force] [--detach] [--no-ui] [--primary | --recover]
+handoffs/bin/jarvis lead [--print] [--force] [--detach] [--primary | --recover]
 handoffs/bin/jarvis handover [--to agy|claude [--model ID] [--effort LEVEL]]
 handoffs/bin/jarvis handover --status [--json]
 ```
@@ -143,30 +143,6 @@ handoffs/bin/jarvis handover --status [--json]
 The settings, emergencies and exit codes are in
 [`hosts.md`, "Lead handover"](../plugins/jarvis/skills/run/references/hosts.md#lead-handover),
 and the phases are in [Lifecycle](lifecycle.md#lead-handover).
-
-### GUI chat: `jarvis ui`
-
-`handoffs/bin/jarvis ui` is a local web chat for this checkout, on
-`127.0.0.1` with a secret token. It shows Jarvis's conversation, a Chat |
-Terminal tab, colour-coded context and quota bars, and a Status drawer
-(collapsed by default). Your replies go to Jarvis's terminal.
-
-```bash
-handoffs/bin/jarvis ui --start [--no-open]   # in the background (on Rex it opens in a zoomed browser pane)
-handoffs/bin/jarvis ui --status | --open | --stop
-```
-
-- **Started by `jarvis lead`.** `JARVIS_UI=auto` (the default) starts it, and
-  opens it, whenever `jarvis lead` starts a lead on Rex, any agent. `1` starts
-  it on any host, `0` never starts it, and `jarvis lead --no-ui` skips it once.
-- **agy quota.** While agy leads, it also refreshes agy's quota in the
-  background (`jarvis ui --no-quota-refresh`, run in the foreground, turns
-  that off).
-- **The token.** It lives only in `handoffs/.jarvis/ui.url` (`0600`).
-  `--status` never prints it.
-
-More:
-[`hosts.md`, "Jarvis GUI chat"](../plugins/jarvis/skills/run/references/hosts.md#jarvis-gui-chat-jarvis-ui).
 
 ## Hosts and agents
 
@@ -190,15 +166,6 @@ it fails. Commands targeting an `hl-…` run ID always route to `headless`.
 Every command works the same on each host: `jarvis spawn | read | send |
 close | watch --start` (plus `jarvis watch --ack <token>` and `jarvis watch
 --stop` on headless). The skills only use those, never a host's own CLI.
-
-**Worker worktrees.** A brief with `worktree: yes` (or `jarvis spawn
---worktree`) gives its worker a git worktree of its own, so the host must start
-the agent with that tree as its cwd. tmux, Rex and headless do, for any agent.
-Superset does only for agy, whose launch script can `cd` there. Araniko refuses
-for now, and so does a host of your own unless it defines the optional
-`<name>_worktree <agent>` function. OpenCode is refused on every host. A
-refused spawn starts nothing. The table and the contract:
-[`hosts.md`, "Worker worktrees on each host"](../plugins/jarvis/skills/run/references/hosts.md#worker-worktrees-on-each-host).
 
 On **headless**, `jarvis send <run> "<text>"` starts the next invocation on the
 worker's saved conversation once its turn has exited; sending text while a turn

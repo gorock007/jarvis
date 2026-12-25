@@ -73,6 +73,19 @@ need jq perl python3
     out=$($J spawn handoffs/briefs/ovn.md 2>&1); rc=$?
     said 'unknown overlap: running term r9 has no brief on record' && grep -q 'agents create' "$FAKE_LOG"; check "a running record with no brief: unknown, not dropped" $?
 
+    fresh; mkb ovn 'src/'; sed -i.bak 's/^worker: .*/&\
+worktree: yes/' handoffs/briefs/ovn.md; rm -f handoffs/briefs/ovn.md.bak
+    out=$($J spawn handoffs/briefs/ovn.md 2>&1); rc=$?
+    [ $rc = 1 ] && [ "$(printf '%s\n' "$out" | grep -c .)" = 1 ] && printf '%s' "$out" | grep -q 'worker worktrees were removed' && ! grep -q 'agents create' "$FAKE_LOG" \
+      && ! grep -q '^started:' handoffs/briefs/ovn.md; check "a brief with worktree: yes (removed) → refused in one line, nothing spawned" $?
+    sed -i.bak 's/^worktree: yes/worktree: no/' handoffs/briefs/ovn.md; rm -f handoffs/briefs/ovn.md.bak
+    out=$($J spawn handoffs/briefs/ovn.md 2>&1); rc=$?; quiet && grep -q 'agents create' "$FAKE_LOG"; check "…worktree: no still spawns" $?
+    : > "$FAKE_LOG"
+    out=$($J spawn --worktree handoffs/briefs/ovn.md 2>&1); rc=$?
+    [ $rc = 1 ] && printf '%s' "$out" | grep -q 'worker worktrees were removed' && ! grep -q 'agents create' "$FAKE_LOG"; check "spawn --worktree (removed) → refused, not dropped" $?
+    out=$($J spawn --wortree handoffs/briefs/ovn.md 2>&1); rc=$?
+    [ $rc = 1 ] && printf '%s' "$out" | grep -q 'unknown option --wortree' && ! grep -q 'agents create' "$FAKE_LOG"; check "an unknown spawn option → refused, nothing spawned" $?
+
     conf refuse
     prep 'src/' 'src/a/x.ts'; o=$(cksum < handoffs/OPEN.md); b=$(cksum < handoffs/briefs/ovn.md); runs=$(ls handoffs/.jarvis/runs)
     out=$($J spawn handoffs/briefs/ovn.md 2>&1); rc=$?

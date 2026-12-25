@@ -286,6 +286,13 @@ echo done
 EOF
 V handoffs/hT.md >/dev/null 2>&1; check "a check that leaves a process behind still passes" $?
 waitfor 3 gone "$(cat "$tmp/kid-L")"; check "…and what it left is stopped" $?
+brief bT <<'EOF'
+```bash verify class=light timeout=10
+[ -z "$(cat)" ]
+```
+EOF
+V handoffs/hT.md 3</dev/null 4</dev/null 5</dev/null 6</dev/null 7</dev/null 8</dev/null 9</dev/null >/dev/null 2>&1
+check "a check's stdin is empty, and a caller with many open files changes nothing" $?
 
 echo "7. a stopped or killed verifier cleans up"
 brief bS <<EOF
@@ -307,6 +314,26 @@ for sig in TERM INT HUP KILL; do
   waitfor 10 leftover; check "$sig: no worktree or attempt directory left" $?
   waitfor 10 gone "$(cat "$tmp/kid-S")"; check "$sig: the check's processes are stopped" $?
 done
+# the check is held until its group is on record: a verifier that dies before that never starts it
+python3 -I -B - "$tpl/handoffs/bin/jarvis-verify.py" "$tmp" <<'EOF'
+import importlib.util, os, sys, types
+spec = importlib.util.spec_from_file_location("jv", sys.argv[1])
+jv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(jv)
+cls = next(c for c in vars(jv).values() if isinstance(c, type) and hasattr(c, "supervise"))
+v = cls.__new__(cls)
+v.tree, v.child, v.a = sys.argv[2], None, types.SimpleNamespace(bash="/bin/bash", lock_wait=5, grace=1)
+def dies(**kv):
+    raise KeyboardInterrupt
+v.save_owner = dies
+ran = os.path.join(sys.argv[2], "ran-early")
+try:
+    v.supervise(["touch", ran], dict(os.environ), os.path.join(sys.argv[2], "gate.log"), ran, {"n": 1, "timeout": 5})
+except KeyboardInterrupt:
+    pass
+sys.exit(0 if v.child[0].wait(10) == 125 and not os.path.exists(ran) else 1)
+EOF
+check "a verifier that dies before the check is on record never starts it" $?
 alive "$outsider"; check "the outside process survived all of it" $?
 stop "$outsider"
 
@@ -663,54 +690,7 @@ out=$(V handoffs/hV.md 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -q "'verif
 check "…and so is a verify block of that class" $?
 perl -ni -e 'print unless /JARVIS_LOCK_verify/' handoffs/jarvis.conf
 
-echo "16. --source: the listed files read from a worker worktree's stage, --worktree for the rest"
-r5="$tmp/r5"; mkrepo "$r5" ignored
-cd "$r5" || exit 1
-VS() { # $1 = handoff, $2 = the source folder, then more flags: jarvis-verify.py as merge runs it on a tree run
-  local h=$1 s=$2
-  shift 2
-  python3 -I handoffs/bin/jarvis-verify.py run --root "$r5" --handoff "$h" --runner "$r5/handoffs/bin/jarvis" \
-    --bash "$(command -v bash)" --grace 1 --lock-dir "$JARVIS_LOCK_DIR" --source "$s" "$@"
-}
-stg="$tmp/stage5"; mkdir -p "$stg/src"
-printf 'a() { echo A5; }\n' > "$stg/src/a.sh"           # src/old.txt left out of the stage: a deletion
-brief bS5 <<'EOF'
-```bash verify class=light timeout=30
-grep -q A5 src/a.sh && test ! -e src/old.txt
-```
-EOF
-handoff hS5 bS5 done 'src/a.sh — modified' 'src/old.txt — deleted'
-before=$(snap)
-out=$(VS handoffs/hS5.md "$stg" 2>&1); [ $? = 0 ] && printf '%s' "$out" | grep -q 'verify: passed 1/1 checks'
-check "a deleted entry absent from --source, a modified one there: the check sees both (here neither)" $?
-[ "$(snap)" = "$before" ] && [ -f src/old.txt ] && ! grep -q A5 src/a.sh; check "…and the checkout is unchanged" $?
-cp src/b.sh "$stg/src/b.sh"
-handoff hS5 bS5 done 'src/a.sh — modified' 'src/b.sh — modified' 'src/old.txt — deleted'
-out=$(VS handoffs/hS5.md "$stg" 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q '✗ listed but not changed: src/b.sh' \
-  && printf '%s' "$out" | grep -q "file list doesn't match the checkout — nothing run"
-check "a listed file unchanged in --source: ✗, exit 1, nothing run" $?
-wt5="$tmp/tree5"; git worktree add -q --detach "$wt5" HEAD   # a worker's tree: gen.json there only
-mkdir -p "$wt5/fixtures"; printf 'gen\n' > "$wt5/fixtures/gen.json"
-brief bS5 <<'EOF'
-```json verify-inputs
-{"requires": ["fixtures/gen.json"], "copy": [], "dependencies": []}
-```
-
-```bash verify class=light timeout=30
-cat fixtures/gen.json
-```
-EOF
-handoff hS5 bS5 done 'src/a.sh — modified'
-out=$(VS handoffs/hS5.md "$stg" --worktree "$wt5" 2>&1); [ $? = 1 ] \
-  && printf '%s' "$out" | grep -q 'depends on an unlisted file: fixtures/gen.json (required by Checks)'
-check "--worktree: a required file only in the worker's tree is an unlisted dependency, exit 1" $?
-out=$(VS handoffs/hS5.md "$stg" 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'required input missing: fixtures/gen.json'
-check "…without --worktree it's just missing" $?
-git worktree remove --force "$wt5"
-leftover; check "…none of them left anything" $?
-cd "$r" || exit 1
-
-echo "17. every process this test started has exited"
+echo "16. every process this test started has exited"
 none_left() { ! ps -A -o command= | grep -F "$tmp/" | grep -v grep >/dev/null; }
 waitfor 5 none_left; check "none left" $?
 

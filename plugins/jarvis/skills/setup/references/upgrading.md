@@ -4,7 +4,7 @@ Read this when `install.sh --upgrade` (`SKILL.md`, section 5) printed "do by
 hand" items, or the repo predates jarvis 0.3 (which `--upgrade` refuses). The
 numbered sections here keep their numbers: "section 1–4" means the sections of
 `SKILL.md` ("section 2, heavy suites" is its Interview; "section 3" is Write
-the files; "section 4" is Verify and hand over). Sections 5–14 are below; the
+the files; "section 4" is Verify and hand over). Sections 5–15 are below; the
 `SKILL.md` section 5 is only the entry point, and the first one here (5) is the
 migration from 0.2 or earlier.
 `install.sh --upgrade` does what sections 11 to 14 describe, and finds what to
@@ -234,9 +234,8 @@ alone. It moves no worker to headless.
 ## 13. Upgrading a repo set up with jarvis 1.3
 
 This release adds local telemetry, provider advisories and the multi-CLI
-usage report, opt-in worker worktrees, the Rex host and the Python 3.9+
-core. It also changes two defaults: the Claude session caps now default to
-unlimited (a repo keeps any numeric caps already in `handoffs/jarvis.conf`
+usage report, the Rex host and the Python 3.9+ core. It also changes two
+defaults: the Claude session caps now default to unlimited (a repo keeps any numeric caps already in `handoffs/jarvis.conf`
 until they are changed to `unlimited`), and `JARVIS_BUDGET_CTX` is now
 600000 (was 300000).
 
@@ -244,11 +243,9 @@ until they are changed to `unlimited`), and `JARVIS_BUDGET_CTX` is now
    `telemetry.sh` and the Python 3.9+ `jarvis_core/`), then copy
    `handoffs/bin/jarvis`, `handoffs/bin/jarvis-telemetry.py`,
    `handoffs/bin/jarvis-provider.py`, `handoffs/bin/jarvis-usage.py`,
-   `handoffs/bin/cc_usage_audit.py`, `handoffs/bin/jarvis-worktree.py`,
-   `handoffs/bin/jarvis-headless.py` and `handoffs/bin/lead-opencode.mjs`
-   (both updated in 1.4.0). The three new helpers run as `python3 -I -B`,
-   no `chmod`; `jarvis-worktree.py`, `jarvis-headless.py` and `jarvis` stay
-   executable.
+   `handoffs/bin/cc_usage_audit.py`, `handoffs/bin/jarvis-headless.py` and
+   `handoffs/bin/lead-opencode.mjs` (both updated in 1.4.0). The three new helpers run as `python3 -I -B`,
+   no `chmod`; `jarvis-headless.py` and `jarvis` stay executable.
 2. Copy `skills/run/SKILL.md` and `skills/run/references/` to
    `handoffs/skills/jarvis-run/` when the repo has that copy.
 3. Set `JARVIS_PLUGIN_VERSION` (section 3).
@@ -283,3 +280,36 @@ To turn Vision on later, put the `vision` CLI on `PATH` (or set
 `JARVIS_VISION_BIN` to its path) and set `JARVIS_VISION=1` in
 `handoffs/jarvis.conf` or `handoffs/jarvis.local.conf`. Setting it back to
 `0` turns it off again.
+
+## 15. Upgrading a repo set up with jarvis 1.5
+
+Workers no longer run the project's full checks for a change those checks
+can't reach, such as a landing page or docs that no test reads.
+
+1. In `AGENTS.md`, find the **Checks** rule and add after "report the
+   results.": "Skip that only when your change can't affect anything it tests
+   (a static page, or docs no test reads): run the brief's own checks instead
+   and say so in your handoff." Keep the project's own check commands and any
+   wording the user added.
+
+2. The web chat (`jarvis ui`) is gone. Stop a running one with
+   `handoffs/bin/jarvis ui --stop` first, then delete
+   `handoffs/bin/jarvis-ui.py` and any `JARVIS_UI` line in
+   `handoffs/jarvis.conf`. `install.sh --upgrade` deletes the file itself.
+
+3. Worker worktrees (`worktree: yes`, `spawn --worktree`) are gone. **Before
+   upgrading**, merge or close every worker that has one: the old version's
+   `handoffs/bin/jarvis doctor` lists the trees, and `doctor --apply` removes
+   the finished ones. It keeps a closed run's tree for
+   `JARVIS_WORKTREE_KEEP_DAYS`; `jarvis close <terminal> --drop-worktree`
+   removes that one now and saves its changes as a patch. The new version
+   doesn't know the trees. Then delete `handoffs/bin/jarvis-worktree.py`
+   (`install.sh --upgrade` does), any `JARVIS_WORKTREE_*` line in
+   `handoffs/jarvis.conf`, the `worktree` lines in
+   `handoffs/briefs/TEMPLATE.md` and in briefs still to be spawned (spawn
+   refuses `worktree: yes`), and the "If your prompt says you work in a
+   worktree" rule in `AGENTS.md`.
+
+Step 1 is always by hand: the **Checks** rule holds the project's own
+commands, so it sits outside the `jarvis:begin`/`jarvis:end` blocks and
+`install.sh --upgrade` leaves it alone.

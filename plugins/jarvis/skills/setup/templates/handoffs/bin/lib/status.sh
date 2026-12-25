@@ -141,7 +141,6 @@ cmd_status() {
     printf '  %s %s %s' "$(short "$id")" "$(printf '%s' "$line" | awk -F' · ' '{print $2}')" "$(basename "${brief:-?}" .md)"
     if [ -n "$ho" ]; then printf '  → %s (%s)\n' "$ho" "$(field status "$ho")"; else echo; fi
     run_ok "$id" && [ -f "$RUNS/$id" ] && printf '      budget: %s\n' "$(budget_line "$id")"
-    run_ok "$id" && [ -f "$RUNS/$id" ] && [ -n "$(run_get "$id" worktree)" ] && status_tree "$id"
     if hl_is "$id"; then status_headless "$id"; continue; fi   # its own summary: no screen to triage
     [ -n "$id" ] && [ -z "$ho" ] && ids="$ids $id"
   done <<EOF
@@ -171,7 +170,6 @@ EOF
     running_lines | grep -q "${brief:-@@none@@}" && continue
     echo "handoff not tied to a running worker: $ho ($(field status "$ho"))"
   done
-  status_tree_handoffs
 
   changed=$(git status --porcelain -uall 2>/dev/null | grep -v " $H/" | wc -l | tr -d ' ')
   claimed=0
@@ -194,31 +192,6 @@ EOF
   cmd_leftovers --quiet
   core_py machine status || :  # machine load over JARVIS_LOAD_WARN, leftover selftest tmux servers: lib/jarvis_core/machine.py
   cmd_doctor --quiet
-}
-
-status_tree() { # $1 = run with a worktree: where it works, from which base, and what merge does with it
-  local r=$1 w
-  w=$(run_get "$r" worktree)
-  printf '      worktree: %s · base %s · %s%s\n' "$w" "$(run_get "$r" worktree_base | cut -c1-7)" \
-    "$(run_get "$r" worktree_state)" "$([ -d "$w" ] || echo ' · its tree is GONE (jarvis doctor)')"
-}
-
-# A tree worker writes its handoff into the main checkout's handoffs/ (its prompt says so),
-# where merge and the watcher look. One it wrote inside its tree instead is found here.
-status_tree_handoffs() {
-  local r t f b
-  type wt_trees >/dev/null 2>&1 || return 0
-  wt_trees | while read -r r t; do
-    [ "$r" != - ] && [ -d "$t/$H" ] && [ "$(run_get "$r" state)" = running ] || continue
-    b=$(run_get "$r" brief)
-    for f in "$t/$H"/*.md; do
-      [ -f "$f" ] || continue
-      # shellcheck disable=SC2016 # the backticks are literal: a brief field may be `quoted`
-      [ "$(field brief "$f" | tr -d '`' | awk '{print $1}')" = "$b" ] || continue
-      git -C "$t" ls-files --error-unmatch -- "$H/${f##*/}" >/dev/null 2>&1 && continue
-      echo "handoff written inside worktree ${t##*/}: move it to handoffs/ ($f)"
-    done
-  done
 }
 
 status_headless() { # $1 = run: its invocation, process, resume, log path and last four lines
@@ -310,7 +283,7 @@ lead_status() {
     "$(date -r "${t:-0}" +%H:%M 2>/dev/null || date -d "@${t:-0}" +%H:%M 2>/dev/null)" "$a" "${m:-?}" "$(lead_attr ADVICE)"
 }
 
-# jarvis lead [--print] [--force] [--detach] [--no-ui] [--primary | --recover]: Jarvis on its lead agent, in this
+# jarvis lead [--print] [--force] [--detach] [--primary | --recover]: Jarvis on its lead agent, in this
 # terminal, launched as JARVIS_AGENT_<cli> launches a worker, through its row's PREPARE
 # (lib/lead.sh): Jarvis's own hooks, which name this launch's generation, and the start prompt
 # that tells it it is Jarvis. --print writes a preview of the launch (handoffs/.jarvis/launch/
@@ -328,14 +301,14 @@ lead_status() {
 # lib/hosts.sh routes it to the supervisor); --detach runs that supervisor with no terminal at
 # all. A custom host that doesn't declare lead-supervised gets a diagnostic and nothing else.
 cmd_lead() {
-  local x print=0 force=0 primary=0 recover=0 detach=0 no_ui=0 a cli m e cmd why out d gen launch prompt me old
+  local x print=0 force=0 primary=0 recover=0 detach=0 a cli m e cmd why out d gen launch prompt me old
   for x; do
-    case "$x" in --print) print=1 ;; --force) force=1 ;; --primary) primary=1 ;; --recover) recover=1 ;; --detach) detach=1 ;; --no-ui) no_ui=1 ;;
-      *) die "usage: jarvis lead [--print] [--force] [--detach] [--no-ui] [--primary | --recover]" ;; esac
+    case "$x" in --print) print=1 ;; --force) force=1 ;; --primary) primary=1 ;; --recover) recover=1 ;; --detach) detach=1 ;;
+      *) die "usage: jarvis lead [--print] [--force] [--detach] [--primary | --recover]" ;; esac
   done
   if [ $((primary + recover)) -gt 1 ] || { [ $print = 1 ] && [ $((primary + recover + detach)) -ge 1 ]; } \
      || { [ $detach = 1 ] && [ $recover = 1 ]; }; then
-    die "usage: jarvis lead [--print] [--force] [--detach] [--no-ui] [--primary | --recover]"
+    die "usage: jarvis lead [--print] [--force] [--detach] [--primary | --recover]"
   fi
   case "${JARVIS_LEAD_AGENT:-claude}" in
     claude|agy|codex|opencode) ;;
@@ -410,7 +383,6 @@ cmd_lead() {
       # runs _lead-prepare (lib/lead.sh's lead_prepare_job) for each generation's launch
       # --detach (headless): the supervisor in an OS session of its own, its log under
       # launch/lead/<boot>/; this returns once it has registered
-      [ $detach = 1 ] || [ $no_ui = 1 ] || ! type ui_maybe_start_for_lead >/dev/null 2>&1 || ui_maybe_start_for_lead
       set -- --terminal "$me" --agent "$a" --model "$m" --effort "$e" -- "$BASH" "$(core_runner)" _lead-prepare
       [ $detach = 0 ] || set -- --detach "$@"
       core_exec lead-supervisor run "$@"
@@ -455,7 +427,6 @@ cmd_lead() {
   rm -f "$STATE/lead.state"; lead_limit_clear; lead_stamp unknown
   lead_unlock
   for x in "$STATE"/launch/lead/g-*; do [ "$x" = "$d" ] || rm -rf "$x"; done
-  [ $no_ui = 1 ] || ! type ui_maybe_start_for_lead >/dev/null 2>&1 || ui_maybe_start_for_lead
   exec env JARVIS_AGENT="$cli" JARVIS_MODEL="$m" JARVIS_EFFORT="$e" JARVIS_PROMPT="$prompt" sh "$launch"
 }
 
@@ -518,16 +489,23 @@ EOF
   echo "made $OPEN"
 }
 
-lessons_hint() { # one line when 10+ merged handoffs are unread by the lessons pass, or a lesson has expired; silent otherwise
-  local out n
+lessons_hint() { # one line when 10+ merged handoffs are unread by the lessons pass, a lesson has expired or the check fails; silent otherwise
+  local out n key line="" c="$STATE/lessons-hint"
   command -v python3 >/dev/null 2>&1 && [ -f "$BIN/jarvis-lessons.py" ] || return 0
-  out=$(python3 -I "$BIN/jarvis-lessons.py" status 2>/dev/null) || return 0
+  # it reads every merged handoff, so the answer is kept until one of these changes: the day
+  # (an entry can expire), the merged handoffs, LESSONS.md or the lessons pass's own state
+  key=$( { date +%F; ls -lR "$H/merged" "$H/LESSONS.md" "$STATE/lessons"; } 2>/dev/null | cksum)
+  if [ -f "$c" ] && [ "$(sed -n 1p "$c")" = "$key" ]; then sed -n 2p "$c"; return 0; fi
+  out=$(python3 -I "$BIN/jarvis-lessons.py" status 2>&1) \
+    || { line="lessons: can't be checked (${out##*lessons: }) — jarvis lessons status"; line=$(printf '%s' "$line" | tr '\n' ' '); out=""; }
   n=$(printf '%s' "$out" | sed -n 's/.*"new_handoffs":\([0-9][0-9]*\).*/\1/p')
   if [ "${n:-0}" -ge 10 ]; then
-    printf 'lessons: %s handoffs since the last pass — jarvis lessons propose\n' "$n"
+    line="lessons: $n handoffs since the last pass — jarvis lessons propose"
   elif printf '%s' "$out" | grep -q '"expired_ids":\["'; then
-    printf 'lessons: an entry has expired — jarvis lessons propose\n'
+    line="lessons: an entry has expired — jarvis lessons propose"
   fi
+  [ -d "$STATE" ] && printf '%s\n' "$key" ${line:+"$line"} 2>/dev/null > "$c.$$" && mv -f "$c.$$" "$c"
+  [ -z "$line" ] || printf '%s\n' "$line"
   return 0
 }
 

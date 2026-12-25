@@ -1358,6 +1358,21 @@ class Producers(unittest.TestCase):
                     pass
         dependency = tap('tap-dependency', good,
                          {'valid_window': False, 'save_status': 'failed', 'error_code': 'dependency'}, str(nojq))
+        # redraws: a second saved reading within the minute adds no row; a failed one always does,
+        # and the saved one after it is recorded again
+        def count():
+            return len([e for e in self.events(saved) if e['event'] == 'tap.observed'])
+        bar = {'JARVIS_STATUSLINE_CMD': cmd}
+        self.j(saved, 'statusline', stdin=good, env=bar)
+        self.assertEqual(count(), 1)
+        self.j(saved, 'statusline', stdin=secret + '{', env=bar)
+        self.assertEqual(count(), 2)
+        self.j(saved, 'statusline', stdin=good, env=bar)
+        self.assertEqual(count(), 3)
+        stamp = saved / 'handoffs/.jarvis/tap.stamp'
+        stamp.write_text(str(int(stamp.read_text()) - 60000))
+        self.j(saved, 'statusline', stdin=good, env=bar)
+        self.assertEqual(count(), 4)
         for r in (saved, no_window, parse, write, dependency):
             self.clean(r, secrets=(secret,))
 

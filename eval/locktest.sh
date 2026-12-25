@@ -100,9 +100,11 @@ wait "$n3"
 echo "4. a SIGKILLed waiter"
 bg_in "$r1" "$J" lock docker -- "$tmp/hold" "$tmp/f4" 30; h4=$bgpid
 waitfor 5 test -e "$tmp/f4"
-bg_in "$r1" "$J" lock docker --wait 30 -- "$tmp/stamp" "$tmp/f4a"; w4a=$bgpid; sleep 0.3
-bg_in "$r1" "$J" lock docker --wait 30 -- "$tmp/stamp" "$tmp/f4b"; w4b=$bgpid; sleep 0.3
-[ "$(ls "$JARVIS_LOCK_DIR/docker.q" | wc -l | tr -d ' ')" = 2 ]; check "two waiters, two tickets" $?
+# each waiter's ticket waited for, not a fixed sleep: on a loaded runner 0.3 s can be too short
+tickets() { [ "$(ls "$JARVIS_LOCK_DIR/docker.q" 2>/dev/null | wc -l | tr -d ' ')" = "$1" ]; }
+bg_in "$r1" "$J" lock docker --wait 30 -- "$tmp/stamp" "$tmp/f4a"; w4a=$bgpid; waitfor 5 tickets 1
+bg_in "$r1" "$J" lock docker --wait 30 -- "$tmp/stamp" "$tmp/f4b"; w4b=$bgpid
+waitfor 5 tickets 2; check "two waiters, two tickets" $?
 kill -9 "$w4a"; wait "$w4a" 2>/dev/null
 stop "$h4"
 waitfor 5 test -s "$tmp/f4b" && [ ! -e "$tmp/f4a" ]; check "the queue moves past the dead waiter" $?
