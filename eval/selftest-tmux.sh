@@ -168,7 +168,18 @@ EOF
     else
       echo "  (Codex hook checks skipped: python3 has no tomllib)"
     fi
+    # The node binary itself, not a version manager's shim (vite-plus, volta, nvm…): a shim
+    # looks for its runtimes under $HOME, which is a throwaway here, so it downloads one in
+    # the pane instead, well past any poll. Asked with the user's own home, as passwd has
+    # it; a shim still fetching after 10 s skips the checks.
+    oc_node=
     if command -v node >/dev/null 2>&1; then
+      oc_node=$(HOME=$(perl -e 'print((getpwuid $<)[7])') perl -e 'alarm 10; exec @ARGV' node -p process.execPath 2>/dev/null)
+      [ -x "$oc_node" ] || { oc_node=; echo "  (OpenCode plugin checks skipped: node didn't say where its binary is)"; }
+    else
+      echo "  (OpenCode plugin checks skipped: no node)"
+    fi
+    if [ -n "$oc_node" ]; then
       # fake opencode: loads the plugin OPENCODE_CONFIG_CONTENT names, feeds it the events
       cat > "$fb/oc-driver.mjs" <<EOF
 import { readFileSync } from "node:fs";
@@ -181,7 +192,7 @@ for (const l of readFileSync("$here/hook-payloads/opencode-events.jsonl", "utf8"
 }
 console.log("fake opencode done");
 EOF
-      printf '#!/bin/sh\nexec node "%s/oc-driver.mjs"\n' "$fb" > "$fb/opencode"; chmod +x "$fb/opencode"
+      printf '#!/bin/sh\nexec "%s" "%s/oc-driver.mjs"\n' "$oc_node" "$fb" > "$fb/opencode"; chmod +x "$fb/opencode"
       printf '# o\nworker: opencode\nmodel: \neffort: \nstarted: <x>\n' > handoffs/briefs/2026-10-20-1200-to.md
       to=$(JARVIS_HOME="$tmp/jh-to" T spawn handoffs/briefs/2026-10-20-1200-to.md 2>/dev/null | sed -n 's/^spawned \([^ ]*\) .*/\1/p')
       grep -q '^\[ -n "${OPENCODE_CONFIG_CONTENT:-}" \] || export OPENCODE_CONFIG_CONTENT=' handoffs/.jarvis/launch/to.sh \
@@ -190,10 +201,45 @@ EOF
       oc_done() { [ "$(evs 2026-10-20-1200-to)" = 'working: stop: working: permission: waiting: stop: ended: ' ]; }
       [ -n "$to" ] && poll oc_done && shows_t "$to" '^fake opencode plugin: on' \
         && [ "$(jq -r .run "handoffs/.jarvis/events/2026-10-20-1200-to.jsonl" | sort -u)" = "$to" ]
-      check "…the plugin maps busy, idle, permission and question (a subagent's ignored) and the exit is ended" $?
+      rc=$?; check "…the plugin maps busy, idle, permission and question (a subagent's ignored) and the exit is ended" $rc
+      # on a failure, what the fake opencode printed, what reached the events file, and the run ids
+      [ $rc = 0 ] || { [ -n "$to" ] && T read "$to" 40 | sed 's/^/        | /'; echo "        events: $(evs 2026-10-20-1200-to)"
+        echo "        runs: $(jq -r .run "handoffs/.jarvis/events/2026-10-20-1200-to.jsonl" 2>/dev/null | sort -u | tr '\n' ' ') (want $to)"; }
       ! grep -q 'export JARVIS_ROLE\|OPENCODE_CONFIG_CONTENT\|^codex()\|^agy()' handoffs/.jarvis/launch/tw.sh; check "…another agent gets none of them" $?
-    else
-      echo "  (OpenCode plugin checks skipped: no node)"
+      # The plugin's hook calls, against a stand-in jarvis: a stop that takes 0.3 s (a busy
+      # machine) still lands before the next working, and one that hangs holds the rest
+      # about 5 s, never OpenCode: event() returns at once.
+      oq="$tmp/oc-queue"; mkdir -p "$oq/handoffs/.jarvis/launch" "$oq/handoffs/bin"
+      cp handoffs/.jarvis/launch/opencode-events.js "$oq/handoffs/.jarvis/launch/"
+      printf '%s\n' '#!/bin/sh' 'd=$(dirname "$0")' \
+        '[ "$3" = working ] && [ -n "${OQ_HANG:-}" ] && [ ! -e "$d/hung" ] && { echo $$ > "$d/hung"; exec sleep 8; }' \
+        '[ "$3" = stop ] && sleep 0.3' 'echo "$3" >> "$d/log"' > "$oq/handoffs/bin/jarvis"
+      chmod +x "$oq/handoffs/bin/jarvis"
+      cat > "$oq/drive.mjs" <<'EOF'
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const [plugin, log, wait, ...kinds] = process.argv.slice(2);
+const hooks = await (await import(pathToFileURL(plugin).href)).JarvisEvents({});
+const t0 = Date.now();
+for (const k of kinds) await hooks.event({ event: { type: "session.status", properties: { sessionID: "s", status: { type: k } } } });
+const took = Date.now() - t0;
+setTimeout(() => {
+  let l = ""; try { l = readFileSync(log, "utf8"); } catch {}
+  console.log((took < 200 ? "fast" : "slow " + took) + " " + l.trim().split("\n").join(" "));
+  process.exit(0);
+}, Number(wait));
+EOF
+      oq_run() { # $1 = OQ_HANG=…, $2 = ms to wait, then the statuses
+        local h=$1; shift
+        (cd "$oq" && rm -f handoffs/bin/log && env JARVIS_ROLE=worker JARVIS_BRIEF=x "$h" "$oc_node" drive.mjs handoffs/.jarvis/launch/opencode-events.js handoffs/bin/log "$@")
+      }
+      [ "$(oq_run OQ_HANG= 1500 busy idle busy idle)" = 'fast working stop working stop' ]
+      check "…its hook calls run one at a time, in order: a slow stop still lands before the next working" $?
+      oq_unhang() { [ -s "$oq/handoffs/bin/hung" ] && kill "$(cat "$oq/handoffs/bin/hung")" 2>/dev/null; rm -f "$oq/handoffs/bin/hung"; }
+      early=$(oq_run OQ_HANG=1 3500 busy idle); oq_unhang
+      late=$(oq_run OQ_HANG=1 6500 busy idle); oq_unhang
+      [ "$early" = 'fast ' ] && [ "$late" = 'fast stop' ]
+      check "…and a hook call that hangs holds the next one about 5 s, never OpenCode's event()" $?
     fi
     # fake agy: runs the hooks.json in its --add-dir folder's .agents/ as agy does (sh -c,
     # in that folder, the payload on stdin): a turn's first model call, the next, the stop

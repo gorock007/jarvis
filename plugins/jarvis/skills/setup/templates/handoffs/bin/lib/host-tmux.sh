@@ -164,14 +164,28 @@ export const JarvisEvents = async () => {
   if (process.env.JARVIS_ROLE !== "worker" || !process.env.JARVIS_BRIEF) return {};
   const child = new Set();
   let busy = false, succeeded = false, model = "", provider = "";
-  const send = (kind, payload) => {
+  // One hook call at a time, in order: each starts once the last has exited, so a slow
+  // stop can't land after the next working. Never awaited, so OpenCode never waits on
+  // it; a call still running after 5 s is left to finish and the next one starts.
+  const queue = [];
+  let running = false;
+  const next = () => {
+    const job = queue.shift();
+    running = !!job;
+    if (!job) return;
+    let done = false, timer;
+    const finish = () => { if (done) return; done = true; clearTimeout(timer); next(); };
+    timer = setTimeout(finish, 5000);
+    timer.unref?.();
     try {
-      const c = spawn(bin, ["hook", "event", kind], { stdio: ["pipe", "ignore", "ignore"] });
-      c.on("error", () => {});
+      const c = spawn(bin, ["hook", "event", job.kind], { stdio: ["pipe", "ignore", "ignore"] });
+      c.on("error", finish);
+      c.on("exit", finish);
       c.stdin.on("error", () => {});
-      c.stdin.end(JSON.stringify(payload));
-    } catch {}
+      c.stdin.end(JSON.stringify(job.payload));
+    } catch { finish(); }
   };
+  const send = (kind, payload) => { queue.push({ kind, payload }); if (!running) next(); };
   return {
     event: async ({ event }) => {
       const p = event.properties || {};
