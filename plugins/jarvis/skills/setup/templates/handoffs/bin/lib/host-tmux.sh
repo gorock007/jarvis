@@ -255,9 +255,9 @@ tmux_send() {
     done
     return 0
   fi
-  # one line: a newline would press Enter mid-message. The pause lets a TUI take the
-  # text as typed before Enter arrives.
-  tmux send-keys -t "$id" -l -- "$(printf '%s' "$2" | tr '\n' ' ')" && sleep 0.5 && tmux send-keys -t "$id" Enter
+  # one line, typed in pieces of at most 256 bytes (send_typed, lib/hosts.sh)
+  send_typed "$2" tmux send-keys -t "$id" -l -- || return   # 1 nothing went in, 74 part of it did
+  send_entered tmux send-keys -t "$id" Enter
 }
 
 tmux_close() {

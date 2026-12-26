@@ -13,8 +13,50 @@ set -u
 # checkout) resumes it at a stale offset, in the caller's directory, outside every `cd`.
 {
 . "$(cd "$(dirname "$0")" && pwd)/selftest-lib.sh"
+# A long send on a terminal session, against a fake `ultron` that logs each term send
+# (and can fail the n-th): it runs with or without a real binary.
+uf="$tmp/uf"; mkdir -p "$uf/bin"
+printf '%s\n' '#!/bin/sh' \
+  'case "$1 $2" in' \
+  '  "term get") echo "{\"transport\":\"pty\"}" ;;' \
+  '  "term send") c=$(( $(cat "$UF_LOG.n" 2>/dev/null || echo 0) + 1 )); echo "$c" > "$UF_LOG.n"' \
+  '    [ "$c" = "${UF_FAIL_AT:-}" ] && exit 1' \
+  '    ns=submit; for a in "$@"; do [ "$a" = --no-submit ] && ns=no-submit; done' \
+  '    printf "%s|%s\n" "$ns" "$5" >> "$UF_LOG" ;;' \
+  'esac' > "$uf/bin/ultron"
+chmod +x "$uf/bin/ultron"
+usend() { # <log> <text> [<fail at>]: ultron_send on session s_1, the libs sourced on their own
+  rm -f "$1" "$1.n"
+  PATH="$uf/bin:$PATH" UF_LOG=$1 UF_FAIL_AT=${3:-} bash -c '. "$1/hosts.sh"; . "$1/host-ultron.sh"
+    have() { command -v "$1" >/dev/null 2>&1; }; ultron_send s_1 "$2"' _ "$tpl/handoffs/bin/lib" "$2"
+}
+long=$(i=1; while [ $i -le 30 ]; do printf '%s. réponse «%s» ✓ long enough to pass a paste threshold\n' $i $i; i=$((i + 1)); done)
+wide=$(i=0; while [ $i -lt 200 ]; do printf 'é✓'; i=$((i + 1)); done)
+usend "$uf/short" "Answers: 1. yes
+2. no" && [ "$(cat "$uf/short")" = "submit|Answers: 1. yes 2. no" ]
+check "ultron send (fake): a short message is one submitting term send, as before" $?
+for m in long wide; do
+  if [ "$m" = long ]; then msg=$long; else msg=$wide; fi
+  usend "$uf/$m" "$msg"; rc=$?
+  sed -n 's/^no-submit|//p' "$uf/$m" > "$uf/$m.pieces"
+  [ "$rc" = 0 ] && [ "$(tr -d '\n' < "$uf/$m.pieces")" = "$(printf '%s' "$msg" | tr '\n' ' ')" ] \
+    && [ "$(wc -l < "$uf/$m.pieces")" -gt 1 ] \
+    && LC_ALL=C awk 'length($0) > 256 {bad = 1} END {exit bad}' "$uf/$m.pieces" \
+    && [ "$(grep -c '^submit|' "$uf/$m")" = 1 ] && [ "$(tail -n 1 "$uf/$m")" = "submit|" ]
+  check "ultron send (fake, $m): ordered --no-submit pieces of at most 256 bytes rejoin to the flattened text, then one empty submit" $?
+done
+while IFS= read -r p; do printf '%s' "$p" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || exit 1; done < "$uf/wide.pieces"
+check "ultron send (fake): multibyte text with no spaces is cut between characters" $?
+usend "$uf/fail" "$long" 2 2>/dev/null; rc=$?
+[ "$rc" = 74 ] && [ "$(wc -l < "$uf/fail")" -eq 1 ] && ! grep -q '^submit|' "$uf/fail"
+check "ultron send (fake): a piece that fails mid-message stops it: 74, no submit, nothing resent" $?
+n=$(wc -l < "$uf/long.pieces"); usend "$uf/sub" "$long" $((n + 1)) 2>/dev/null; rc=$?
+[ "$rc" = 74 ] && ! grep -q '^submit|' "$uf/sub"
+check "ultron send (fake): a submit that fails after every piece is 74" $?
+usend "$uf/f1" "$long" 1 2>/dev/null; rc=$?; [ "$rc" = 1 ]
+check "ultron send (fake): a first piece that fails is 1" $?
 ub=${ULTRON_BIN:-$(command -v ultron 2>/dev/null)}
-[ -n "$ub" ] && command -v jq >/dev/null 2>&1 || { echo "ultron host: skipped (no ultron binary: put it on PATH or set ULTRON_BIN; jq needed too)"; echo "$st_name: all passed"; exit 0; }
+[ -n "$ub" ] && command -v jq >/dev/null 2>&1 || { echo "ultron host: live part skipped (no ultron binary: put it on PATH or set ULTRON_BIN; jq needed too)"; st_done; exit 0; }
   ux="$tmp/ux"; mkdir -p "$ux/home/bin" "$ux/shim" "$ux/repo"
   (
     cp "$ub" "$ux/home/bin/ultron"

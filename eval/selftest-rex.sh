@@ -72,6 +72,11 @@ case "$1 $2" in
     [ -f "$REX_SCREENS/$b" ] && cat "$REX_SCREENS/$b" || echo ""
     ;;
   "send "*)
+    # REX_SEND_FAIL_AT=<n>: the n-th text send from here on fails, as a busy block's would
+    if [ -n "${REX_SEND_FAIL_AT:-}" ]; then
+      c=$(( $(cat "$REX_LOG.sends" 2>/dev/null || echo 0) + 1 )); echo "$c" > "$REX_LOG.sends"
+      [ "$c" = "$REX_SEND_FAIL_AT" ] && { echo "rex: block busy" >&2; exit 1; }
+    fi
     b=""; shift
     while [ $# -gt 0 ]; do
       case "$1" in -b|--block) b=$2; shift 2 ;; --) shift; break ;; -*) shift ;; *) break ;; esac
@@ -79,6 +84,7 @@ case "$1 $2" in
     [ -n "$b" ] && printf '%s\n' "$*" >> "$REX_SCREENS/$b"
     ;;
   "send-key "*)
+    [ -z "${REX_KEY_FAIL:-}" ] || { echo "rex: block busy" >&2; exit 1; }   # a key press that fails
     b=""; shift
     while [ $# -gt 0 ]; do
       case "$1" in -b|--block) b=$2; shift 2 ;; -*) shift ;; *) break ;; esac
@@ -134,6 +140,48 @@ EOF
       && sed -n "s/^rex send -b block:$W -- //p" "$rx/long.log" | awk 'length($0) > 256 {bad = 1} END {exit bad}' \
       && [ "$(tail -n 1 "$rx/long.log")" = "rex send-key -b block:$W enter" ]
     check "send types a long message in ordered pieces of at most 256 bytes that rejoin to the flattened text, Enter last" $?
+
+    # multibyte and no space: cut by bytes, never inside a character, whatever the locale
+    wide=$(i=0; while [ $i -lt 300 ]; do printf 'é✓'; i=$((i + 1)); done)
+    for loc in en_US.UTF-8 C; do
+      n0=$(wc -l < "$REX_LOG")
+      LC_ALL=$loc R send "$W" "$wide" >/dev/null || echo "send failed under $loc"
+      tail -n +$((n0 + 1)) "$REX_LOG" > "$rx/wide.$loc.log"
+    done
+    sed -n "s/^rex send -b block:$W -- //p" "$rx/wide.C.log" > "$rx/wide.pieces"
+    [ "$(tr -d '\n' < "$rx/wide.pieces")" = "$wide" ] \
+      && [ "$(wc -l < "$rx/wide.pieces")" -gt 1 ] \
+      && LC_ALL=C awk 'length($0) > 256 {bad = 1} END {exit bad}' "$rx/wide.pieces" \
+      && while IFS= read -r p; do printf '%s' "$p" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || exit 1; done < "$rx/wide.pieces" \
+      && cmp -s "$rx/wide.C.log" "$rx/wide.en_US.UTF-8.log" \
+      && [ "$(grep -c "^rex send-key -b block:$W enter" "$rx/wide.C.log")" = 1 ] \
+      && [ "$(tail -n 1 "$rx/wide.C.log")" = "rex send-key -b block:$W enter" ]
+    check "send cuts multibyte text with no spaces into whole characters of at most 256 bytes, the same under LC_ALL=C" $?
+
+    # a piece that fails mid-message: no Enter, nothing sent again, 74 and the text said to sit in the input
+    n0=$(wc -l < "$REX_LOG"); rm -f "$REX_LOG.sends"
+    err=$(REX_SEND_FAIL_AT=2 R send "$W" "$long" 2>&1 >/dev/null); rc=$?
+    tail -n +$((n0 + 1)) "$REX_LOG" > "$rx/fail.log"
+    [ "$rc" = 74 ] && [ "$(grep -c "^rex send -b block:$W -- " "$rx/fail.log")" = 2 ] \
+      && ! grep -q "^rex send-key " "$rx/fail.log" \
+      && printf '%s' "$err" | grep -q 'only 1 of [0-9]* pieces were typed' \
+      && printf '%s' "$err" | grep -q "sits unsubmitted in $W's input: look with jarvis read $W before sending again" \
+      && ! printf '%s' "$err" | grep -q 'nothing was sent'
+    check "a piece that fails mid-message stops the send: exit 74, no Enter, nothing resent, the text said to sit in the input" $?
+
+    # the first piece fails: nothing went in, so it says so with 1
+    n0=$(wc -l < "$REX_LOG"); rm -f "$REX_LOG.sends"
+    err=$(REX_SEND_FAIL_AT=1 R send "$W" "$long" 2>&1 >/dev/null); rc=$?
+    tail -n +$((n0 + 1)) "$REX_LOG" > "$rx/fail1.log"
+    [ "$rc" = 1 ] && [ "$(grep -c "^rex send -b block:$W -- " "$rx/fail1.log")" = 1 ] \
+      && ! grep -q "^rex send-key " "$rx/fail1.log" && printf '%s' "$err" | grep -q "nothing was sent to $W"
+    check "a first piece that fails: exit 1, nothing was sent" $?
+
+    # every piece typed, then the Enter fails: 74 too
+    err=$(REX_KEY_FAIL=1 R send "$W" "$long" 2>&1 >/dev/null); rc=$?
+    [ "$rc" = 74 ] && printf '%s' "$err" | grep -q "typed but Enter wasn't pressed" \
+      && printf '%s' "$err" | grep -q "sits unsubmitted in $W's input"
+    check "an Enter that fails after the text: exit 74, the text said to sit in the input" $?
 
     R send "$W" --keys "a,shift+tab,ctrl+c,enter" >/dev/null \
       && grep -q "rex send -b block:$W -- a" "$REX_LOG" \

@@ -37,6 +37,52 @@
 # claude launch, so the user-level allowlist without Fable (the backstop) lets it through.
 # A host that can't pass it leaves the backstop in force: the worker runs on Opus.
 
+# A text send types one line (a newline would press Enter mid-message) in pieces of at most
+# 256 bytes: Claude Code takes a read of over ~800 bytes as a paste, and of several back to
+# back keeps only the last few hundred bytes. send_split puts them in SEND_PIECES, each cut
+# after its last space past its first byte, else never inside a UTF-8 character, as
+# lib/jarvis_core/lead_supervisor.py's pieces() does; an empty text is one empty piece.
+# Bytes, whatever the locale, and no process per piece.
+send_split() { # $1 = text
+  local LC_ALL=C
+  local t=${1//$'\n'/ } c n
+  SEND_PIECES=()
+  while [ "${#t}" -gt 256 ]; do
+    c=${t:1:254}
+    case "$c" in
+      *' '*) c=${c% *}; n=$((${#c} + 2)) ;;
+      *) n=256
+        while [ "$n" -gt 1 ]; do case "${t:n:1}" in [$'\x80'-$'\xbf']) n=$((n - 1)) ;; *) break ;; esac; done ;;
+    esac
+    SEND_PIECES[${#SEND_PIECES[@]}]=${t:0:n}
+    t=${t:n}
+  done
+  SEND_PIECES[${#SEND_PIECES[@]}]=$t
+}
+
+# send_typed <text> <command…>: runs the command with each piece as its last argument, 0.1 s
+# apart, then waits 0.5 s so a TUI takes the text as typed before the caller's Enter. A piece
+# that fails stops it at once: 1 when it was the first (nothing went in), else 74 (part of the
+# text sits in the input), saying how many went in. The caller presses no Enter, sends
+# nothing again and passes the code on; an Enter that fails after it is 74 too (send_entered).
+send_typed() {
+  local p i=0
+  send_split "$1"
+  shift
+  for p in "${SEND_PIECES[@]}"; do
+    [ "$i" = 0 ] || sleep 0.1
+    "$@" "$p" || { [ "$i" = 0 ] && return 1; echo "only $i of ${#SEND_PIECES[@]} pieces were typed and Enter wasn't pressed: that part sits in the input" >&2; return 74; }
+    i=$((i + 1))
+  done
+  sleep 0.5
+}
+
+send_entered() { # <command…>: the Enter (or submit) after send_typed; its failure is 74, the text already typed
+  "$@" && return 0
+  echo "the text was typed but Enter wasn't pressed: it sits in the input" >&2
+  return 74
+}
+
 agent_cmd() { # $1 = agent: the sh command line a terminal host runs for it
   local v
   case "$1" in ""|*[!a-z0-9_]*) return 1 ;; esac

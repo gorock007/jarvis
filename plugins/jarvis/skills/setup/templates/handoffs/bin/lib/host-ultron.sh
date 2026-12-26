@@ -68,9 +68,20 @@ ultron_send() {
   if ultron_chat "$id"; then
     ult chat send "$id" --text "$2" --json >/dev/null
   else
-    ult term send "$id" --text "$(printf '%s' "$2" | tr '\n' ' ')" --json >/dev/null
+    # one line, in pieces of at most 256 bytes (send_split, lib/hosts.sh): one piece is
+    # typed and submitted in one call; more go in unsubmitted, then the empty send submits
+    send_split "$2"
+    if [ "${#SEND_PIECES[@]}" = 1 ]; then
+      ult term send "$id" --text "${SEND_PIECES[0]}" --json >/dev/null
+    else
+      send_typed "$2" ultron_piece "$id" || return   # 1 nothing went in, 74 part of it did
+      send_entered ultron_submit "$id"
+    fi
   fi
 }
+
+ultron_piece() { ult term send "$1" --text "$2" --no-submit --json >/dev/null; }
+ultron_submit() { ult term send "$1" --text "" --json >/dev/null; }
 
 ultron_close() { ult term close "$1" --json >/dev/null; }
 

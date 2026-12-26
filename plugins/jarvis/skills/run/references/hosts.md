@@ -21,10 +21,22 @@ handoffs/bin/jarvis watch --start                    # the watcher, in a termina
 `jarvis send <terminal> "<text>"` prints `sent to <terminal> · <agent>
 worker, <state> · <brief>` (or "Jarvis's own terminal", or "not a worker
 jarvis spawned"), so a wrong id shows at once. It exits 1 with the reason on
-stderr when the host refuses the text, or when the terminal's screen stays
+stderr when the host refuses the text (74 when part of it already went in,
+below), or when the terminal's screen stays
 exactly as it was for `JARVIS_SEND_CHECK_SEC` seconds (default 3, 0 turns
 the check off). A busy agent's screen moves anyway, so a pass there only
 means the host took the text; `jarvis read` shows whether it's queued.
+
+On Rex, Ultron (a terminal session) and tmux, a text goes in as one line
+(newlines become spaces), typed in pieces of at most 256 bytes, cut after a
+space and never inside a UTF-8 character, then one Enter: Claude Code takes
+a read of over ~800 bytes as a paste and keeps only the tail of a long one.
+A piece that fails stops the send with no Enter. If it was the first, nothing
+went in: exit 1, "nothing was sent". If a later piece or the Enter fails,
+part or all of the text sits unsubmitted in the input: `jarvis send` says so
+and exits 74, so look (`jarvis read`) before sending again. Superset
+sends the text in one call: it delivers a send to an agent as a bracketed
+paste, which arrives whole.
 
 ## Which host
 
@@ -85,9 +97,8 @@ injects `$REX_BLOCK` into every terminal; Jarvis strips its `block:` prefix for
 run records and adds it back when calling `rex`. `--keep-open` leaves a
 finished worker's tab open and readable via `rex capture` until `jarvis merge`
 or `jarvis close` closes it with `rex block close`. `--attach` adds the file's
-path to the prompt, as on tmux. `jarvis send` types a message as one line in
-`rex send` pieces of at most 256 bytes, then presses Enter: Claude Code takes a
-read of over ~800 bytes as a paste and keeps only the tail of a long one.
+path to the prompt, as on tmux. `jarvis send` types its pieces with `rex send`
+and presses Enter with `rex send-key`.
 
 Rex launches workers through the same `JARVIS_AGENT_<name>` lines, launch
 scripts (`handoffs/.jarvis/launch/<slug>.sh`), per-run Codex/OpenCode/agy hooks,

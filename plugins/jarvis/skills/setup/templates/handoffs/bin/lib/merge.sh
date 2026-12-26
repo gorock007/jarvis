@@ -21,7 +21,12 @@ cmd_send() {
   # a send that failed, said as it is: the managed lead's overlay exits with its own code
   # (lib/hosts.sh, lib/jarvis_core/lead_cli.py), and 74 means it may have arrived
   host send "$t" "$2" || { rc=$?
-    lead_host_is "$t" || die "nothing was sent to $t"
+    if ! lead_host_is "$t"; then
+      # 74 from a host: some pieces, or all of them but the Enter, went in (lib/hosts.sh's send_typed)
+      [ "$rc" = 74 ] || die "nothing was sent to $t"
+      echo "jarvis: part or all of the text sits unsubmitted in $t's input: look with jarvis read $t before sending again" >&2
+      exit 74
+    fi
     case $rc in
       74) echo "jarvis: whether the text reached $t is unknown: its lead supervisor took it but never answered. Look before sending it again: jarvis read $t" >&2 ;;
       75) echo "jarvis: nothing was sent to $t: the lead's input is held (a handover in flight, or it is busy); try again later" >&2 ;;

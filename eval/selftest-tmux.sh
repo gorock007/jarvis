@@ -52,6 +52,56 @@ need tmux jq
     T send %1 "Answers: 1. yes
 2. no" && poll shows 5 '^got: Answers: 1\. yes 2\. no$'; check "send types one line and presses Enter" $?
     T send %1 --keys "a,b,enter" && poll shows 5 '^got: ab$'; check "send --keys presses keys" $?
+    # A long send, to a raw-mode reader (a cooked tty line stops at 1024 bytes on macOS)
+    # through a tmux that logs each send-keys and can fail the n-th piece
+    tw="$tmp/tb-wrap"; mkdir -p "$tw"
+    printf '%s\n' '#!/bin/sh' \
+      'if [ "$1" = send-keys ] && [ "$4" = -l ]; then' \
+      '  c=$(( $(cat "$TW_LOG.n" 2>/dev/null || echo 0) + 1 )); echo "$c" > "$TW_LOG.n"' \
+      '  [ "$c" = "${TW_FAIL_AT:-}" ] && exit 1' \
+      '  printf "piece %s\n" "$6" >> "$TW_LOG"' \
+      'elif [ "$1" = send-keys ]; then [ -n "${TW_ENTER_FAIL:-}" ] && [ "$4" = Enter ] && exit 1; printf "key %s\n" "$4" >> "$TW_LOG"; fi' \
+      "exec $(command -v tmux) \"\$@\"" > "$tw/tmux"
+    chmod +x "$tw/tmux"
+    printf '%s\n' 'import os, sys, tty' 'tty.setraw(0)' 'b = b""' \
+      'while not b.endswith(b"\r"):' '    b += os.read(0, 4096)' \
+      'open(sys.argv[1], "wb").write(b[:-1])' 'sys.stdout.write("got %d\r\n" % (len(b) - 1)); sys.stdout.flush()' \
+      'os.read(0, 1)' > "$tw/raw.py"
+    TL() { env -u SUPERSET_WORKSPACE_ID -u SUPERSET_TERMINAL_ID PATH="$tw:$PATH" TW_LOG="$tw/log" TMUX="$tenv" TMUX_PANE=%0 handoffs/bin/jarvis "$@"; }
+    rawpane() { tmux -L "$sock" new-window -d -P -F '#{pane_id}' "python3 $tw/raw.py $1"; }
+    long=$(i=1; while [ $i -le 40 ]; do printf '%s. réponse «%s» ✓ text long enough to pass the paste threshold\n' $i $i; i=$((i + 1)); done)
+    wide=$(i=0; while [ $i -lt 200 ]; do printf 'é✓'; i=$((i + 1)); done)
+    for m in long wide; do
+      if [ "$m" = long ]; then msg=$long; else msg=$wide; fi
+      rm -f "$tw/log" "$tw/log.n"; rp=$(rawpane "$tw/$m.out")
+      sleep 0.5; TL send "$rp" "$msg" >/dev/null 2>&1
+      wait_until 5 test -s "$tw/$m.out"
+      printf '%s' "$msg" | tr '\n' ' ' > "$tw/$m.want"
+      sed -n 's/^piece //p' "$tw/log" > "$tw/$m.pieces"
+      cmp -s "$tw/$m.out" "$tw/$m.want" \
+        && [ "$(wc -l < "$tw/$m.pieces")" -gt 1 ] \
+        && LC_ALL=C awk 'length($0) > 256 {bad = 1} END {exit bad}' "$tw/$m.pieces" \
+        && [ "$(grep -c '^key ' "$tw/log")" = 1 ] && [ "$(tail -n 1 "$tw/log")" = "key Enter" ]
+      check "send ($m, $(wc -c < "$tw/$m.want" | tr -d ' ') bytes) arrives whole and in order, in pieces of at most 256 bytes, then one Enter" $?
+      tmux -L "$sock" kill-pane -t "$rp" 2>/dev/null
+    done
+    while IFS= read -r p; do printf '%s' "$p" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || exit 1; done < "$tw/wide.pieces"
+    check "…and multibyte text with no spaces is cut between characters" $?
+    rm -f "$tw/log" "$tw/log.n"; rp=$(rawpane "$tw/fail.out"); sleep 0.5
+    err=$(TW_FAIL_AT=2 TL send "$rp" "$long" 2>&1 >/dev/null); rc=$?
+    sleep 0.5
+    [ "$rc" = 74 ] && [ "$(grep -c '^piece ' "$tw/log")" = 1 ] && ! grep -q '^key ' "$tw/log" && [ ! -e "$tw/fail.out" ] \
+      && printf '%s' "$err" | grep -q "sits unsubmitted in $rp's input: look with jarvis read $rp before sending again" \
+      && ! printf '%s' "$err" | grep -q 'nothing was sent'
+    check "a piece that fails mid-message stops the send: exit 74, no Enter, nothing resent, the text said to sit in the input" $?
+    tmux -L "$sock" kill-pane -t "$rp" 2>/dev/null
+    rm -f "$tw/log" "$tw/log.n"; rp=$(rawpane "$tw/enter.out"); sleep 0.5
+    err=$(TW_ENTER_FAIL=1 TL send "$rp" "$long" 2>&1 >/dev/null); rc=$?
+    sleep 0.5
+    [ "$rc" = 74 ] && [ "$(grep -c '^piece ' "$tw/log")" -gt 1 ] && ! grep -q '^key ' "$tw/log" && [ ! -e "$tw/enter.out" ] \
+      && printf '%s' "$err" | grep -q "typed but Enter wasn't pressed" && printf '%s' "$err" | grep -q "sits unsubmitted in $rp's input"
+    check "an Enter that fails after the text: exit 74, the text said to sit in the input" $?
+    tmux -L "$sock" kill-pane -t "$rp" 2>/dev/null
     T close %0 >/dev/null 2>&1; [ $? = 1 ] && tmux -L "$sock" list-panes -a -F '#{pane_id}' | grep -qx %0; check "close refuses a pane Jarvis didn't open" $?
     T send %1 --keys ctrl+d && poll shows 3 'exited (0)'; check "an agent that exits leaves its window up" $?
     printf '# done\nstatus: done\nbrief: handoffs/briefs/2026-10-20-1200-tw.md\nagent: fake m1\n\n## Files\n- note.txt\n' > handoffs/htw.md
