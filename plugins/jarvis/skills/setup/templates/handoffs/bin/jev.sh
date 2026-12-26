@@ -64,13 +64,14 @@ clean() {
 }
 
 # $1 = payload JSON. Prints the response JSON plus {seconds}. Returns 3 on
-# --dry-run (payload printed instead), 1 on any failure.
+# --dry-run (payload printed instead), 1 on any failure. The key goes to curl through a
+# file descriptor (printf is a builtin): in an argument, any process listing would show it.
 ask() {
   local out code try
   if [ "$DRY" = 1 ]; then printf '%s' "$1" | jq .; return 3; fi
   for try in 1 2; do
     out=$(printf '%s' "$1" | curl -sS --max-time 8 -w '\n%{http_code} %{time_total}' \
-      -H "Authorization: Bearer $TYPESAFE_API_KEY" -H 'Content-Type: application/json' \
+      -H @<(printf 'Authorization: Bearer %s\n' "$TYPESAFE_API_KEY") -H 'Content-Type: application/json' \
       --data-binary @- "$API" 2>/dev/null) || return 1
     code=$(printf '%s\n' "$out" | tail -n 1 | cut -d' ' -f1)
     case "$code" in
@@ -252,10 +253,10 @@ triage_one() { # $1 = id, $2 = file ("" = read the live terminal), $3 = jev usab
     if [ $rc = 0 ]; then
       if [ -z "$state" ]; then
         state=$(printf '%s' "$resp" | jq -r '.answers.state.choice'); source=jev
-        conf=$(printf '%s' "$resp" | jq -r '.answers.state.confidence')
+        conf=$(printf '%s' "$resp" | jq -r '.answers.state.confidence | numbers')   # not a number: empty, so the screen is shown
         # "Working..." on the fourth identical failure is still a loop
         if [ "$state" = working ] && printf '%s' "$resp" | jq -e '(.answers.repeating.noul // 0) >= 0.5' >/dev/null; then
-          state=looping_or_stuck; conf=$(printf '%s' "$resp" | jq -r '.answers.repeating.noul')
+          state=looping_or_stuck; conf=$(printf '%s' "$resp" | jq -r '.answers.repeating.noul | numbers')
         fi
       else
         note=" · jev: $(printf '%s' "$resp" | jq -r '"\(.answers.state.choice) \(.answers.state.confidence * 100 | round / 100)"')"
@@ -267,7 +268,7 @@ triage_one() { # $1 = id, $2 = file ("" = read the live terminal), $3 = jev usab
     echo "$id unclassified"; printf '%s\n' "$text" | tail -n 25 | sed 's/^/    /'; shown=$((read < 25 ? read : 25))
   else
     printf '%s %s (%s%s)\n' "$id" "$state" "$(printf '%.2f' "$conf")" "$note"
-    if [ "$state" != working ] || awk "BEGIN{exit !($conf < $FLOOR)}"; then
+    if [ "$state" != working ] || awk -v c="$conf" -v f="$FLOOR" 'BEGIN{exit !(c + 0 < f + 0)}'; then
       printf '%s\n' "$tail_" | sed 's/^/    /'; shown=$((read < 15 ? read : 15))
     fi
   fi

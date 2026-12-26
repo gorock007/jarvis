@@ -67,7 +67,7 @@ sections_for() {
     "$t"/handoffs/bin/jarvis-verify.py) echo eval/verifytest.sh ;;
     "$t"/handoffs/bin/jarvis-scope.py) echo eval/selftest-overlap.sh ;;
     "$t"/handoffs/bin/jarvis-lessons.py|"$t"/handoffs/bin/lessons-prompt.txt) echo eval/selftest-core.sh ;;
-    "$t"/handoffs/bin/jev.sh) printf '%s\n' fail-open 'request shape' masking eval/selftest-core.sh ;;
+    "$t"/handoffs/bin/jev.sh) printf '%s\n' fail-open 'request shape' 'API call' masking eval/selftest-core.sh ;;
     "$t"/handoffs/bin/lib/host-rex.sh) echo eval/selftest-rex.sh ;;
     "$t"/handoffs/bin/lib/host-tmux.sh) echo eval/selftest-tmux.sh ;;
     "$t"/handoffs/bin/lib/host-ultron.sh) echo eval/selftest-ultron.sh ;;
@@ -258,6 +258,36 @@ if want "request shape (--dry-run)" && command -v jq >/dev/null 2>&1; then
   printf '%s' "$p" | jq -es '.[0].questions | has("state") and has("repeating")' >/dev/null; check "triage: state + repeating questions" $?
 elif picked "request shape (--dry-run)"; then
   echo "request shape: skipped (jq not installed)"
+fi
+
+# A fake curl stands in for the API: it keeps its arguments and the header it was handed by
+# file, and answers with $JEV_FAKE_RESP.
+if want "API call" && command -v jq >/dev/null 2>&1; then
+  echo "API call"
+  mkdir -p "$tmp/api/bin"
+  cat > "$tmp/api/bin/curl" <<'EOT'
+#!/bin/sh
+printf '%s\n' "$@" > "$JEV_FAKE_DIR/argv"
+for a in "$@"; do case "$a" in @-) ;; @*) cat "${a#@}" > "$JEV_FAKE_DIR/header" ;; esac; done
+cat > /dev/null
+printf '%s\n200 0.1' "$JEV_FAKE_RESP"
+EOT
+  chmod +x "$tmp/api/bin/curl"
+  api_triage() { # $1 = the confidence the API answers with, as JSON
+    PATH="$tmp/api/bin:$PATH" JEV_FAKE_DIR="$tmp/api" TYPESAFE_API_KEY=selftest-canary \
+      JEV_FAKE_RESP='{"answers":{"state":{"choice":"working","confidence":'"$1"'},"repeating":{"noul":0}}}' \
+      "$BASH" "$jev" triage --file "$term" 2>&1
+  }
+  out=$(api_triage 0.95)
+  [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 1 ] && printf '%s' "$out" | grep -q 'working (0.95)$'; check "a confident working verdict is one line" $?
+  [ "$(cat "$tmp/api/header")" = 'Authorization: Bearer selftest-canary' ]; check "the key reaches curl in the header" $?
+  [ -s "$tmp/api/argv" ] && ! grep -q selftest-canary "$tmp/api/argv"; check "…and is never in its arguments" $?
+  out=$(api_triage 0.3); [ "$(printf '%s\n' "$out" | wc -l)" -gt 1 ]; check "a working verdict under the floor shows the screen" $?
+  out=$(api_triage '"system(\"touch '"$tmp"'/api/ran\")+1"')
+  [ ! -e "$tmp/api/ran" ]; check "a confidence that is code is never run" $?
+  [ "$(printf '%s\n' "$out" | wc -l)" -gt 1 ]; check "…and shows the screen, as no confidence" $?
+elif picked "API call"; then
+  echo "API call: skipped (jq not installed)"
 fi
 
 if want "masking"; then

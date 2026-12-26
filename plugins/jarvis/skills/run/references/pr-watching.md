@@ -269,7 +269,7 @@ in the shared checkout, where other workers are editing.
    scripts included.
 3. **If the PR changes anything a tool or an agent runs or obeys by itself,
    it is review-only.** That's agent config and instructions (`handoffs/bin/`,
-   `.claude/`, `.mcp.json`, `.codex/`, `.gemini/`, `.opencode/`,
+   `.claude/`, `.agents/`, `.mcp.json`, `.codex/`, `.gemini/`, `.opencode/`,
    `opencode.json`, `.cursor/`, `AGENTS.md`, `CLAUDE.md` in any folder), and
    things like `.envrc`, git hooks and editor tasks. These are examples, not
    the whole list: when unsure, treat the PR as review-only. Added files
