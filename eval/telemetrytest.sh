@@ -520,6 +520,72 @@ class Telemetry(unittest.TestCase):
             self.assertEqual(list(directory.rglob('__pycache__')), [])
             self.assertEqual(list(directory.rglob('*.pyc')), [])
 
+    def counted(self, name):
+        """t.<name> wrapped to count its calls, until the test ends."""
+        real, calls = getattr(t, name), []
+        setattr(t, name, lambda *a, **k: calls.append(a) or real(*a, **k))
+        self.addCleanup(setattr, t, name, real)
+        return calls
+
+    def test_19b_the_ledger_is_not_parsed_again_for_every_event(self):
+        self.start()
+        scans = self.counted('scan')
+        self.emit('turn.start', 2000, native_run='worker-a')
+        self.emit('turn.end', 3000, native_run='worker-a')
+        self.n -= 1  # the same event id again
+        self.emit('turn.end', 3000, native_run='worker-a')
+        self.assertEqual(scans, [])
+        self.assertEqual([e['event'] for e in self.events()], ['run.start', 'turn.start', 'turn.end'])
+        # a row something else wrote (an older helper): its id is learnt from the ledger, once
+        ledger = self.ledger()
+        path = ledger.directory / 'events.jsonl'
+        other = json.loads(path.read_text().splitlines()[0])
+        other['event_id'] = t.envelope({'event': 'telemetry.gap', 'event_id': 'written-elsewhere'}, 10000)['event']['event_id']
+        with path.open('ab') as f:
+            f.write(t.dump(other) + b'\n')
+        del scans[:]
+        for _ in range(2):
+            ledger.emit({'event': 'telemetry.gap', 'event_id': 'written-elsewhere'})
+        self.assertEqual(len(scans), 1)
+        self.assertEqual(len(self.events()), 4)
+        # and a ledger from before its size was kept
+        state = json.loads((ledger.directory / 'bindings.json').read_text())
+        del state['ledger_size'], state['processed_ids']
+        ledger.put(ledger.directory / 'bindings.json', state)
+        del scans[:]
+        ledger.emit({'event': 'telemetry.gap', 'event_id': 'written-elsewhere'})
+        self.assertEqual((len(scans), len(self.events())), (1, 4))
+
+    def test_19c_a_torn_tail_longer_than_one_read(self):
+        path = self.root / 'f'
+        for whole in (b'', b'{"a":1}\n', b'x' * 70000 + b'\n'):
+            for torn in (b'', b'y', b'z' * 65536, b'w' * 200000):
+                path.write_bytes(whole + torn)
+                fd = os.open(str(path), os.O_RDONLY)
+                try:
+                    self.assertEqual(t.torn_tail(fd), (len(whole), torn))
+                finally:
+                    os.close(fd)
+
+    def test_19d_a_run_record_is_imported_once(self):
+        runs = self.root / 'handoffs' / '.jarvis' / 'runs'
+        runs.mkdir(parents=True)
+        for n in range(3):
+            (runs / ('term-%d' % n)).write_text('agent: codex\nbrief: handoffs/briefs/b%d.md\nspawned: %d\nstate: running\n' % (n, n + 1))
+        self.assertEqual(self.ledger().sync_runs()['records'], 3)
+        self.assertEqual(len(self.events()), 3)
+        writes = self.counted('atomic')
+        self.assertEqual(self.ledger().sync_runs()['records'], 3)
+        self.assertEqual(writes, [])
+        (runs / 'term-1').write_text('agent: codex\nbrief: handoffs/briefs/b1.md\nspawned: 2\nstate: merged\nended: 9\n')
+        self.ledger().sync_runs()
+        self.assertEqual([(e['event'], e['native_run']) for e in self.events()[3:]], [('run.end', 'term-1')])
+        # what a timed-out hook left waiting is still picked up when no record is new
+        self.ledger().spool(t.envelope({'event': 'telemetry.gap', 'event_id': 'left-waiting'}, 10000))
+        self.ledger().sync_runs()
+        self.assertEqual(len(self.events()), 5)
+        self.assertEqual(list((self.ledger().directory / 'pending').iterdir()), [])
+
     def test_20_early_invocation_callbacks_and_expiry(self):
         run = self.start()
         early = self.emit('turn.start', 2000, run_id=run, generation='g1', invocation=1, turn_id='first')

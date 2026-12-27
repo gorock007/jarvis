@@ -387,6 +387,22 @@ def write_all(fd, data):
         data = data[n:]
 
 
+def torn_tail(fd):
+    """(offset after the last newline, the bytes past it), reading back from the end only as far
+    as that newline: a whole ledger is megabytes, and its last row is all a crash can tear."""
+    pos, tail = os.fstat(fd).st_size, b""
+    while pos > 0:
+        step = min(65536, pos)
+        chunk = os.pread(fd, step, pos - step)
+        if len(chunk) != step:
+            raise OSError("short read")
+        cut = chunk.rfind(b"\n") + 1
+        if cut:
+            return pos - step + cut, chunk[cut:] + tail
+        pos, tail = pos - step, chunk + tail
+    return 0, tail
+
+
 def sync_dir(path):
     fd = os.open(str(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -590,12 +606,10 @@ class Ledger:
     def append(self, directory, events):
         fd = open_file(directory / "events.jsonl", os.O_RDWR | os.O_APPEND | os.O_CREAT)
         try:
-            with os.fdopen(os.dup(fd), "rb") as f:
-                data = f.read()
-            end = data.rfind(b"\n") + 1
-            if end != len(data):
+            end, tail = torn_tail(fd)
+            if tail:
                 # Only a hash and byte count: even damaged local input may contain secrets.
-                diag = {"at_ms": self.now, "bytes": len(data) - end, "sha256": hashlib.sha256(data[end:]).hexdigest()}
+                diag = {"at_ms": self.now, "bytes": len(tail), "sha256": hashlib.sha256(tail).hexdigest()}
                 qfd = open_file(directory / "quarantine.log", os.O_WRONLY | os.O_APPEND | os.O_CREAT)
                 try:
                     write_all(qfd, dump(diag) + b"\n")
@@ -609,8 +623,29 @@ class Ledger:
                     raise ValueError("event exceeds 16 KiB")
                 write_all(fd, row)
             os.fsync(fd)
+            return os.fstat(fd).st_size
         finally:
             os.close(fd)
+
+    def known_ids(self, state):
+        """Every event id already consumed. bindings.json holds them all as of the ledger size
+        it names, so the ledger (which only grows) is parsed again only when that size is not
+        the file's: a ledger from before the size was kept, or one something else wrote to."""
+        ids, size = state.get("processed_ids"), state.get("ledger_size")
+        if isinstance(ids, list) and integer(size):
+            try:
+                fd = open_file(self.directory / "events.jsonl", os.O_RDONLY)
+            except FileNotFoundError:
+                pass
+            else:
+                try:
+                    if os.fstat(fd).st_size == size:
+                        return set(ids)
+                finally:
+                    os.close(fd)
+        # Suppressed duplicate transitions must also stay consumed: a delayed
+        # retry after stop must not become a new turn merely because idle.
+        return {e["event_id"] for e in scan(self.directory)["events"]} | set(ids or [])
 
     def finish_transaction(self):
         path = self.directory / "transaction.json"
@@ -619,8 +654,8 @@ class Ledger:
         except FileNotFoundError:
             return
         events = [normalize(e, 0, reading=True) for e in tx["events"]]
-        self.append(self.directory, events)
-        self.put(self.directory / "bindings.json", tx["bindings"])
+        size = self.append(self.directory, events)
+        self.put(self.directory / "bindings.json", dict(tx["bindings"], ledger_size=size))
         for e in events:
             if e["event"] in MIRRORED:
                 self.put(self.directory / "mirror-pending" / (digest(e["event_id"]) + ".json"), mirror_event(e))
@@ -834,10 +869,7 @@ class Ledger:
             with locked(d, self.timeout):
                 self.finish_transaction()
                 checkout_id, state = self.metadata()
-                existing = {e["event_id"] for e in scan(d)["events"]}
-                # Suppressed duplicate transitions must also stay consumed: a delayed
-                # retry after stop must not become a new turn merely because idle.
-                existing.update(state.get("processed_ids", []))
+                existing = self.known_ids(state)
                 pending = []
                 for path in sorted((d / "pending").glob("*.json")):
                     try:
@@ -954,9 +986,36 @@ class Ledger:
         result["pending"] = (self.directory / "pending" / (digest(receipt) + ".json")).exists()
         return result
 
+    def unconsumed(self):
+        """spool, less the envelopes already consumed: most run records ended long ago, and each
+        one spooled again costs two fsyncs only for replay to drop it. Without readable metadata
+        everything is spooled, and replay decides. Reads only: a new ledger's checkout id is
+        made under the lock, by replay."""
+        if not (self.directory / "bindings.json").exists():
+            return self.spool
+        try:
+            checkout_id, state = self.metadata()
+            seen = set(state.get("processed_ids", []))
+        except (OSError, ValueError, KeyError, TypeError):
+            return self.spool
+
+        def fresh(env):
+            if not (env["local_id"] and digest(checkout_id, env["event"]["event_id"]) in seen):
+                self.spool(env)
+        return fresh
+
+    def waiting(self):
+        """Is there anything for replay to do? A ledger not made yet counts."""
+        d = self.directory
+        if not (d / "bindings.json").exists() or (d / "transaction.json").exists():
+            return True
+        dirs = [d / "pending", d / "mirror-pending", ledger_path(self.root, "machine", self.home) / "pending"]
+        return any(safe_path(p) and next(p.glob("*.json"), None) is not None for p in dirs)
+
     def sync_runs(self):
         directory = self.root / "handoffs" / ".jarvis" / "runs"
         imported = 0
+        fresh = self.unconsumed()
         if safe_path(directory):
             for path in sorted(directory.iterdir()):
                 if not re.fullmatch(r"[A-Za-z0-9_%.-]+", path.name) or path.name.startswith("."):
@@ -974,7 +1033,7 @@ class Ledger:
                               "model": record.get("model") or None, "model_source": "legacy", "source": "registry", "quality": "legacy",
                               "binding": {"spawned_epoch": spawned}, "invocation": 1}
                     start = dict(common, event="run.start", observed_at_ms=spawned * 1000, source_key=digest("legacy-start", path.name, spawned))
-                    self.spool(envelope(start, self.now))
+                    fresh(envelope(start, self.now))
                     if record.get("state") in ("merged", "closed", "lost") and record.get("ended", "").isdigit():
                         outcome = record.get("outcome")
                         if outcome not in ENUMS["outcome"]:
@@ -982,11 +1041,12 @@ class Ledger:
                         ended = int(record["ended"]) * 1000
                         end = dict(common, invocation=None, event="run.end", observed_at_ms=ended, ended_at_ms=ended, outcome=outcome,
                                    source_key=digest("legacy-end", path.name, spawned, ended, record["state"]))
-                        self.spool(envelope(end, self.now))
+                        fresh(envelope(end, self.now))
                     imported += 1
                 except (OSError, ValueError, KeyError, UnicodeError):
                     self.warnings.append("invalid_run_record")
-        self.replay()
+        if self.waiting():
+            self.replay()
         return {"ok": True, "schema": 1, "records": imported, "warnings": sorted(set(self.warnings))}
 
 
