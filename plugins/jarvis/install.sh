@@ -184,12 +184,27 @@ conf_put() { # $1 = file, $2 = key, $3 = value: the last "KEY=" line, else the f
     }' "$1" > "$1.install.$$" && mv "$1.install.$$" "$1" || die "can't write $1"
 }
 tpl_files() { find . -name __pycache__ -prune -o -type f ! -name .DS_Store ! -name '*.pyc' -print; } # in a template folder: what ships (no python cache)
+# copy_files <from> <to> [keep]: tpl_files of a template folder into <to>, one cp for each folder
+# rather than one a file. keep: a file already there stays, and is named.
+copy_files() {
+  local from=$1 to=$2 keep=${3:-}
+  (cd "$from" && tpl_files | sort) | {
+    dir=""; set --
+    while IFS= read -r f; do
+      f=${f#./}
+      case "$f" in */*) d=${f%/*} ;; *) d=. ;; esac
+      if [ "$d" != "$dir" ]; then
+        [ $# = 0 ] || cp -p "$@" "$to/$dir/" || exit 1
+        dir=$d; set --
+        [ -d "$to/$d" ] || mkdir -p "$to/$d" || exit 1
+      fi
+      if [ -n "$keep" ] && [ -e "$to/$f" ]; then echo "  kept your ${to%/}/$f"; else set -- "$@" "$from/$f"; fi
+    done
+    [ $# = 0 ] || cp -p "$@" "$to/$dir/" || exit 1
+  }
+}
 copy_tree() { # $1 = from, $2 = to: every file not already there; prints the ones kept
-  (cd "$1" && find . -name __pycache__ -prune -o -type d -print) | while IFS= read -r d; do mkdir -p "$2/$d" || exit 1; done || die "can't make the folders in $2"
-  (cd "$1" && tpl_files) | while IFS= read -r f; do
-    if [ -e "$2/$f" ]; then echo "  kept your ${2%/}/${f#./}"; continue; fi
-    cp -p "$1/$f" "$2/$f" || exit 1
-  done || die "can't copy $1 to $2"
+  copy_files "$1" "$2" keep || die "can't copy $1 to $2"
 }
 gitignore_add() { # $1 = a .gitignore: the local paths added, each on a line of its own
   touch "$1" || die "can't write $1"
@@ -274,12 +289,7 @@ u_stage() { # $1 = a repo path: prints its staged copy, made from the repo's fil
 }
 u_tree() { # $1 = template folder, $2 = repo folder: $2 staged as a copy of $1 (its other files deleted)
   local f
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    mkdir -p "$(dirname "$UN/$2/$f")" && cp -p "$1/$f" "$UN/$2/$f" || die "can't stage $2/$f"
-  done <<EOF
-$(cd "$1" && tpl_files | sed 's|^\./||')
-EOF
+  copy_files "$1" "$UN/$2" || die "can't stage $2"
   [ -d "$2" ] || return 0
   while IFS= read -r f; do
     [ -n "$f" ] && [ ! -e "$1/$f" ] && printf '%s\n' "$2/$f" >> "$UDEL"
@@ -439,7 +449,7 @@ ver_lt() { # $1 < $2, as dotted numbers
 }
 
 upgrade() {
-  local f s v_to v_from cur lead="" model="" why eff running rel what x1 x2 dirty="" st jl rc a h b
+  local f d s v_to v_from cur lead="" model="" why eff running rel what x1 x2 dirty="" st jl rc a h b
   if [ ! -f handoffs/JARVIS.md ]; then
     for f in handoffs/OPEN.md handoffs/jarvis.conf handoffs/bin/jarvis; do
       [ ! -e "$f" ] || die "set up by jarvis 0.2 or earlier ($f, but no handoffs/JARVIS.md): upgrade it with jarvis:setup, whose section 5 moves its rules by judgment"
@@ -497,12 +507,14 @@ $running"
       || die "can't remove the python cache in handoffs/bin"
   fi
   u_tree "$T/handoffs/bin/lib" handoffs/bin/lib
+  set --
   for f in "$T"/handoffs/bin/*; do
     [ -f "$f" ] || continue
     case ${f##*/} in *.pyc) continue ;; esac   # a stray python cache file never ships
     if [ "${f##*/}" = jev.sh ] && [ ! -e handoffs/bin/jev.sh ]; then u_note "handoffs/bin/jev.sh isn't there (Jev was left out at setup), so it wasn't added"; continue; fi
-    cp -p "$f" "$UN/handoffs/bin/${f##*/}" || die "can't stage handoffs/bin/${f##*/}"
+    set -- "$@" "$f"
   done
+  cp -p "$@" "$UN/handoffs/bin/" || die "can't stage handoffs/bin"
   # helpers a release retired
   for f in jarvis-ui.py jarvis-worktree.py; do
     [ ! -f "handoffs/bin/$f" ] || echo "handoffs/bin/$f" >> "$UDEL"
@@ -683,7 +695,8 @@ EOF
   fi
   while IFS="$(printf '\t')" read -r rel what; do
     if [ "$what" = deleted ]; then rm -f "$rel" || die "can't delete $rel"; continue; fi
-    mkdir -p "$(dirname "$rel")" && cp -p "$UN/$rel" "$rel.install.$$" && mv -f "$rel.install.$$" "$rel" \
+    case "$rel" in */*) d=${rel%/*} ;; *) d=. ;; esac
+    { [ -d "$d" ] || mkdir -p "$d"; } && cp -p "$UN/$rel" "$rel.install.$$" && mv -f "$rel.install.$$" "$rel" \
       || { rm -f "$rel.install.$$"; die "can't write $rel"; }
   done < "$U/list"
 
