@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tracemalloc
 import unittest
 import unittest.mock
 
@@ -2395,7 +2396,31 @@ class CapsHelpersTest(CapsBase):
         self.transcript(cwd, "big", [line("opus") + " " * 70000] * 3 + [user] * 199 + [line("claude-haiku-5-5")])
         self.assertEqual(caps.sess_model(self.ctx, cwd, "big"), "claude-haiku-5-5")
         p = os.path.join(self.path("cc"), "projects", re.sub(r"[^A-Za-z0-9]", "-", cwd), "big.jsonl")
-        self.assertEqual(caps._tail(p, 3), [user, user, line("claude-haiku-5-5")])
+        self.assertEqual(list(caps._tail(p, 3)), [user, user, line("claude-haiku-5-5")])
+
+    def test_tail_is_the_last_lines_and_holds_one(self):
+        p = self.path("t")
+        rnd = random.Random(7)
+        for case in range(60):
+            data = b"\n".join(b"x" * rnd.choice((0, 1, 5, 65535, 65536, 65537, 150000)) for _ in range(rnd.randrange(9)))
+            data += rnd.choice((b"", b"\n", b"\n\n"))
+            with open(p, "wb") as f:
+                f.write(data)
+            for n in (1, 2, 5, 200):
+                # worked out here, not by the machine's tail: Ubuntu 26.04's prints nothing for case 11
+                want = textio.decode(data).split("\n")
+                want = (want[:-1] if want[-1] == "" else want)[-n:]
+                self.assertTrue(list(caps._tail(p, n)) == want, (case, n))
+        # a transcript full of images: 40 MB in its last 200 lines, one 1 MB line in memory at a time
+        with open(p, "wb") as f:
+            for _ in range(40):
+                f.write(b"i" * (1 << 20) + b"\n")
+        tracemalloc.start()
+        try:
+            self.assertEqual(sum(1 for _ in caps._tail(p, 200)), 40)
+            self.assertLess(tracemalloc.get_traced_memory()[1], 8 << 20)
+        finally:
+            tracemalloc.stop()
 
     def test_headless_cap_entries(self):
         live = self.spawn("sleep", "60")
