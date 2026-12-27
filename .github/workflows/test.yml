@@ -4,6 +4,9 @@ name: test
 on:
   push:
     branches: [main]
+    # no test reads these (eval/selftest.sh's sections_for). Pull requests still run everything:
+    # `jarvis pr ship` won't land one that has no checks
+    paths-ignore: ['site/**', 'docs/**', README.md, CONTRIBUTING.md, LICENSE]
   pull_request:
 
 # a newer push to the same pull request replaces the run in progress; main's runs all finish
@@ -72,7 +75,7 @@ jobs:
       matrix:
         include:
           - { name: ubuntu, os: ubuntu-latest, bash: bash }
-          - { name: macos, os: macos-latest, bash: bash }
+          # one macOS job: the runner has no other bash than Apple's 3.2 (Linux covers bash 5)
           - { name: macos stock bash 3.2, os: macos-latest, bash: /bin/bash }
     steps:
       - uses: actions/checkout@v4
@@ -92,25 +95,8 @@ jobs:
           export SELFTEST_JOBS
           echo "SELFTEST_JOBS=$SELFTEST_JOBS"
           ${{ matrix.bash }} eval/selftest.sh
-
-  # what eval/selftest.sh doesn't run; its own sections run in the selftest job above
-  suites:
-    name: suites (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install packages (Ubuntu)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends jq perl libio-pty-perl tmux python3 git procps curl shellcheck
-      - name: Install packages (macOS)
-        if: runner.os == 'macOS'
-        run: brew install jq tmux shellcheck
+      # what eval/selftest.sh doesn't run: here rather than in jobs of their own, since a macOS
+      # runner is slow to get, and sometimes never comes
       - name: lessons test
         if: ${{ !cancelled() }}
         run: eval/lessons/test.sh
