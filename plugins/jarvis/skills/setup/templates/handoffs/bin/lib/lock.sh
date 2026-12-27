@@ -21,7 +21,7 @@ lock_spec() { # $1 = class: its "<scope> <capacity>" from jarvis.conf, else the 
   eval "v=\${JARVIS_LOCK_$1:-}"
   [ -n "$v" ] || case "$1" in
     docker) v="host 1" ;;    # one Docker suite on the whole machine
-    suite) v="checkout 1" ;; # one full test suite per checkout
+    suite) v="host 1" ;;     # one full test suite too: two checkouts' suites load the same CPUs
   esac
   printf '%s' "$v"
 }
