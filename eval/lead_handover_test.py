@@ -4370,5 +4370,38 @@ class ZZPycacheTest(unittest.TestCase):
         self.assertEqual(found, [], "nothing above wrote bytecode")
 
 
+class ShardTest(unittest.TestCase):
+    def test_every_test_is_in_exactly_one_part(self):
+        ids = [t.id() for t in all_tests()]
+        self.assertGreater(len(ids), 100)
+        self.assertEqual(len(set(ids)), len(ids))
+        for n in (1, 3, 4):
+            parts = [[t.id() for t in part(k, n)] for k in range(1, n + 1)]
+            self.assertEqual(sorted(sum(parts, [])), sorted(ids), n)
+            self.assertLessEqual(max(map(len, parts)) - min(map(len, parts)), 1, n)
+
+
+def all_tests():
+    def flat(suite):
+        for t in suite:
+            if isinstance(t, unittest.TestSuite):
+                yield from flat(t)
+            else:
+                yield t
+    return list(flat(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])))
+
+
+def part(k, n):
+    """The k-th of n parts: every n-th test, so a class of slow ones is spread over them all."""
+    return all_tests()[k - 1::n]
+
+
 if __name__ == "__main__":
+    # --part K/N: that part alone. The tests mostly wait (PTYs, supervisors, grace periods), each in
+    # its own temp dir and socket: eval/selftest.sh runs the parts side by side in its pool.
+    if sys.argv[1:2] == ["--part"]:
+        m = re.fullmatch(r"([1-9][0-9]?)/([1-9][0-9]?)", (sys.argv + [""])[2])
+        if not m or int(m[1]) > int(m[2]) or len(sys.argv) != 3:
+            sys.exit("usage: lead_handover_test.py [--part K/N | unittest's arguments]")
+        sys.exit(not unittest.TextTestRunner().run(unittest.TestSuite(part(int(m[1]), int(m[2])))).wasSuccessful())
     unittest.main()
