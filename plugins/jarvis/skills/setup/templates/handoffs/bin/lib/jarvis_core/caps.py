@@ -192,20 +192,32 @@ def _running(path):
 # ---------------------------------------------------------------- transcripts
 
 def _tail(path, n):
-    """tail -n n of a file, as lines, reading only its end."""
+    """tail -n n of a file, one decoded line at a time. The start is found by counting newlines
+    back from the end, 64 KB at a time and keeping none of it, then the lines are read forward: a
+    transcript's lines can be megabytes each (an image), and only one is held at once."""
     with open(path, "rb") as f:
-        f.seek(0, os.SEEK_END)
-        end = pos = f.tell()
-        buf = b""
-        while pos > 0 and buf.count(b"\n") <= n:
+        pos = end = f.seek(0, os.SEEK_END)
+        start = left = 0
+        if end:
+            f.seek(end - 1)
+            left = n + (f.read(1) == b"\n")  # the last line's own newline starts no line
+        while pos > 0 and left:
             step = min(65536, pos)
             pos -= step
             f.seek(pos)
-            buf = f.read(step) + buf
-    lines = textio.split_lines(textio.decode(buf))
-    if pos > 0 and end:
-        lines = lines[1:]  # cut mid-line
-    return lines[-n:]
+            buf = f.read(step)
+            cut = len(buf)
+            while left and cut >= 0:
+                cut = buf.rfind(b"\n", 0, cut)
+                if cut >= 0:
+                    left -= 1
+                    start = pos + cut + 1
+        f.seek(0 if left else start)
+        while f.tell() < end:
+            line = f.readline(end - f.tell())  # what was there when it was measured: a live session appends
+            if not line:
+                return
+            yield textio.decode(line[:-1] if line.endswith(b"\n") else line)
 
 
 def sess_model(ctx, cwd, sid):
@@ -216,24 +228,23 @@ def sess_model(ctx, cwd, sid):
               os.path.join(home(), ".claude", "projects", p, sid + ".jsonl")):
         if not os.path.isfile(t):
             continue
+        m = ""
         try:
-            lines = _tail(t, 200)
+            for line in _tail(t, 200):
+                if '"type":"assistant"' not in line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    break
+                msg = d.get("message") if isinstance(d, dict) else None
+                if not isinstance(msg, dict):
+                    continue
+                v = _text(msg.get("model"))
+                if v and v != "<synthetic>":
+                    m = v.split("\n")[-1]
         except OSError:
             return ""
-        m = ""
-        for line in lines:
-            if '"type":"assistant"' not in line:
-                continue
-            try:
-                d = json.loads(line)
-            except ValueError:
-                break
-            msg = d.get("message") if isinstance(d, dict) else None
-            if not isinstance(msg, dict):
-                continue
-            v = _text(msg.get("model"))
-            if v and v != "<synthetic>":
-                m = v.split("\n")[-1]
         return m
     return ""
 
