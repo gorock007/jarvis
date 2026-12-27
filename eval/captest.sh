@@ -101,9 +101,10 @@ reset() { # no session records, no pending spawns, no running workers in either 
   for r in A B C; do sed -i.bak '/ · term /d' "$tmp/$r/handoffs/OPEN.md" && rm -f "$tmp/$r/handoffs/OPEN.md.bak"; done
 }
 reading() { # $1 5h %, $2 resets in (s), $3 age (s): the machine-wide reading
+  # the weekly reset is well past a whole day: exactly 24h away reads "1d0h", then "23h59m" a second later
   local n; n=$(date +%s)
   printf '{"five_hour":{"used_percentage":%s,"resets_at":%s},"seven_day":{"used_percentage":10,"resets_at":%s},"ts":%s}\n' \
-    "$1" $((n + $2)) $((n + 86400)) $((n - $3)) > "$JARVIS_HOME/usage.json"
+    "$1" $((n + $2)) $((n + 86400 + 1800)) $((n - $3)) > "$JARVIS_HOME/usage.json"
 }
 green() { rm -f "$JARVIS_HOME/usage.hist"; reading 10 7200 0; }
 
