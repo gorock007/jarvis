@@ -42,12 +42,12 @@ bg_in() { # $1 = dir, then a command: start it there in the background, in a pro
 }
 stop() { kill -9 -- "-$1" "$1" 2>/dev/null; wait "$1" 2>/dev/null; } # a group bg_in started
 free() { (cd "$1" && handoffs/bin/jarvis lock "$2" --wait 0 -- true 2>/dev/null); } # $1 = checkout, $2 = class
-mkrepo() { # $1 = dir: a checkout with the template's bin files and one extra class
+mkrepo() { # $1 = dir: a checkout with the template's bin files and two extra classes
   mkdir -p "$1/handoffs/bin" "$1/sub" && (
     cd "$1" && git init -q
     cp "$tpl/handoffs/bin/jarvis" "$tpl/handoffs/bin/jarvis-lock.pl" handoffs/bin/ && cp -R "$tpl/handoffs/bin/lib" handoffs/bin/
     sed -e 's/{{MAX_CLAUDE}}/3/' -e 's/{{AMBER}}/50/' -e 's/{{RED}}/75/' "$tpl/handoffs/jarvis.conf" > handoffs/jarvis.conf
-    echo 'JARVIS_LOCK_pair="host 2"' >> handoffs/jarvis.conf
+    printf '%s\n' 'JARVIS_LOCK_pair="host 2"' 'JARVIS_LOCK_mine="checkout 1"' >> handoffs/jarvis.conf
     echo a > app.txt && echo s > sub/s.txt
     git add -A && git -c user.name=t -c user.email=t@t commit -qm init
   )
@@ -135,7 +135,7 @@ stop "$h5"; wait "$q8"
 echo "6. nesting, exit status, directory"
 out=$($J lock docker --wait 5 -- "$J" lock docker --wait 5 -- sh -c 'exit 3' 2>&1); rc=$?
 [ $rc = 3 ]; check "a nested same-class lock doesn't deadlock; exit 3 comes back as 3" $?
-[ "$($J lock suite -- sh -c 'echo "$JARVIS_LOCKS_HELD"')" = "suite@$(printf '%s' "$r1" | perl -MDigest::SHA=sha1_hex -ne 'print substr(sha1_hex($_), 0, 12)')" ]; check "the command sees JARVIS_LOCKS_HELD with its key" $?
+[ "$($J lock mine -- sh -c 'echo "$JARVIS_LOCKS_HELD"')" = "mine@$(printf '%s' "$r1" | perl -MDigest::SHA=sha1_hex -ne 'print substr(sha1_hex($_), 0, 12)')" ]; check "the command sees JARVIS_LOCKS_HELD with its key" $?
 [ "$(cd sub && ../handoffs/bin/jarvis lock suite -- pwd -P)" = "$r1/sub" ]; check "the command runs in the caller's subdirectory" $?
 $J lock suite -- sh -c 'kill -TERM $$'; [ $? = 143 ]; check "a command killed by TERM: exit 143" $?
 bg_in "$r1" "$J" lock suite -- perl -e '$SIG{TERM} = sub { exit 7 }; open F, ">", shift; close F; sleep 30' "$tmp/f6"; w6=$bgpid
@@ -156,15 +156,20 @@ for i in 1 2; do $J lock suite --reuse -- sh -c 'echo ran >> "$1"; exit 1' _ "$F
 [ -z "$(git diff --cached --name-only)" ] && ! git ls-files --error-unmatch new.txt >/dev/null 2>&1; check "the real index is never written" $?
 
 echo "9. scope"
-bg_in "$r1" "$J" lock suite -- "$tmp/hold" "$tmp/f9" 30; h9=$bgpid
+bg_in "$r1" "$J" lock mine -- "$tmp/hold" "$tmp/f9" 30; h9=$bgpid
 waitfor 5 test -e "$tmp/f9"
-free "$r2" suite; check "checkout scope: another checkout isn't blocked" $?
-free "$r1" suite; [ $? = 75 ]; check "…the same checkout is" $?
-grep -qx "$r1" "$JARVIS_LOCK_DIR"/suite@*.where; check "…and the lock dir names it" $?
+free "$r2" mine; check "checkout scope: another checkout isn't blocked" $?
+free "$r1" mine; [ $? = 75 ]; check "…the same checkout is" $?
+grep -qx "$r1" "$JARVIS_LOCK_DIR"/mine@*.where; check "…and the lock dir names it" $?
 bg_in "$r1" "$J" lock docker -- "$tmp/hold" "$tmp/f9b" 30; h9b=$bgpid
 waitfor 5 test -e "$tmp/f9b"
 free "$r2" docker; [ $? = 75 ]; check "host scope blocks across checkouts" $?
 stop "$h9"; stop "$h9b"
+bg_in "$r1" "$J" lock suite -- "$tmp/hold" "$tmp/f9c" 30; h9c=$bgpid
+waitfor 5 test -e "$tmp/f9c"
+free "$r2" suite; [ $? = 75 ]; check "the built-in suite class is machine-wide: another checkout's suite waits" $?
+(cd "$r2" && JARVIS_LOCK_suite="checkout 1" handoffs/bin/jarvis lock suite --wait 0 -- true 2>/dev/null); check "…and JARVIS_LOCK_suite=\"checkout 1\" gives a checkout its own" $?
+stop "$h9c"
 
 echo "no Jarvis state"
 nr="$tmp/plain"; mkdir -p "$nr"

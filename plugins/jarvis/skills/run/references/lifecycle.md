@@ -570,9 +570,10 @@ A class is `JARVIS_LOCK_<class>="<scope> <capacity>"` in `jarvis.conf`:
 - scope `checkout`: one lease for this checkout only
 - capacity: how many may run at once
 
-Built in: `docker="host 1"` (one Docker suite on the machine) and
-`suite="checkout 1"`. A conf line overrides them. Class names are `a-z`,
-`0-9` and `_`.
+Built in: `docker="host 1"` and `suite="host 1"`, one Docker suite and one
+full test suite at a time on the machine, whichever repo runs them. A conf
+line overrides them: `JARVIS_LOCK_suite="checkout 1"` lets each checkout run
+its own suite alongside the others. Class names are `a-z`, `0-9` and `_`.
 
 Waiters queue in order. A waiter prints a line when it starts waiting, then
 one every 60 s:
@@ -855,7 +856,7 @@ All in `handoffs/jarvis.conf`:
 | `JARVIS_REAP` | `1` | Merge and close stop a closed worker's surviving agent and its leftovers. `0`: they only name them. |
 | `JARVIS_LOAD_WARN` | `1.0` | Status and the watcher warn when the 5-minute load passes this times the core count. `0` = off. |
 | `JARVIS_STOP_GRACE` | `10` | Seconds merge and close wait for a closed terminal and its agent to go |
-| `JARVIS_LOCK_<class>` | `docker="host 1"`, `suite="checkout 1"` | A lock class: `"<host\|checkout> <capacity>"` |
+| `JARVIS_LOCK_<class>` | `docker="host 1"`, `suite="host 1"` | A lock class: `"<host\|checkout> <capacity>"` |
 | `JARVIS_LOCK_WAIT` | `3600` | Seconds a waiter queues before exit 75. `--wait` overrides it. |
 | `JARVIS_LOCK_DIR` | `~/.jarvis/locks` | Where the leases live. Per user, so two users don't share leases. |
 | `JARVIS_REUSE_MAX_AGE` | `7200` | How old a stored pass may be and still be reused |

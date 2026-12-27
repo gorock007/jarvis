@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Full test suites take turns across repos:** the built-in `suite` lock class is now `host 1`, one on the whole machine, where it was one per checkout. Two repos' workers could each run a full suite at once, and both ran slower on an overloaded machine. `JARVIS_LOCK_suite="checkout 1"` in `jarvis.conf` restores the old scope. A copy of `bin/jarvis` that isn't upgraded yet still takes its own per-checkout lease, so the two don't queue behind each other until both are.
+
 ## 2.0.0 — 2026-12-27
 
 - **Breaking: worker worktrees are gone** (`worktree: yes`, `worktree-purpose:`, `worktree-base:`, `jarvis spawn --worktree`, `jarvis close --drop-worktree`, `jarvis merge --run`, `JARVIS_WORKTREE_DIR`, `JARVIS_WORKTREE_KEEP_DAYS`, a host's `_worktree`, `handoffs/bin/jarvis-worktree.py`, `lib/worktree.sh`). Every worker edits the shared checkout, and spawn refuses `--worktree` (or any option it doesn't know) and a brief that still says `worktree: yes`. Merge or close worktree workers before you upgrade: the old version's `jarvis doctor` lists their trees and removes them, the new one doesn't know them. A PR fix now happens in a scratch clone (`references/pr-watching.md`). `jarvis merge --check --verify` keeps its own throwaway worktree.
