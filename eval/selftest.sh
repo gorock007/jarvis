@@ -481,24 +481,29 @@ children_until() {
     sleep 0.2
   done
 }
-suite() {
+suite() { # <section name> <script> <stem> [<the script's arguments>…]
   want "$1" || return 0
   child_names[$child_total]=$1
   child_scripts[$child_total]=$2
   child_stems[$child_total]=$3
-  case "$2" in *.py) set -- "$@" env CORE_TEST_BASH="$BASH" python3 -I -B "$here/$2" ;; *) set -- "$@" "$BASH" "$here/$2" ;; esac
+  local script=$2 stem=$3
+  shift 3
+  case "$script" in *.py) set -- env CORE_TEST_BASH="$BASH" python3 -I -B "$here/$script" "$@" ;; *) set -- "$BASH" "$here/$script" "$@" ;; esac
   # a process group of its own (stop_children ends it whole), when perl is there to make one
   if command -v perl >/dev/null 2>&1; then
-    ( shift 3; exec perl -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or die "selftest: exec $ARGV[0]: $!\n"' "$@" ) > "$tmp/$3.out" 2>&1 &
+    ( exec perl -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or die "selftest: exec $ARGV[0]: $!\n"' "$@" ) > "$tmp/$stem.out" 2>&1 &
   else
-    ( shift 3; exec "$@" ) > "$tmp/$3.out" 2>&1 &
+    ( exec "$@" ) > "$tmp/$stem.out" 2>&1 &
   fi
   child_pids[$child_total]=$!
   child_total=$((child_total + 1)); child_running=$((child_running + 1))
   children_until $((jobs - 1))
 }
 # [sequential seconds on one machine, for the order]
-suite "lead handover state and quota policy (eval/lead_handover_test.py)" lead_handover_test.py lead_handover # [515]
+# one long file of tests that mostly wait: four parts, or it alone sets how long a whole run takes
+for part in 1 2 3 4; do
+  suite "lead handover state and quota policy, part $part of 4 (eval/lead_handover_test.py)" lead_handover_test.py "lead_handover$part" --part "$part/4" # [130 each]
+done
 suite "headless host (eval/headlesstest.sh)" headlesstest.sh headless                             # [185]
 suite "worker budgets (eval/budgettest.sh)" budgettest.sh budget                                  # [175]
 suite "bin/jarvis git-ignored handoffs, agy and non-Claude leads (eval/selftest-leads.sh)" selftest-leads.sh leads # [160]
