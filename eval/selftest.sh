@@ -49,6 +49,8 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# only_suites <script>…: those child suites, plus the short sections that run bin/jarvis or read its lib/
+only_suites() { printf 'eval/%s\n' "$@"; printf '%s\n' 'merge filename safety' 'launch URL' 'lib/ beside' 'skill size limits'; }
 # sections_for <path>: a --filter per line for the sections that cover it, ALL when only the
 # whole suite does (shared code, the harness, anything not placed here), nothing for a file
 # no section reads. Err toward ALL: a missed section shows up only in CI.
@@ -75,6 +77,27 @@ sections_for() {
     "$t"/handoffs/bin/lib/jarvis_core/pr_land.py) echo eval/pr_land_test.py ;;
     "$t"/handoffs/bin/lib/jarvis_core/machine.py) echo eval/machine_test.py ;;
     "$t"/handoffs/bin/lib/jarvis_core/models.py) printf '%s\n' eval/selftest-models.sh eval/core_py_test.py ;;
+    # shared, but a third or more of the suites' CPU goes to ones that never touch them. Listed: each
+    # suite that ran a function of the file when all were traced (2026-12-28), or that names it.
+    # When a suite starts using one of these, add it here
+    "$t"/handoffs/bin/lib/jarvis_core/lead_cli.py|"$t"/handoffs/bin/lib/jarvis_core/lead_supervisor.py)
+      only_suites lead_handover_test.py selftest-leads.sh visiontest.sh core_py_test.py ;;
+    "$t"/handoffs/bin/lib/jarvis_core/lead_quota.py)
+      only_suites lead_handover_test.py selftest-leads.sh core_py_test.py budgettest.sh selftest-core.sh selftest-events.sh selftest-fastpath.sh headlesstest.sh machine_test.py pr_watch_test.py selftest-team.sh selftest-tmux.sh visiontest.sh waketest.sh ;;
+    "$t"/handoffs/bin/lib/jarvis_core/prompt_guard.py)
+      only_suites core_py_test.py selftest-fastpath.sh selftest-events.sh budgettest.sh selftest-core.sh selftest-leads.sh pr_watch_test.py selftest-team.sh selftest-tmux.sh ;;
+    "$t"/handoffs/bin/lib/jarvis_core/gitio.py|"$t"/handoffs/bin/lib/jarvis_core/merge.py)
+      only_suites core_py_test.py selftest-team.sh selftest-core.sh visiontest.sh headlesstest.sh selftest-leads.sh selftest-reap.sh selftest-rex.sh telemetrytest.sh selftest-tmux.sh verifytest.sh ;;
+    "$t"/handoffs/bin/lib/event-hook.sh)
+      only_suites selftest-events.sh selftest-core.sh fabletest.sh headlesstest.sh lead_handover_test.py selftest-leads.sh selftest-rex.sh selftest-team.sh telemetrytest.sh selftest-tmux.sh ;;
+    "$t"/handoffs/bin/lib/spawn.sh)
+      only_suites budgettest.sh captest.sh headlesstest.sh telemetrytest.sh selftest-core.sh fabletest.sh selftest-overlap.sh selftest-tmux.sh selftest-leads.sh selftest-reap.sh selftest-rex.sh selftest-team.sh ;;
+    "$t"/handoffs/bin/lib/lock.sh)
+      only_suites locktest.sh verifytest.sh selftest-reap.sh selftest-overlap.sh fabletest.sh headlesstest.sh selftest-rex.sh budgettest.sh captest.sh selftest-core.sh selftest-leads.sh selftest-team.sh telemetrytest.sh selftest-tmux.sh ;;
+    "$t"/handoffs/bin/lib/merge.sh)
+      only_suites selftest-core.sh headlesstest.sh lead_handover_test.py selftest-leads.sh selftest-rex.sh selftest-tmux.sh budgettest.sh captest.sh selftest-reap.sh selftest-team.sh telemetrytest.sh core_py_test.py ;;
+    "$t"/handoffs/bin/jarvis-headless.py)
+      only_suites headlesstest.sh telemetrytest.sh budgettest.sh captest.sh lead_handover_test.py installtest.sh selftest-leads.sh selftest-models.sh core_py_test.py machine_test.py ;;
     "$t"/*.md|"$t"/handoffs/*.md) printf '%s\n' eval/installtest.sh 'brief template' 'skill size limits' eval/selftest-core.sh ;;
     plugins/jarvis/skills/*.md) printf '%s\n' eval/installtest.sh 'skill size limits' eval/selftest-leads.sh ;;
     *) echo ALL ;;
@@ -222,16 +245,31 @@ if want "selftest --list and --filter"; then
     "$BASH" "$here/selftest.sh" --filter 'CALLER ENV' 2>&1); rc=$?
   [ $rc = 0 ] && [ "$(printf '%s\n' "$out" | grep -c '^  ok ')" = 1 ] && printf '%s' "$out" | grep -q '^selftest: all passed'; check "--filter runs only its section, any case; a worker's env is cleared" $?
   st_for() { "$BASH" "$here/selftest.sh" --list "$@" 2>/dev/null; }
-  st_bin=plugins/jarvis/skills/setup/templates/handoffs/bin
+  t_dir=plugins/jarvis/skills/setup/templates st_bin=plugins/jarvis/skills/setup/templates/handoffs/bin
   [ "$(st_for --for "$st_bin/jarvis-usage.py")" = 'jarvis usage (eval/usagetest.sh)' ]; check "--for a file with a section of its own picks that section only" $?
   [ "$(st_for --for "$st_bin/jarvis-usage.py" --for "$st_bin/lib/host-rex.sh" | wc -l | tr -d ' ')" = 2 ]; check "--for twice picks both files' sections" $?
-  [ "$(st_for --for "$st_bin/lib/spawn.sh")" = "$out_list" ] && [ "$(st_for --for "$st_bin/jarvis-usage.py" --for no/such/file)" = "$out_list" ]; check "--for shared code, or a path it can't place, picks every section" $?
+  out=$(st_for --for "$st_bin/lib/spawn.sh")
+  printf '%s\n' "$out" | grep -q 'eval/captest.sh' && printf '%s\n' "$out" | grep -q '^launch URL' && ! printf '%s\n' "$out" | grep -q 'eval/installtest.sh'; check "--for a shared file few suites run picks those and the short sections" $?
+  [ "$(st_for --for "$st_bin/lib/core.sh")" = "$out_list" ] && [ "$(st_for --for "$st_bin/jarvis-usage.py" --for no/such/file)" = "$out_list" ]; check "--for shared code, or a path it can't place, picks every section" $?
   [ -z "$(st_for --for site/index.html --for README.md)" ]; check "--for files no section reads picks none" $?
   missing=
   for f in $(sed -n '/^sections_for() {/,/^}/p' "$here/selftest.sh" | sed -nE 's/^[^)]*\) (echo|printf) (.*);;$/\2/p' | grep -oE 'eval/[A-Za-z0-9_.-]+'); do
     printf '%s\n' "$out_list" | grep -qF "$f" || missing="$missing $f"
   done
+  for f in $(sed -n '/^sections_for() {/,/^}/p' "$here/selftest.sh" | sed -n 's/^ *only_suites \(.*\) ;;$/\1/p'); do
+    printf '%s\n' "$out_list" | grep -qF "(eval/$f)" || missing="$missing $f"
+  done
   [ -z "$missing" ]; check "every section --for names exists${missing:+ (missing:$missing)}" $?
+  # a suite that names one of the files listed with `only_suites` belongs in that list
+  missing=
+  for f in $(sed -n '/^sections_for() {/,/^}/p' "$here/selftest.sh" | grep -B1 '^ *only_suites ' | grep -oE 'handoffs/bin/[A-Za-z0-9_./-]+'); do
+    out=$(st_for --for "$t_dir/$f")
+    for name in $(grep -lE "(^|[^A-Za-z0-9_-])$(printf '%s' "${f##*/}" | sed 's/\./\\./g')([^A-Za-z0-9_]|\$)" "$here"/*test.sh "$here"/selftest-*.sh "$here"/*_test.py); do
+      printf '%s\n' "$out_list" | grep -qF "(eval/${name##*/})" || continue
+      printf '%s\n' "$out" | grep -qF "(eval/${name##*/})" || missing="$missing ${f##*/}:${name##*/}"
+    done
+  done
+  [ -z "$missing" ]; check "--for picks every suite that names a file it narrows${missing:+ (missing:$missing)}" $?
 fi
 
 if want "fail-open"; then
