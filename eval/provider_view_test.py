@@ -154,9 +154,13 @@ class ViewTest(unittest.TestCase):
         data = ledger.read_bytes()
         other = data.replace(b"claude.activity", b"claude.activitx")  # the same length, those rows now malformed
 
-        def replaced():
+        def made_again():  # Linux may give the new file the old one's inode number, macOS doesn't
             ledger.unlink()
-            ledger.write_bytes(data)
+            ledger.write_bytes(other)
+
+        def replaced():  # both files exist at once, so their inode numbers differ
+            (self.root / "copy").write_bytes(data)
+            os.replace(self.root / "copy", ledger)
 
         def rewritten():
             with open(ledger, "r+b") as f:
@@ -164,7 +168,7 @@ class ViewTest(unittest.TestCase):
 
         def cut():
             os.truncate(ledger, len(data) - 700)
-        for change in (rewritten, cut, replaced):  # replaced last: from then on the view is of another file
+        for change in (rewritten, cut, made_again, replaced):  # these last: from then on the view is of another file
             with self.subTest(change.__name__):
                 with open(ledger, "r+b") as f:
                     f.write(data)
