@@ -19,6 +19,7 @@ set -u
 # checkout) resumes it at a stale offset, in the caller's directory, outside every `cd`.
 {
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/groups.sh"; groups_main "$0" "$@"
 tpl="$here/../plugins/jarvis/skills/setup/templates"
 tmp=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/jarvis-captest.XXXXXX")" && pwd -P)
 procs="$tmp/procs"
@@ -38,7 +39,7 @@ mkdir -p "$tmp/fake" "$CLAUDE_CONFIG_DIR/sessions" "$JARVIS_HOME" "$tmp/sshome/s
 # A fake agy, off PATH, so nothing here ever runs the host's agy; status and band refresh
 # it in the background only where a test asks. It is an agy older than 1.5.22: `usage
 # --json` fails, so each refresh falls back to `agy -p /quota`.
-export JARVIS_AGY_BIN="$tmp/agy/agy" JARVIS_AGY_QUOTA_REFRESH_MIN=0
+export JARVIS_AGY_BIN="$tmp/agy/agy" JARVIS_AGY_QUOTA_REFRESH_MIN=0 JARVIS_MODELS_REFRESH_H=0   # nor lists the host CLIs' models in the background
 cat > "$JARVIS_AGY_BIN" <<'EOT'
 #!/bin/sh
 echo "agy $*" >> "${JARVIS_AGY_BIN%/agy}/calls"
@@ -113,8 +114,8 @@ for r in A B C; do mk $r son claude sonnet; mk $r opus claude claude-opus-5-5; m
 for i in 1 2 3 4 5 6; do mk C "op$i" claude claude-opus-5-5; done
 mkdir -p "$tmp/A/sub"
 
-echo "machine-wide cap"
-green; reset
+if group "machine-wide cap"; then
+green
 for i in 1 2 3 4; do sess "$tmp/o$i" busy 5 claude-sonnet-5-5 >/dev/null; done
 out=$(spawn A son 2>&1); rc=$?
 [ $rc = 1 ] && printf '%s' "$out" | grep -q 'Claude cap reached: machine-wide, 4 of 4'; check "4 active sessions in other projects → refused (Jarvis here not counted)" $?
@@ -126,9 +127,10 @@ reset
 for i in 1 2; do sess "$tmp/o$i" busy 5 claude-sonnet-5-5 >/dev/null; done
 sess "$tmp/o3" busy 5 claude-sonnet-5-5 >/dev/null
 spawn A son >/dev/null 2>&1; check "3 elsewhere + Jarvis here → spawned (4th slot)" $?
+fi
 
-echo "what counts"
-reset
+if group "what counts"; then
+green; reset
 for i in 1 2 3 4 5; do sess "$tmp/o$i" idle 10800 claude-sonnet-5-5 >/dev/null; done
 spawn A son >/dev/null 2>&1; check "sessions idle for hours don't count" $?
 reset
@@ -151,9 +153,10 @@ reset
 for i in 1 2 3 4; do sess "$tmp/o$i" busy 5 claude-sonnet-5-5 sdk-py >/dev/null; done
 sess "$tmp/o5" busy 5 claude-sonnet-5-5 sdk-ts >/dev/null
 spawn A son >/dev/null 2>&1; check "sdk-* sessions (hooks, print runs) are ignored" $?
+fi
 
-echo "per checkout and Opus"
-reset
+if group "per checkout and Opus"; then
+green; reset
 sess "$tmp/A" busy 5 claude-sonnet-5-5 >/dev/null; sess "$tmp/A" busy 5 claude-sonnet-5-5 >/dev/null
 sess "$tmp/A/sub" busy 5 claude-sonnet-5-5 >/dev/null
 out=$(spawn A son 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'Claude cap reached: this checkout, 3 of 3'; check "3 active sessions in this checkout (one in a subfolder) → refused (per checkout)" $?
@@ -167,9 +170,10 @@ spawn A son >/dev/null 2>&1; check "…a Sonnet worker still spawns" $?
 reset
 sess "$tmp/o1" busy 5 '<synthetic>' >/dev/null
 J B sessions | grep -q ' busy    unknown '; check "a transcript whose last model is <synthetic> reads unknown" $?
+fi
 
-echo "race and pending spawns"
-reset
+if group "race and pending spawns"; then
+green; reset
 for i in 1 2 3; do sess "$tmp/o$i" busy 5 claude-sonnet-5-5 >/dev/null; done
 (spawn A son > "$tmp/ra" 2>&1; echo $? > "$tmp/ra.rc") & pa=$!
 (spawn B son > "$tmp/rb" 2>&1; echo $? > "$tmp/rb.rc") & pb=$!
@@ -198,9 +202,10 @@ sed -i.bak 's/^state: running/state: merged/' "$tmp/A/handoffs/.jarvis/runs/$run
 ! J B sessions | grep -q pending; check "…or until its run has ended" $?
 reset
 FAKE_FAIL=1 spawn A son >/dev/null 2>&1; [ $? = 1 ] && [ -z "$(ls "$JARVIS_HOME/spawning" 2>/dev/null)" ]; check "a launch that fails gives its slot back" $?
+fi
 
-echo "Jarvis's own sessions"
-reset
+if group "Jarvis's own sessions"; then
+green; reset
 jp=$(sess "$tmp/A" idle 10800 claude-opus-5-5)
 mkdir -p "$tmp/A/handoffs/.jarvis/sessions" && echo "s$jp" > "$tmp/A/handoffs/.jarvis/sessions/jarvis-t"
 spawn A son >/dev/null 2>&1
@@ -244,8 +249,10 @@ J A status | grep -q '^claude sessions: 1 of 4 machine-wide (1 of 3 here · opus
 reset; reading 80 7200 0; jt A "$(js A)"
 out=$(spawn A opus 2>&1); [ $? = 1 ]; check "red: Opus cap 0 still refuses a new Opus worker with only Jarvis on Opus" $?
 green; reset; rm -f "$tmp/A/handoffs/.jarvis/sessions/jarvis-t" "$tmp/B/handoffs/.jarvis/sessions/jarvis-t"
+fi
 
-echo "usage band"
+if group "usage band"; then
+green
 reset; rm -f "$JARVIS_HOME/usage.json" "$JARVIS_HOME/usage.hist"
 J A band | grep -q '^amber unknown band, treated as amber: no statusline reading'; check "no reading → amber, saying why" $?
 reading 10 7200 2400
@@ -268,8 +275,10 @@ jq -e '.five_hour.used_percentage == 21' "$JARVIS_HOME/usage.json" >/dev/null &&
 awk -v n="$n" 'BEGIN { for (i = 600; i > 0; i--) print n - i * 70, 5, 1, n + 7200 }' > "$JARVIS_HOME/usage.hist"
 echo "{\"model\":{},\"rate_limits\":{\"five_hour\":{\"used_percentage\":21,\"resets_at\":$((n + 7200))}}}" | JARVIS_STATUSLINE_CMD='cat >/dev/null' J A statusline
 [ "$(wc -l < "$JARVIS_HOME/usage.hist" | tr -d ' ')" = 500 ] && tail -n 1 "$JARVIS_HOME/usage.hist" | grep -q ' 21 '; check "…keeping the last 500" $?
+fi
 
-echo "burn rate"
+if group "burn rate"; then
+green
 hist() { n=$(date +%s); printf '%s %s 10 %s\n' "$@" > "$JARVIS_HOME/usage.hist"; }
 n=$(date +%s); reading 20 10800 0; hist $((n - 1500)) 20 $((n + 10800)) $((n - 600)) 20 $((n + 10800))
 J A band | grep -q '^green .*burning 0 pts/20 min'; check "a flat history → green" $?
@@ -281,8 +290,10 @@ reading 30 10800 0; hist $((n - 1200)) 22 $((n + 10800))
 J A band | grep -q '^amber .*burning 8 pts/20 min (100% in 175 min)'; check "a slow burn that empties the window before it resets → amber" $?
 reading 60 10800 0; hist $((n - 1200)) 30 $((n - 7200))
 J A band | grep -q '^amber' && ! J A band | grep -q burning; check "history from an earlier window is ignored" $?
+fi
 
-echo "band-lowered caps and --force"
+if group "band-lowered caps and --force"; then
+green
 rm -f "$JARVIS_HOME/usage.hist"; reset; reading 55 7200 0
 for i in 1 2 3; do sess "$tmp/o$i" busy 5 claude-sonnet-5-5 >/dev/null; done
 out=$(spawn A son 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'machine-wide, 3 of 3 (band amber: caps lowered)'; check "amber: machine-wide cap 3" $?
@@ -303,16 +314,19 @@ grep -q 'cap-force run=- brief=handoffs/briefs/son.md cap=machine-wide n=4 limit
 out=$(spawn A fab --force 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'fable'; check "…but never Fable" $?
 reset; sess "$tmp/A" busy 5 claude-sonnet-5-5 >/dev/null; sess "$tmp/A" busy 5 claude-sonnet-5-5 >/dev/null; sess "$tmp/A" busy 5 claude-sonnet-5-5 >/dev/null
 spawn A son --force >/dev/null 2>&1; check "--force passes the per-checkout cap" $?
+fi
 
-echo "sessions"
-reset
+if group "sessions"; then
+green; reset
 old=$(sess "$tmp/o1" idle 32400 claude-sonnet-5-5 cli "" 36000)
 sess "$tmp/o2" idle 3600 claude-sonnet-5-5 cli "" 7200 >/dev/null
 out=$(J A sessions)
 printf '%s' "$out" | grep -q "^  pid $old · $tmp/o1 · open 10h00m · last active 9h00m ago" \
   && [ "$(printf '%s\n' "$out" | grep -c '^  pid ')" = 1 ] && printf '%s' "$out" | grep -q 'close the ones you.re done with yourself'; check "jarvis sessions: idle sessions open more than 8 h, as a hint to close them" $?
+fi
 
-echo "headless Claude workers (the cap index)"
+if group "headless Claude workers (the cap index)"; then
+green
 # a headless worker's claude: the real jarvis-headless.py supervises it; it runs FAKE_CLAUDE_SEC seconds
 printf '#!/bin/bash\nsleep "${FAKE_CLAUDE_SEC:-0}"\n' > "$tmp/fake/claude"; chmod +x "$tmp/fake/claude"
 hlon() { echo 'JARVIS_HOST=headless' >> "$tmp/$1/handoffs/jarvis.conf"; }
@@ -365,8 +379,10 @@ out=$(J A send "$r2" "go on" 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q '
 out=$(J A _claim sonnet 0 handoffs/briefs/son.md "$tmp/x.pend" hl-0123456789abcdef 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q "can't take its own slot" && [ ! -f "$tmp/x.pend" ]
 check "a continuation that isn't a dead headless Claude run of this checkout is refused" $?
 J A close "$r1" >/dev/null 2>&1; J A close "$r2" >/dev/null 2>&1; hloff A
+fi
 
-echo "the default: no caps"
+if group "the default: no caps"; then
+green
 green; reset
 grep -q '^JARVIS_MAX_CLAUDE=unlimited$' "$tmp/C/handoffs/jarvis.conf" && ! grep -qE '^JARVIS_(MAX_CLAUDE_GLOBAL|MAX_OPUS|AMBER_GLOBAL|AMBER_OPUS|RED_GLOBAL|RED_OPUS)=' "$tmp/C/handoffs/jarvis.conf"
 check "a repo set up with the defaults sets no numeric cap" $?
@@ -402,8 +418,10 @@ out=$(spawn C son 2>&1); [ $? != 0 ] && printf '%s' "$out" | grep -q 'JARVIS_MAX
 out=$(J C sessions 2>&1); [ $? != 0 ] && printf '%s' "$out" | grep -q 'give a whole number or unlimited'; check "…and jarvis sessions" $?
 sed -i.bak '$d' "$tmp/C/handoffs/jarvis.conf" && rm -f "$tmp/C/handoffs/jarvis.conf.bak"
 reset
+fi
 
-echo "provider reducer and tap diagnosis"
+if group "provider reducer and tap diagnosis"; then
+green
 PROVIDER_TEST_BASH="$BASH" "${JARVIS_TEST_PYTHON:-python3}" -I -B - "$tpl/handoffs/bin" "$tmp/provider" <<'PYTEST'
 import contextlib
 import importlib.util
@@ -1074,9 +1092,10 @@ check "Claude refusal holds and reports Codex red without recommending it" $?
 out=$(spawn A fab --force 2>&1); rc=$?
 [ "$rc" != 0 ] && printf '%s' "$out" | grep -qi fable; check "Fable still refuses with force despite advisory routes" $?
 green
+fi
 
-echo "agy quota advisory"
-reset
+if group "agy quota advisory"; then
+green; reset
 agycalls() { cat "$tmp/agy/calls" 2>/dev/null | grep -c '^agy -p /quota$'; }  # refreshes: each ends in the /quota fallback
 printf '%s\n' 'Quota:' \
   'Gemini Models          Weekly Limit Remaining     36%   2026-12-13 08:54 AEDT' \
@@ -1143,11 +1162,12 @@ out=$(spawn A agys 2>&1); rc=$?
 [ "$(agycalls)" = 3 ]; check "spawn never runs agy" $?
 rm -f "$JARVIS_HOME"/agy-quota.* "$tmp/agy/calls"
 reset
+fi
 
 echo "nothing signalled"
 alive=0; total=0
 for p in $(cat "$procs"); do total=$((total + 1)); kill -0 "$p" 2>/dev/null && [ "$(ps -o stat= -p "$p" | cut -c1)" != Z ] && alive=$((alive + 1)); done
-[ "$alive" = "$total" ] && [ "$total" -gt 20 ]; check "every fake session process is still alive ($alive of $total)" $?
+[ "$alive" = "$total" ] && { [ -n "$GROUPS_ONLY" ] || [ "$total" -gt 20 ]; }; check "every fake session process is still alive ($alive of $total)" $?
 
 echo; [ "$fails" = 0 ] && echo "captest: all passed" || { echo "captest: $fails failed"; exit 1; }
 exit # inside the group: bash never reads past it

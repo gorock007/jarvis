@@ -15,6 +15,8 @@
 #   eval/selftest.sh --changed       --for each file git shows as changed or new (in a shared
 #                                    checkout that includes other workers' files: use --for)
 #                                    Add --list to either to see the sections and run nothing.
+#   eval/installtest.sh, captest.sh and headlesstest.sh, run on their own, run their groups side by
+#   side, and one group with --group <part of its name> (--list names them): eval/groups.sh.
 #   SELFTEST_JOBS=N eval/selftest.sh  child suites in parallel (default half the CPUs,
 #                                    clamped to 2–4; 1 is sequential)
 #   SELFTEST_LOCK_WAIT=S eval/selftest.sh  give up after S seconds if another run holds
@@ -62,6 +64,7 @@ sections_for() {
     eval/briefs/*|eval/terminals/*) printf '%s\n' fail-open 'request shape' masking ;;
     # run by hand or by CI, never from here
     eval/headless_py_test.py|eval/lessons/*|eval/models/*|eval/jarvis-model/*|eval/labels.json|eval/run.sh|eval/phase3-measure.sh|eval/vision-e2e.sh) ;;
+    eval/groups.sh) echo ALL ;;
     eval/*test.sh|eval/selftest-*.sh|eval/*_test.py) echo "$f" ;;
     plugins/jarvis/install.sh) echo eval/installtest.sh ;;
     "$t"/handoffs/bin/jarvis-usage.py) echo eval/usagetest.sh ;;
@@ -519,6 +522,7 @@ children_until() {
     sleep 0.2
   done
 }
+export GROUP_JOBS=1   # eval/groups.sh: whole suites run side by side here, so each runs its groups in order
 suite() { # <section name> <script> <stem> [<the script's arguments>…]
   want "$1" || return 0
   child_names[$child_total]=$1
@@ -566,6 +570,7 @@ suite "watch wake delivery (eval/waketest.sh)" waketest.sh wake                 
 suite "tmux host (eval/selftest-tmux.sh)" selftest-tmux.sh tmux                                   # [20]
 suite "jarvis models (fake CLIs) (eval/selftest-models.sh)" selftest-models.sh models             # [15]
 suite "jarvis lock (eval/locktest.sh)" locktest.sh lock                                           # [10]
+suite "groups of a shell suite (eval/groupstest.sh)" groupstest.sh groups                        # [10]
 suite "bin/jarvis team mode (eval/selftest-team.sh)" selftest-team.sh team                        # [10]
 suite "rex host (fake rex) (eval/selftest-rex.sh)" selftest-rex.sh rex                            # [5]
 suite "jarvis usage (eval/usagetest.sh)" usagetest.sh usage                                       # [5]
