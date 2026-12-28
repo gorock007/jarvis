@@ -1388,7 +1388,9 @@ class LoopTest(LoopBase):
         self.gh.set("user", {"login": "b", "id": 1}, sleep=3)
         a, b = self.loop(), self.loop()
         self.tick(a)
-        time.sleep(0.5)
+        end = time.monotonic() + 20
+        while not self.gh.calls() and time.monotonic() < end:  # a's gh has started, and sleeps its 3 s
+            time.sleep(0.02)
         snap = pr_watch.load_state(self.state)
         t0 = time.monotonic()
         self.assertIsNone(b._job(snap, self.now), "pr-poll.lock is held: the other watcher's slice doesn't start")
@@ -1712,4 +1714,6 @@ class ZZPycacheTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I left it off
+    import partest
+    partest.main()
