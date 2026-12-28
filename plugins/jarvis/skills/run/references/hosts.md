@@ -125,12 +125,38 @@ JARVIS_AGENT_opencode='opencode ${JARVIS_MODEL:+-m "$JARVIS_MODEL"} --prompt "$J
 JARVIS_AGENT_agy='agy --dangerously-skip-permissions ${JARVIS_MODEL:+--model "$JARVIS_MODEL"} ${JARVIS_EFFORT:+--effort "$JARVIS_EFFORT"} -i "$JARVIS_PROMPT"'
 ```
 
-These skip permission prompts (Claude and agy) and the approval sandbox
-(Codex): a worker runs any command as the user, unattended.
-That's what lets workers never wait. On a machine where that's too much
-trust, such as a shared server, override the lines in `jarvis.conf`, or run
-Jarvis in a container. Workers will then stop at approval prompts, and the
-watcher wakes Jarvis for each one.
+The agy and Codex lines skip permission prompts and Codex's sandbox: such a
+worker runs any command as the user, unattended. That's what lets workers
+never wait. On a machine where that's too much trust, such as a shared
+server, override the lines in `jarvis.conf`, or run Jarvis in a container.
+Workers will then stop at approval prompts, and the watcher wakes Jarvis for
+each one.
+
+**Claude workers: `JARVIS_WORKER_PERMISSIONS`.** It holds on tmux, Rex and
+headless. Superset and Ultron launch Claude with their own settings, and
+Jarvis itself follows `JARVIS_LEAD_PERMISSIONS`.
+
+- `auto` (the default): in the line above, `--permission-mode auto` and
+  `--disallowedTools "$JARVIS_WORKER_DENY"` take the place of
+  `--dangerously-skip-permissions`. Claude Code's auto mode has a model
+  review each action that isn't plainly safe. The deny list holds the git and
+  `gh pr` commands `AGENTS.md` leaves to Jarvis.
+- `full`: the line as it stands, with no checks.
+
+What to know about `auto`:
+
+- The deny list matches a command's text. It stops a slip, not a workaround:
+  `git -C <dir> commit` passes it, which is also how a worker commits in a
+  throwaway repo of its own.
+- A refused worker carries on and names the refusal in its handoff. On
+  headless the watcher also reports it and `jarvis read` shows the command. On
+  tmux and Rex, repeated refusals bring up a prompt, and the watcher wakes
+  Jarvis for it.
+- It needs a model auto mode supports: Opus or Sonnet 4.6 or later, or Haiku
+  5.5. With another one Claude Code starts in its manual mode: on headless
+  most commands are then refused, and the log says why.
+- A `JARVIS_AGENT_claude` line of your own in `jarvis.conf` runs as written on
+  tmux and Rex, whatever this says.
 
 Adding an agent is one line, and then `worker: gemini` works in a brief:
 

@@ -15,7 +15,7 @@ codex_trust() {
 }
 
 cmd_spawn() {
-  local brief="" after="" force=0 atts="" worker model effort tier canon prompt name b b_full agy_red ifs
+  local brief="" after="" force=0 atts="" worker model effort tier canon prompt perms name b b_full agy_red ifs
   while [ $# -gt 0 ]; do
     case "$1" in
       --after) after="${2:-}"; shift 2 ;;
@@ -42,6 +42,7 @@ cmd_spawn() {
   esac
   case "$model" in \<*) model="" ;; esac
   case "$effort" in \<*) effort="" ;; esac
+  perms=$(worker_perms) || die "nothing spawned"
   case "$worker" in claude|codex) [ -n "$model" ] || die "brief header needs a model" ;; esac
   [ "$worker" = opencode ] && effort=""
   case "$(field worktree "$brief" | awk '{print $1}')" in ""|no) ;; *)
@@ -93,6 +94,8 @@ cmd_spawn() {
   prompt="You are a Jarvis worker. Read AGENTS.md, then do the task in $brief."
   [ -n "$after" ] && prompt="$prompt $after records what is already done — start from there."
   case "$worker" in opencode|agy) prompt="$prompt Touch only the files it lists. Never run git commands that change state." ;; esac
+  # nobody may be there to approve it, so what was refused has to reach Jarvis in the handoff
+  [ "$worker $perms" = "claude auto" ] && prompt="$prompt If a permission check refuses something the brief needs, don't work around it: do the rest and name it in your handoff."
   prompt="$prompt Put every question in one first handoff (status: blocked); once answered, finish this brief and hand off."
 
   # the brief's slug names the terminal: 2026-10-20-1030-fix-login.md → fix-login

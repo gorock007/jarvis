@@ -90,6 +90,26 @@ agent_cmd() { # $1 = agent: the sh command line a terminal host runs for it
   [ -n "$v" ] && printf '%s\n' "$v"
 }
 
+worker_perms() { # auto | full; anything else is said and refused, before a worker starts with checks nobody chose
+  case "${JARVIS_WORKER_PERMISSIONS:-auto}" in
+    auto|full) printf '%s' "${JARVIS_WORKER_PERMISSIONS:-auto}" ;;
+    *) echo "JARVIS_WORKER_PERMISSIONS=$JARVIS_WORKER_PERMISSIONS: auto or full" >&2; return 1 ;;
+  esac
+}
+
+# agent_cmd for a worker (Jarvis's own launch keeps agent_cmd: JARVIS_LEAD_PERMISSIONS decides
+# there). The built-in Claude line gets auto mode and the deny list; a line of the user's own
+# is run as written. --disallowedTools takes several values, so a flag must follow it: a
+# prompt there would be read as one more rule.
+worker_cmd() { # $1 = agent
+  local v p f=--dangerously-skip-permissions
+  v=$(agent_cmd "$1") && p=$(worker_perms) || return 1
+  if [ "$1" = claude ] && [ "$p" = auto ] && [ "$v" = "$JARVIS_BUILTIN_claude" ]; then
+    v="${v%%"$f"*}${JARVIS_WORKER_DENY:+--disallowedTools $(tmux_sq "$JARVIS_WORKER_DENY") }--permission-mode auto${v#*"$f"}"
+  fi
+  printf '%s\n' "$v"
+}
+
 # The configured host, else the terminal this runs in, else headless. A configured host
 # that fails is never swapped for another: that could start a worker twice.
 host_pick() {

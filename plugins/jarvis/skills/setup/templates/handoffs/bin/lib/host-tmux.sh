@@ -13,7 +13,7 @@ tmux_session() { # the session Jarvis runs in, where workers go
 tmux_spawn() {
   local agent=$1 model=$2 effort=$3 prompt=$4 name=$5 cmd a sess launch id
   shift 5
-  cmd=$(agent_cmd "$agent") || { echo "no launch command for agent '$agent': add JARVIS_AGENT_$agent to $H/jarvis.conf" >&2; return 1; }
+  cmd=$(worker_cmd "$agent") || { echo "no launch command for agent '$agent': add JARVIS_AGENT_$agent to $H/jarvis.conf" >&2; return 1; }
   sess=$(tmux_session) || { echo "can't find Jarvis's tmux session" >&2; return 1; }
   for a in "$@"; do prompt="$prompt Read this attached file first: $a"; done
   # a script file, not a tmux command string: tmux runs those in the user's shell, and

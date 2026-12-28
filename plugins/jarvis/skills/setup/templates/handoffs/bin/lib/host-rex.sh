@@ -40,7 +40,7 @@ rex_session() { # a block id in Jarvis's Rex session; rex -s resolves its sessio
 rex_spawn() {
   local agent=$1 model=$2 effort=$3 prompt=$4 name=$5 cmd a sess launch out bid
   shift 5
-  cmd=$(agent_cmd "$agent") || { echo "no launch command for agent '$agent': add JARVIS_AGENT_$agent to $H/jarvis.conf" >&2; return 1; }
+  cmd=$(worker_cmd "$agent") || { echo "no launch command for agent '$agent': add JARVIS_AGENT_$agent to $H/jarvis.conf" >&2; return 1; }
   sess=$(rex_session) || { echo "can't find Jarvis's Rex session" >&2; return 1; }
   for a in "$@"; do prompt="$prompt Read this attached file first: $a"; done
   mkdir -p "$STATE/launch" || return 1
