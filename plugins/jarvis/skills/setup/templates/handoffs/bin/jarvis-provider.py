@@ -279,6 +279,55 @@ def local_context(events, now, tm):
     return routes, max(leads, key=lambda x: x["started"]) if leads else None, starts
 
 
+def row_time(e):
+    """The latest time a row speaks of."""
+    return max(e["observed_at_ms"], (e.get("activity") or {}).get("evidence_at_ms") or 0)
+
+
+def in_order(events, keep):
+    keep = {id(e) for e in keep}
+    return [e for e in events if id(e) in keep]
+
+
+def newest(rows, at=lambda e: e["observed_at_ms"]):
+    """The last of the rows with the latest time, in a list (none: empty)."""
+    top = max((at(e) for e in rows), default=None)
+    return [e for e in rows if at(e) == top][-1:]
+
+
+# What a view of a ledger keeps (jarvis-telemetry.py's scan_view): the rows that can still change
+# report() for a now at or past every row's time. A change to what reduce_providers, tap_state or
+# local_context reads belongs here too, with another VIEW_SCHEMA there. eval/captest.sh compares
+# a report made this way with one made from every row.
+def settle_machine(events):
+    keep = [e for e in events if e["event"] in ("provider.limit", "provider.recovered")]
+    taps = [e for e in events if e["event"] == "tap.observed" and e.get("tap")]
+    keep += newest(taps) + newest([e for e in taps if e["tap"].get("save_status") == "failed"])
+    keep += newest([e for e in taps if e["tap"].get("valid_window") and e["tap"].get("save_status") == "saved"])
+    for kind in ("prompt", "request", "completion"):
+        keep += newest([e for e in events if e["event"] == "claude.activity" and (e.get("activity") or {}).get("kind") == kind],
+                       lambda e: e["activity"].get("evidence_at_ms") or e["observed_at_ms"])
+    return in_order(events, keep)
+
+
+def settle_local(events):
+    keep = newest([e for e in events if e.get("run_id") and e.get("agent") == "claude" and e["event"] in ("run.start", "invocation.start")])
+    runs = {}
+    for e in events:
+        if e.get("run_id"):
+            runs.setdefault(e["run_id"], []).append(e)
+    for rows in runs.values():
+        ends = [e for e in rows if e["event"] == "run.end"]
+        if ends:  # over for good: the one row says so, should a late row of the run still come
+            keep.append(ends[0])
+            continue
+        starts = [e for e in rows if e["event"] == "run.start"]
+        keep += [e for e in starts if e["observed_at_ms"] == min(x["observed_at_ms"] for x in starts)][:1]
+        keep += newest([e for e in rows if e["event"] == "model.observed"])
+        keep += newest([e for e in rows if e["event"] in ("turn.start", "turn.end", "provider.recovered") and e.get("quality") == "observed"])
+    return in_order(events, keep)
+
+
 def parse_agy_quota(text):
     out = {}
     for line in (text or "").splitlines():
@@ -505,10 +554,15 @@ def merge_agy_quota(providers, q, limits, now, routes, damaged, cooldown, quota_
     return providers
 
 
-def report(root, home, state, now, band, reason, stale=30, cooldown=15, quota_cooldown=60, decay=30, query=None, limits=None):
+def report(root, home, state, now, band, reason, stale=30, cooldown=15, quota_cooldown=60, decay=30, query=None, limits=None, whole=False):
+    """whole: read every row of both ledgers, for a caller that shows how many were duplicates or malformed, and where."""
     tm = telemetry()
-    machine = tm.read_events(root, scope="machine", jarvis_home=home)
-    local = tm.read_events(root)
+    if whole or not hasattr(tm, "read_view"):
+        machine = tm.read_events(root, scope="machine", jarvis_home=home)
+        local = tm.read_events(root)
+    else:
+        machine = tm.read_view(root, settle_machine, now, row_time, scope="machine", jarvis_home=home)
+        local = tm.read_view(root, settle_local, now, row_time)
     routes, lead, starts = local_context(local["events"], now, tm)
     damaged = unhealthy(machine) or bool(local["coverage"].get("pending") or local["coverage"].get("mirror_pending"))
     if unhealthy(local) or machine["coverage"].get("missing", False):
@@ -569,7 +623,7 @@ def main():
     d = report(a.root, a.home, a.state, now, a.band, a.reason, a.stale,
                minutes(a.cooldown, 15, "JARVIS_PROVIDER_COOLDOWN_MIN"),
                minutes(a.quota_cooldown, 60, "JARVIS_PROVIDER_QUOTA_COOLDOWN_MIN"),
-               minutes(a.decay, 30, "JARVIS_PROVIDER_DECAY_MIN"), query, limits)
+               minutes(a.decay, 30, "JARVIS_PROVIDER_DECAY_MIN"), query, limits, whole=a.format == "json")
     if a.format == "json":
         print(json.dumps(d, ensure_ascii=False, allow_nan=False))
         return

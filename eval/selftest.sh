@@ -572,6 +572,7 @@ suite "bin/jarvis (throwaway repo, fake superset) (eval/selftest-core.sh)" selft
 suite "bin/jarvis watch fast paths (eval/selftest-fastpath.sh)" selftest-fastpath.sh fastpath     # [85]
 suite "merge --verify (eval/verifytest.sh)" verifytest.sh verify                                  # [65]
 suite "telemetry ledger and producers (eval/telemetrytest.sh)" telemetrytest.sh telemetry         # [60]
+suite "provider report from a view of the ledgers (eval/provider_view_test.py)" provider_view_test.py provider_view # [5]
 suite "fable gate (eval/fabletest.sh)" fabletest.sh fable                                         # [55]
 suite "vision capture and Bash guard (eval/visiontest.sh)" visiontest.sh vision                   # [35]
 suite "spawn overlap (eval/selftest-overlap.sh)" selftest-overlap.sh overlap                      # [35]

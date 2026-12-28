@@ -466,20 +466,10 @@ def ledger_path(root, scope="local", jarvis_home=None):
     return anchor(jarvis_home or os.environ.get("JARVIS_HOME") or str(Path.home() / ".jarvis")) / "telemetry"
 
 
-def scan(directory, machine=False):
-    coverage = {"missing": False, "malformed": 0, "unsupported": 0, "duplicates": 0, "truncated_bytes": 0, "quarantined": 0, "gaps": 0, "pending": 0, "mirror_pending": 0, "warnings": []}
-    events, errors, seen = [], [], set()
-    try:
-        data = read_bytes(directory / "events.jsonl")
-    except FileNotFoundError:
-        data = b""
-        coverage["missing"] = True
-    tail = len(data) - (data.rfind(b"\n") + 1)
-    coverage["truncated_bytes"] = tail
-    if tail:
-        coverage["warnings"].append("crash_truncated_suffix")
-        data = data[:-tail]
-    for n, line in enumerate(data.split(b"\n")[:-1], 1):
+def read_rows(data, machine, coverage, errors, seen, first=1):
+    """The valid, first-seen rows of whole lines of a ledger; what is wrong with the others goes in coverage and errors."""
+    events = []
+    for n, line in enumerate(data.split(b"\n")[:-1], first):
         try:
             raw = loads(line)
             if isinstance(raw, dict) and raw.get("v") != 1:
@@ -501,6 +491,29 @@ def scan(directory, machine=False):
         except (ValueError, TypeError, UnicodeError):
             coverage["malformed"] += 1
             errors.append({"line": n, "code": "malformed_row"})
+    return events
+
+
+def scan(directory, machine=False):
+    coverage = {"missing": False, "malformed": 0, "unsupported": 0, "duplicates": 0, "truncated_bytes": 0, "quarantined": 0, "gaps": 0, "pending": 0, "mirror_pending": 0, "warnings": []}
+    errors = []
+    try:
+        data = read_bytes(directory / "events.jsonl")
+    except FileNotFoundError:
+        data = b""
+        coverage["missing"] = True
+    tail = len(data) - (data.rfind(b"\n") + 1)
+    coverage["truncated_bytes"] = tail
+    if tail:
+        coverage["warnings"].append("crash_truncated_suffix")
+        data = data[:-tail]
+    events = read_rows(data, machine, coverage, errors, set())
+    finish_coverage(directory, coverage)
+    return {"ok": not errors, "schema": 1, "events": events, "coverage": coverage, "errors": errors}
+
+
+def finish_coverage(directory, coverage):
+    """What lies beside the ledger, and the warnings."""
     for folder, key in (("pending", "pending"), ("mirror-pending", "mirror_pending")):
         if safe_path(directory / folder):
             coverage[key] = len(list((directory / folder).glob("*.json")))
@@ -513,7 +526,77 @@ def scan(directory, machine=False):
             coverage["warnings"].append(key)
     if (directory / "transaction.json").exists():
         coverage["warnings"].append("transaction_pending")
-    return {"ok": not errors, "schema": 1, "events": events, "coverage": coverage, "errors": errors}
+
+
+VIEW = "view.json"
+VIEW_SCHEMA = 1            # another number: every stored view is made again
+VIEW_MIN = 256 * 1024      # a ledger's rows are read whole until this many bytes are new since its view
+VIEW_CHECK = 4096          # the bytes before a view's end that must still be what they were
+
+
+def scan_view(directory, machine, settle, now_ms, latest):
+    """scan(), for a reader whose answer needs few of a long ledger's rows. None: use scan().
+
+    A ledger only grows, so the rows read once are kept as `settle` (events -> the ones that can
+    still matter) leaves them, in view.json beside it, and later calls read only what was appended.
+    `latest` gives the latest time a row speaks of: a view answers only for a now at or past all of
+    them. The view is a cache: missing, odd, or of another file, it is made again from the whole ledger."""
+    fd = open_file(directory / "events.jsonl", os.O_RDONLY)
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if st.st_size < VIEW_MIN:
+            return None
+        start, view = 0, None
+        counts = {"malformed": 0, "unsupported": 0, "gaps": 0}
+        try:
+            v = loads(read_bytes(directory / VIEW))
+            at = v["at"]
+            if v["schema"] == VIEW_SCHEMA and v["machine"] is machine and v["file"] == [st.st_dev, st.st_ino] \
+                    and type(at) is int and VIEW_CHECK <= at <= st.st_size and type(v["latest"]) is int \
+                    and isinstance(v["events"], list) and all(type(v["counts"][k]) is int for k in counts) \
+                    and hashlib.sha256(os.pread(f.fileno(), VIEW_CHECK, at - VIEW_CHECK)).hexdigest() == v["check"]:
+                start, view, counts = at, v, dict(v["counts"])
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+        f.seek(start)
+        data = f.read()
+        tail = len(data) - (data.rfind(b"\n") + 1)
+        data = data[:len(data) - tail]
+        end = start + len(data)
+        check = hashlib.sha256(os.pread(f.fileno(), VIEW_CHECK, max(0, end - VIEW_CHECK))).hexdigest()
+    coverage = {"missing": False, "malformed": counts["malformed"], "unsupported": counts["unsupported"], "duplicates": 0,
+                "truncated_bytes": tail, "quarantined": 0, "gaps": counts["gaps"], "pending": 0, "mirror_pending": 0,
+                "warnings": ["crash_truncated_suffix"] if tail else []}
+    old = view["events"] if view else []
+    new = read_rows(data, machine, coverage, [], {e["event_id"] for e in old})
+    top = max([view["latest"] if view else 0] + [latest(e) for e in new])
+    events = settle(old + new)
+    if end >= VIEW_CHECK and (len(data) >= VIEW_MIN or not view):
+        try:
+            atomic(directory / VIEW, dump({"schema": VIEW_SCHEMA, "machine": machine, "file": [st.st_dev, st.st_ino], "at": end,
+                                           "check": check, "latest": top, "events": events,
+                                           "counts": {k: coverage[k] for k in counts}}))
+        except (OSError, ValueError):
+            pass  # a cache that can't be written costs time, nothing else
+    if now_ms < top:
+        return None
+    finish_coverage(directory, coverage)
+    bad = coverage["malformed"] + coverage["unsupported"]
+    return {"ok": not bad, "schema": 1, "events": events, "coverage": coverage, "errors": [{"code": "malformed_row"}] if bad else []}
+
+
+def read_view(root, settle, now_ms, latest, scope="local", jarvis_home=None):
+    """read_events(), its events cut to those `settle` keeps: see scan_view."""
+    directory = ledger_path(root, scope, jarvis_home)
+    try:
+        if safe_path(directory) and (directory / "events.jsonl").exists():
+            with locked(directory, shared=True, create=False):
+                result = scan_view(directory, scope == "machine", settle, now_ms, latest)
+            if result is not None:
+                return result
+    except (OSError, ValueError):
+        pass  # read_events says what is wrong
+    return read_events(root, scope=scope, jarvis_home=jarvis_home)
 
 
 def read_events(root, scope="local", jarvis_home=None, since_ms=None, until_ms=None):
