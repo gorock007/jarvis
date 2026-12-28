@@ -58,7 +58,7 @@ sections_for() {
   local f=${1#./} t=plugins/jarvis/skills/setup/templates
   case "$f" in
     site/*|docs/*|handoffs/*|README.md|CHANGELOG.md|CONTRIBUTING.md|LICENSE|AGENTS.md|CLAUDE.md|.gitignore|.github/*) ;;
-    eval/selftest.sh|eval/selftest-lib.sh|eval/headless_fakes.py|eval/hook-payloads/*) echo ALL ;;
+    eval/selftest.sh|eval/selftest-lib.sh|eval/partest.py|eval/headless_fakes.py|eval/hook-payloads/*) echo ALL ;;
     eval/briefs/*|eval/terminals/*) printf '%s\n' fail-open 'request shape' masking ;;
     # run by hand or by CI, never from here
     eval/headless_py_test.py|eval/lessons/*|eval/models/*|eval/jarvis-model/*|eval/labels.json|eval/run.sh|eval/phase3-measure.sh|eval/vision-e2e.sh) ;;
@@ -538,10 +538,16 @@ suite() { # <section name> <script> <stem> [<the script's arguments>…]
   children_until $((jobs - 1))
 }
 # [sequential seconds on one machine, for the order]
-# one long file of tests that mostly wait: four parts, or it alone sets how long a whole run takes
-for part in 1 2 3 4; do
-  suite "lead handover state and quota policy, part $part of 4 (eval/lead_handover_test.py)" lead_handover_test.py "lead_handover$part" --part "$part/4" # [130 each]
-done
+# The python suites run their own tests side by side (eval/partest.py), so each has the machine
+# to itself, first: a process per CPU, or SELFTEST_JOBS when it is given.
+export PARTEST_JOBS="${SELFTEST_JOBS:-}"
+suite_alone() { suite "$@"; children_until 0; }
+suite_alone "lead handover state and quota policy (eval/lead_handover_test.py)" lead_handover_test.py lead_handover # [460; 55 on 11 CPUs]
+suite_alone "core_py (eval/core_py_test.py)" core_py_test.py core_py                              # [50; 7]
+suite_alone "PR polling (eval/pr_watch_test.py)" pr_watch_test.py pr_watch                        # [35; 6]
+suite_alone "machine load and selftest tmux (eval/machine_test.py)" machine_test.py machine       # [5; 3]
+suite_alone "landing a pull request (eval/pr_land_test.py)" pr_land_test.py pr_land               # [4; 1]
+suite_alone "running tests side by side (eval/partest_test.py)" partest_test.py partest                # [4]
 suite "headless host (eval/headlesstest.sh)" headlesstest.sh headless                             # [185]
 suite "worker budgets (eval/budgettest.sh)" budgettest.sh budget                                  # [175]
 suite "bin/jarvis git-ignored handoffs, agy and non-Claude leads (eval/selftest-leads.sh)" selftest-leads.sh leads # [160]
@@ -553,8 +559,6 @@ suite "bin/jarvis watch fast paths (eval/selftest-fastpath.sh)" selftest-fastpat
 suite "merge --verify (eval/verifytest.sh)" verifytest.sh verify                                  # [65]
 suite "telemetry ledger and producers (eval/telemetrytest.sh)" telemetrytest.sh telemetry         # [60]
 suite "fable gate (eval/fabletest.sh)" fabletest.sh fable                                         # [55]
-suite "core_py (eval/core_py_test.py)" core_py_test.py core_py                                    # [50]
-suite "PR polling (eval/pr_watch_test.py)" pr_watch_test.py pr_watch                              # [35]
 suite "vision capture and Bash guard (eval/visiontest.sh)" visiontest.sh vision                   # [35]
 suite "spawn overlap (eval/selftest-overlap.sh)" selftest-overlap.sh overlap                      # [35]
 suite "bin/jarvis hook events (eval/selftest-events.sh)" selftest-events.sh events                # [30]
@@ -563,11 +567,9 @@ suite "tmux host (eval/selftest-tmux.sh)" selftest-tmux.sh tmux                 
 suite "jarvis models (fake CLIs) (eval/selftest-models.sh)" selftest-models.sh models             # [15]
 suite "jarvis lock (eval/locktest.sh)" locktest.sh lock                                           # [10]
 suite "bin/jarvis team mode (eval/selftest-team.sh)" selftest-team.sh team                        # [10]
-suite "machine load and selftest tmux (eval/machine_test.py)" machine_test.py machine             # [5]
 suite "rex host (fake rex) (eval/selftest-rex.sh)" selftest-rex.sh rex                            # [5]
 suite "jarvis usage (eval/usagetest.sh)" usagetest.sh usage                                       # [5]
 suite "ultron host (eval/selftest-ultron.sh)" selftest-ultron.sh ultron                           # [needs ultron]
-suite "landing a pull request (eval/pr_land_test.py)" pr_land_test.py pr_land                       # [4]
 children_until 0
 
 # Keep setup's no-prompt surface equal to the security-reviewed command set.
