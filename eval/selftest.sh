@@ -19,6 +19,8 @@
 #                                    clamped to 2–4; 1 is sequential)
 #   SELFTEST_LOCK_WAIT=S eval/selftest.sh  give up after S seconds if another run holds
 #                                    the machine-wide lease (default: wait for it)
+# A run that fails ends with the failed checks by name, and keeps every suite's whole output in
+# a folder it names (two days): read that, don't run it again because `| tail` cut something off.
 # Only one selftest runs at a time per machine, from any checkout: a second run prints
 # the holder's PID and waits. Run Homebrew bash and /bin/bash one after another.
 set -u
@@ -219,7 +221,7 @@ export JARVIS_MODELS_REFRESH_H=0 JARVIS_AGY_QUOTA_REFRESH_MIN=0   # jarvis statu
 export JARVIS_LOAD_WARN=0   # the watcher and status would warn about this machine's real load
 fails=0
 ok() { echo "  ok    $1"; }
-bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
+bad() { echo "  FAIL  $1"; fails=$((fails + 1)); echo "  FAIL  $1" >> "$tmp/failed"; }
 check() { if [ "$2" = 0 ]; then ok "$1"; else bad "$1"; fi; }
 
 if want "caller env cleared"; then
@@ -244,6 +246,13 @@ if want "selftest --list and --filter"; then
   out=$(JARVIS_ROLE=worker JARVIS_BRIEF=b.md JARVIS_RUN=r1 REX_BLOCK=block:abc TMUX=/tmp/x,1,0 JARVIS_LOCK_DIR="$tmp/outer-locks" JARVIS_LOCKS_HELD=suite@x \
     "$BASH" "$here/selftest.sh" --filter 'CALLER ENV' 2>&1); rc=$?
   [ $rc = 0 ] && [ "$(printf '%s\n' "$out" | grep -c '^  ok ')" = 1 ] && printf '%s' "$out" | grep -q '^selftest: all passed'; check "--filter runs only its section, any case; a worker's env is cleared" $?
+  # a copy of this script beside one suite that fails: what a failed run leaves to read
+  mkdir -p "$tmp/st-copy/eval/briefs" "$tmp/st-copy/eval/terminals"; cp "$here/selftest.sh" "$tmp/st-copy/eval/"
+  printf 'echo "  ok    fine"; echo "  FAIL  a planted check"; echo "      why it failed"; echo "locktest: 1 failed"; exit 1\n' > "$tmp/st-copy/eval/locktest.sh"
+  out=$(TMPDIR="$tmp/st-tmp" "$BASH" "$tmp/st-copy/eval/selftest.sh" --filter eval/locktest.sh 2>&1 | tail -n 7)
+  printf '%s\n' "$out" | grep -A2 '^failed checks:' | grep -qx '  FAIL  a planted check' && [ "$(printf '%s\n' "$out" | tail -n 1)" = 'selftest: 1 failed' ]; check "a failed run ends with the failed checks by name" $?
+  grep -qx '      why it failed' "$(printf '%s\n' "$out" | sed -n "s/^each suite's whole output: //p")/lock.out"; check "…and names the folder that keeps each suite's whole output" $?
+  rm -rf "$tmp/st-tmp" "$tmp/st-copy"; mkdir -p "$tmp/st-tmp"
   st_for() { "$BASH" "$here/selftest.sh" --list "$@" 2>/dev/null; }
   t_dir=plugins/jarvis/skills/setup/templates st_bin=plugins/jarvis/skills/setup/templates/handoffs/bin
   [ "$(st_for --for "$st_bin/jarvis-usage.py")" = 'jarvis usage (eval/usagetest.sh)' ]; check "--for a file with a section of its own picks that section only" $?
@@ -388,7 +397,7 @@ if want "merge filename safety"; then
     check "…exactly the listed files, the rename's both sides and the handoff" $?
     [ "$(git status --porcelain)" = '?? bystander.txt' ]; check "…and leaves the bystander alone, nothing else pending" $?
   ) | tee "$tmp/mf.out"
-  n=$(grep -c '^  FAIL' "$tmp/mf.out"); fails=$((fails + n))
+  n=$(grep -c '^  FAIL' "$tmp/mf.out"); fails=$((fails + n)); grep '^  FAIL' "$tmp/mf.out" >> "$tmp/failed"
 fi
 
 # A helper of bin/jarvis, run on its own from the template's source: the OpenCode plugin's
@@ -414,7 +423,7 @@ if want "launch URL"; then
       [ "$got" = "$ROOT/$STATE/launch/opencode-events.js|function" ]
       check "opencode plugin URL: a checkout path with a space, #, ? and % loads the plugin file" $?
     ) | tee "$tmp/ocurl.out"
-    n=$(grep -c '^  FAIL' "$tmp/ocurl.out"); fails=$((fails + n))
+    n=$(grep -c '^  FAIL' "$tmp/ocurl.out"); fails=$((fails + n)); grep '^  FAIL' "$tmp/ocurl.out" >> "$tmp/failed"
   else
     echo "  (plugin URL check skipped: no node)"
   fi
@@ -426,7 +435,7 @@ if want "launch URL"; then
       && [ "$(url_path "/a${lf}b")" = "/a%0Ab" ] && [ "$(url_path "/a b#c?d%e")" = "/a%20b%23c%3Fd%25e" ]
     check "url_path: a tab, CR and LF are percent-encoded, % first (no %25 of the new %0A)" $?
   ) | tee "$tmp/up.out"
-  n=$(grep -c '^  FAIL' "$tmp/up.out"); fails=$((fails + n))
+  n=$(grep -c '^  FAIL' "$tmp/up.out"); fails=$((fails + n)); grep '^  FAIL' "$tmp/up.out" >> "$tmp/failed"
 fi
 
 # bin/jarvis sources lib/ from beside its real file: called through symlinks that live
@@ -469,7 +478,7 @@ if want "lib/ beside bin/jarvis"; then
     err=$(echo '{"prompt":"hi"}' | "$BASH" handoffs/bin/jarvis hook prompt 2>&1 >/dev/null); rc=$?
     [ $rc = 1 ] && printf '%s' "$err" | grep -q 're-run jarvis:setup$'; check "no lib/: hook prompt exits 1, the message on stderr" $?
   ) | tee "$tmp/lib.out"
-  n=$(grep -c '^  FAIL' "$tmp/lib.out"); fails=$((fails + n))
+  n=$(grep -c '^  FAIL' "$tmp/lib.out"); fails=$((fails + n)); grep '^  FAIL' "$tmp/lib.out" >> "$tmp/failed"
 fi
 
 if want "brief template"; then
@@ -505,6 +514,7 @@ print_child() {
     cat "$tmp/${child_stems[$i]}.out"
     if [ "$rc" != 0 ] || ! grep -q "^${child_scripts[$i]%.sh}: all passed" "$tmp/${child_stems[$i]}.out"; then
       n=$(grep -c '^  FAIL' "$tmp/${child_stems[$i]}.out")
+      { echo "eval/${child_scripts[$i]} (exit $rc):"; grep '^  FAIL' "$tmp/${child_stems[$i]}.out" || echo "  stopped before its end, with no failed check"; } >> "$tmp/failed"
       fails=$((fails + (n > 0 ? n : 1)))
     fi
   fi
@@ -608,6 +618,13 @@ if want "skill size limits"; then
 fi
 
 [ -z "$list" ] || exit 0
+if [ "$fails" != 0 ]; then
+  find "${TMPDIR:-/tmp}/" -maxdepth 1 -type d -name 'jarvis-selftest-failed.*' -user "$(id -u)" -mtime +2 -exec rm -rf {} + 2>/dev/null
+  echo; echo "failed checks:"; head -n 30 "$tmp/failed"
+  n=$(wc -l < "$tmp/failed"); [ "$n" -le 30 ] || echo "  … and $((n - 30)) more lines, in failed.out"
+  mv "$tmp/failed" "$tmp/failed.out"
+  keep=$(mktemp -d "${TMPDIR:-/tmp}/jarvis-selftest-failed.XXXXXX") && cp "$tmp"/*.out "$keep/" && echo "each suite's whole output: $keep"
+fi
 rm -rf "$tmp"
 echo; [ "$fails" = 0 ] && echo "selftest: all passed" || { echo "selftest: $fails failed"; exit 1; }
 exit # inside the group: bash never reads past it
