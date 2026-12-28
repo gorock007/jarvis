@@ -563,6 +563,7 @@ suite "tmux host (eval/selftest-tmux.sh)" selftest-tmux.sh tmux                 
 suite "jarvis models (fake CLIs) (eval/selftest-models.sh)" selftest-models.sh models             # [15]
 suite "jarvis lock (eval/locktest.sh)" locktest.sh lock                                           # [10]
 suite "bin/jarvis team mode (eval/selftest-team.sh)" selftest-team.sh team                        # [10]
+suite "provider report from a view of the ledgers (eval/provider_view_test.py)" provider_view_test.py provider_view # [5]
 suite "machine load and selftest tmux (eval/machine_test.py)" machine_test.py machine             # [5]
 suite "rex host (fake rex) (eval/selftest-rex.sh)" selftest-rex.sh rex                            # [5]
 suite "jarvis usage (eval/usagetest.sh)" usagetest.sh usage                                       # [5]
