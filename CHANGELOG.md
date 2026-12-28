@@ -1,8 +1,15 @@
 # Changelog
 
-## Unreleased
+## 2.0.1 — 2026-12-28
+
+Less CPU and memory for the same work. Nothing to change by hand.
 
 - **Full test suites take turns across repos:** the built-in `suite` lock class is now `host 1`, one on the whole machine, where it was one per checkout. Two repos' workers could each run a full suite at once, and both ran slower on an overloaded machine. `JARVIS_LOCK_suite="checkout 1"` in `jarvis.conf` restores the old scope. A copy of `bin/jarvis` that isn't upgraded yet still takes its own per-checkout lease, so the two don't queue behind each other until both are.
+- **Counting sessions no longer reads a transcript's tail into memory:** `status`, `sessions` and `spawn` look at the last 200 lines of each live session's transcript to find its model, and rebuilt a growing buffer to do it. They now hold one line at a time. The worst transcript measured went from 1.3–1.5 GB and 2.3 s of CPU to 60 MB and 0.04 s.
+- **Telemetry: recording an event no longer re-reads the whole ledger:** each event parsed every row of the checkout's ledger, so turns got slower as it grew. The used ids are now kept with the ledger size they were taken at, and the ledger is parsed again only when that size differs. `jarvis status` also stops re-queuing run records it already imported. On a 6 MB ledger an event went from 265 to 59 ms of CPU.
+- **`install.sh` copies a folder at a time:** one `cp` for each folder instead of one for each file. An upgrade from 1.5.0 went from 4.4 to about 2.7 s of CPU; the files, modes and messages are the same.
+- **`eval/selftest.sh --for <path>`** skips the suites that never run the shared file you changed, and the lead handover tests run as four parts side by side. A usage-band check that failed when the clock ticked between two calls is fixed.
+- **CI** runs one macOS selftest job, on macOS's own bash 3.2, instead of two on the same bash.
 
 ## 2.0.0 — 2026-12-27
 
