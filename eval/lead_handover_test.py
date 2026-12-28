@@ -1490,7 +1490,12 @@ class HandoverRunTest(SupTemp):
         time.sleep(1)
         self.assertEqual(self.launches(), ["1", "2"], "a failed launch never repeats by itself")
         self.behave(gen3="accept")
-        doc = lead_state.update(self.state, lambda d: lead_state.retry(d, rid, time.time(), 120)[0])
+
+        def again(d):
+            d = lead_state.retry(d, rid, time.time(), 120)[0]
+            d["request"]["settings"]["ready_sec"] = 90  # it keeps the 2 s that failed the first one: too short on a busy machine
+            return d
+        doc = lead_state.update(self.state, again)
         rid2 = doc["request"]["id"]
         self.rpc("handover", request_id=rid2)
         doc = self.wait_state(lambda d: d["phase"] == "active", "the retry accepted")

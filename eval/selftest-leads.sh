@@ -538,10 +538,14 @@ EOT
       out=$($J lead 2>&1); [ $? = 0 ] && printf '%s' "$out" | grep -q 'a managed lead already runs here' && [ "$(ls "$fd"/pid-* | wc -l | tr -d ' ')" = 1 ] \
         && [ "$(st .supervisor.pid)" = "$(jq -r .supervisor.pid $S/lead-owner.json)" ]
       check "…a second jarvis lead reports the running supervisor and starts nothing" $?
-      send '!handoffs/bin/jarvis start >/dev/null'
-      wait_until 10 grep -qx 'Jarvis session: jarvis-t · agy/gemini-4-neon-high' handoffs/OPEN.md; check "…its own jarvis start writes the row as the supervisor writes it" $?
-      out=$($J start --force 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q -- '--force included' && grep -qx 'Jarvis session: jarvis-t · agy/gemini-4-neon-high' handoffs/OPEN.md
-      check "…jarvis start --force from anyone else can't take the managed lead" $?
+      # waited to its end: it writes OPEN.md again after this row, and a grep meanwhile can find the file empty
+      rm -f "$tmp/mg-started"; send "!handoffs/bin/jarvis start >/dev/null; : > '$tmp/mg-started'"
+      wait_until 20 test -e "$tmp/mg-started"
+      grep -qx 'Jarvis session: jarvis-t · agy/gemini-4-neon-high' handoffs/OPEN.md; check "…its own jarvis start writes the row as the supervisor writes it" $?
+      out=$($J start --force 2>&1); rc=$?
+      [ $rc = 1 ] && printf '%s' "$out" | grep -q -- '--force included' && grep -qx 'Jarvis session: jarvis-t · agy/gemini-4-neon-high' handoffs/OPEN.md; ok=$?
+      [ $ok = 0 ] || printf '%s\n' "exit $rc" "$out" "$(grep '^Jarvis session' handoffs/OPEN.md)" | sed 's/^/        | /'
+      check "…jarvis start --force from anyone else can't take the managed lead" $ok
       out=$(JARVIS_ROLE=worker $J handover --to claude 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'JARVIS_ROLE=worker' && [ "$(st .phase)" = active ]
       check "…a worker's jarvis handover is refused" $?
 
