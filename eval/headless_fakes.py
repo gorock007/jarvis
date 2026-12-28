@@ -66,21 +66,30 @@ def take(a, i, flag):
 
 def parse(agent, a):
     """The headless adapter's argv, exactly: anything else is an unexpected flag (exit 2)."""
-    o = {"model": None, "effort": None, "settings": None, "session": None, "resume": False}
+    o = {"model": None, "effort": None, "settings": None, "session": None, "resume": False, "permissions": None, "deny": None}
     i = 0
     if agent == "claude":
-        need = {"--dangerously-skip-permissions", "-p", "--verbose", "--permission-prompts", "--output-format"}
+        need = {"-p", "--verbose", "--permission-prompts", "--output-format"}
         seen = set()
         while i < len(a) and a[i] != "--":
             f = a[i]
             if f in ("--dangerously-skip-permissions", "-p", "--verbose"):
-                seen.add(f)
+                if f == "--dangerously-skip-permissions":
+                    o["permissions"] = "full"
+                else:
+                    seen.add(f)
                 i += 1
                 continue
             if f == "--permission-prompts" and take(a, i, f) == "none":
                 seen.add(f)
             elif f == "--output-format" and take(a, i, f) == "stream-json":
                 seen.add(f)
+            elif f == "--permission-mode":
+                o["permissions"] = take(a, i, f)
+            elif f == "--disallowedTools":
+                o["deny"] = take(a, i, f)
+                if not take(a, i + 1, f).startswith("--"):
+                    raise Bad("--disallowedTools takes every value up to the next flag")
             elif f == "--model":
                 o["model"] = take(a, i, f)
             elif f == "--effort":
@@ -94,7 +103,7 @@ def parse(agent, a):
             else:
                 raise Bad("unexpected flag %r" % f)
             i += 2
-        if seen != need or o["session"] is None:
+        if seen != need or o["session"] is None or not o["permissions"]:
             raise Bad("missing flags: %s" % sorted(need - seen))
         rest = a[i + 1:] if i < len(a) else []
         if len(rest) != 1:
@@ -229,7 +238,7 @@ def end_records(agent, sid, mode):
             r = {"type": "result", "subtype": "success", "is_error": False, "session_id": sid,
                  "result": "fake claude turn done", "total_cost_usd": 0.0, "usage": {"input_tokens": 1}}
             if mode == "permission":
-                r["permission_denials"] = [{"tool_name": "Bash"}]
+                r["permission_denials"] = [{"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}}]
             emit(r)
     elif agent == "codex":
         if mode == "fail":

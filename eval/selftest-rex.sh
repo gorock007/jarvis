@@ -121,6 +121,37 @@ EOF
       && grep -q 'fable without authorization' handoffs/.jarvis/launch/rw.sh
     check "launch script sets JARVIS_RUN from REX_BLOCK, passes --attach and keeps the Fable backstop" $?
 
+    # what a Claude worker may do unasked (JARVIS_WORKER_PERMISSIONS)
+    line=$(grep '^claude ' handoffs/.jarvis/launch/rw.sh)
+    case "$line" in "claude --disallowedTools 'Bash(git commit *),"*"' --permission-mode auto "*) ! grep -q dangerously handoffs/.jarvis/launch/rw.sh ;; *) false ;; esac \
+      && grep -q "work around it: do the rest and name it in your handoff" handoffs/.jarvis/launch/rw.sh
+    check "a Claude worker starts in auto mode with Jarvis's git commands denied, and is told to report a refusal" $?
+    printf '#!/bin/sh\nfor a; do echo "<$a>"; done\n' > "$rx/bin/claude"; chmod +x "$rx/bin/claude"
+    got=$(PATH="$rx/bin:$PATH" JARVIS_MODEL="" JARVIS_EFFORT="" JARVIS_PROMPT="do it" sh -c "$line")
+    [ "$(printf '%s\n' "$got" | sed -n '1p;3,$p' | tr '\n' ' ')" = "<--disallowedTools> <--permission-mode> <auto> <do it> " ] \
+      && [ "$(printf '%s\n' "$got" | sed -n 2p | tr ',' '\n' | grep -c 'Bash(g[a-z]* [a-z -]* \*)')" = 16 ]
+    check "…the rules are one argument, and a flag stands between them and the prompt" $?
+    wc_() ( # $1 = agent, then settings: the worker's launch line under them
+      a=$1; shift
+      . handoffs/bin/lib/defaults.sh; . handoffs/bin/lib/hosts.sh; . handoffs/bin/lib/host-tmux.sh
+      for kv; do eval "$kv"; done
+      worker_cmd "$a"
+    )
+    [ "$(wc_ claude JARVIS_WORKER_PERMISSIONS=full)" = "$( . handoffs/bin/lib/defaults.sh; printf '%s' "$JARVIS_AGENT_claude")" ] \
+      && wc_ claude JARVIS_WORKER_PERMISSIONS=full | grep -q '^claude --dangerously-skip-permissions '
+    check "…full: the built-in line as it was" $?
+    [ "$(wc_ claude "JARVIS_AGENT_claude='claude --dangerously-skip-permissions --mine'")" = 'claude --dangerously-skip-permissions --mine' ]
+    check "…a launch line of the user's own is run as written" $?
+    wc_ claude JARVIS_WORKER_DENY= | grep -q '^claude --permission-mode auto '; check "…no deny list: auto mode alone" $?
+    wc_ codex | grep -q '^codex --dangerously-bypass-approvals-and-sandbox ' && wc_ agy | grep -q '^agy --dangerously-skip-permissions '
+    check "…codex and agy lines don't change" $?
+    cp handoffs/jarvis.conf "$rx/conf.keep"; echo JARVIS_WORKER_PERMISSIONS=ful >> handoffs/jarvis.conf
+    n0=$(grep -c '^rex window new' "$REX_LOG")
+    out=$(R spawn handoffs/briefs/2026-10-20-1200-rw.md --force 2>&1); rc=$?
+    cp "$rx/conf.keep" handoffs/jarvis.conf
+    [ $rc != 0 ] && printf '%s' "$out" | grep -q 'JARVIS_WORKER_PERMISSIONS=ful: auto or full' && [ "$(grep -c '^rex window new' "$REX_LOG")" = "$n0" ]
+    check "…a value that is neither is refused before anything starts" $?
+
     out=$(R read "$W" 2)
     [ "$out" = "$(printf 'line3\nline4')" ]; check "read captures the block and honours the line count" $?
 

@@ -72,15 +72,22 @@ hl_settings() { # an authorized Fable launch (FABLE_LIFT=1): its allowlist as th
 # Prepared, not started: a detached supervisor waits for activate (it gives up after 10 s)
 # and nothing has run a model. Prints prepare's JSON: run, invocation, generation, session
 # (Claude's allocated id), supervisor_pid/start, scratch, log, command.
+hl_perms() { # the arguments that carry JARVIS_WORKER_PERMISSIONS to the helper, in HL_PERMS
+  local p
+  p=$(worker_perms) || return 1
+  HL_PERMS=("--permissions=$p" "--deny=$JARVIS_WORKER_DENY")
+}
+
 headless_prepare() { # $1 agent, $2 model, $3 effort, $4 prompt, $5 brief, then attachments
   local agent=$1 model=$2 effort=$3 prompt=$4 brief=$5 a s
   shift 5
   headless_preflight "$agent" || return 1
   for a; do set -- "$@" "--attach=$a"; shift; done
   s=$(hl_settings) || { echo "can't write the Fable allowlist for --settings (nothing launched)" >&2; return 1; }
+  hl_perms || return 1
   # --flag=value: a prompt or model that starts with - stays a value
   hl prepare "--agent=$agent" "--brief=$brief" ${model:+"--model=$model"} ${effort:+"--effort=$effort"} \
-    ${s:+"--settings=$s"} "--prompt=$prompt" "$@" 2>/dev/null
+    ${s:+"--settings=$s"} "${HL_PERMS[@]}" "--prompt=$prompt" "$@" 2>/dev/null
 }
 
 headless_activate() { hl activate "--run=$1" "--generation=$2" 2>/dev/null; } # $1 run, $2 generation: the CLI started → cli_pid, cli_start
@@ -259,7 +266,7 @@ headless_resume_go() { # $1 run, $2 text
       || die "$run: its budget stopped it ($k), so it takes no new turn (nothing sent). jarvis budget $run <min=…|usd=…> re-arms it; or spawn ${brief:-<brief>} --after its handoff"
   done
   over=$(budget_check "$run") && die "$run has reached its $over budget (nothing sent). jarvis budget $run raises it; or spawn ${brief:-<brief>} --after its handoff"
-  headless_preflight "$agent" || exit 1
+  headless_preflight "$agent" && hl_perms || exit 1
   d=$(headless_status "$run") || die "$run: $(hl_msg "$d")"
   [ "$(hl_val "$d" .resume.available)" = true ] \
     || die "$run can't be resumed: $(hl_val "$d" .resume.reason) (nothing sent). A fresh attempt is jarvis spawn ${brief:-<brief>} --after <its handoff>"
@@ -280,7 +287,7 @@ headless_resume_go() { # $1 run, $2 text
   fi
   [ "$canon" = fable ] && fable_consume "$brief" "$name"
   out=$(fable_final "$agent" "$model" "$effort" "$text" "$name" && s=$(hl_settings) \
-    && hl prepare "--run=$run" ${s:+"--settings=$s"} "--prompt=$text" 2>/dev/null) \
+    && hl prepare "--run=$run" ${s:+"--settings=$s"} "${HL_PERMS[@]}" "--prompt=$text" 2>/dev/null) \
     || die "$run: resume refused: $(hl_msg "$out") (nothing sent)"
   inv=$(hl_val "$out" .invocation); gen=$(hl_val "$out" .generation)
   [ -z "$HL_PENDING" ] || printf 'run: %s\ninvocation: %s\n' "$run" "$inv" >> "$HL_PENDING"

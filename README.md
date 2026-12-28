@@ -109,9 +109,12 @@ If you're already inside tmux, run only the `claude --model … '…'` part in t
 current pane (a nested `tmux new-session` refuses), and workers open as windows
 of your current session. Either way, `prefix + w` lists the workers. With the
 command above, `tmux attach -t jarvis` gets you back in after you detach or
-log out. Workers run unattended: Claude workers launch with
-`--dangerously-skip-permissions` (Codex with its own bypass flags), and their
-brief is the fence. Setup lets Jarvis run its
+log out. Workers run unattended. Claude workers launch in
+Claude Code's auto mode, which reviews what they do, and can't run the git
+commands only Jarvis runs (`JARVIS_WORKER_PERMISSIONS` in
+`handoffs/jarvis.conf`). Superset and Ultron launch Claude with their own
+settings. Codex and agy workers skip their permission checks, so their brief
+is the fence. Setup lets Jarvis run its
 read-only commands (band, sessions, read …) without asking; anything that starts,
 sends, merges or runs a command still asks. Now talk to it:
 

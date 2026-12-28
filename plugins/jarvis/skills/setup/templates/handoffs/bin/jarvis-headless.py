@@ -30,13 +30,13 @@ Subcommands. Each prints one JSON object on stdout ({"ok": true, ...} or {"ok": 
 "error": <word>, "message": ...}), except `read`, which prints log text, and `supervise`,
 which prints nothing.
 
-  prepare  --root R --agent A --brief B [--model M] [--effort E] [--settings F]
+  prepare  --root R --agent A --brief B [--model M] [--effort E] [--settings F] [--permissions auto|full] [--deny RULES]
            (--prompt TEXT | --prompt-file F) [--attach PATH]...
            A new run and its invocation 1, prepared but not started: a detached supervisor
            waits for activate. → run, invocation, generation, session (Claude's allocated UUID,
            else null), supervisor_pid, supervisor_start, scratch, log, command (argv with the
            prompt shown as <prompt>).
-  prepare  --root R --run ID (--prompt TEXT | --prompt-file F) [--settings F]
+  prepare  --root R --run ID (--prompt TEXT | --prompt-file F) [--settings F] [--permissions auto|full] [--deny RULES]
            [--agent/--model/--effort, which must equal the run's]
            Resume: invocation N+1 of an exited or interrupted run, same conversation.
            Refused busy (3) while a supervisor/CLI lives or another invocation is starting;
@@ -438,7 +438,7 @@ def check_session(agent, sid):
     return bool(OC_ID_RE.match(sid) if agent == "opencode" else UUID_RE.match(sid))
 
 
-def build_argv(agent, model, effort, prompt, session=None, resume=False, settings=None):
+def build_argv(agent, model, effort, prompt, session=None, resume=False, settings=None, permissions="auto", deny=None):
     """The fixed argv for one invocation; every placeholder one argument, no shell."""
     if agent not in AGENTS:
         raise Fail(EX_INVALID, "headless supports claude, codex, opencode and agy, not %r: "
@@ -452,7 +452,11 @@ def build_argv(agent, model, effort, prompt, session=None, resume=False, setting
     if "fable" in re.sub(r"\[.*", "", model).lower() and not settings:
         raise Fail(EX_INVALID, "refused: fable without authorization")
     if agent == "claude":
-        a = ["claude", "--dangerously-skip-permissions", "--permission-prompts", "none"]
+        if permissions == "full":
+            a = ["claude", "--dangerously-skip-permissions"]
+        else:   # nobody is there to ask: what auto mode or a rule doesn't allow is refused, and the worker goes on
+            a = ["claude"] + (["--disallowedTools", deny] if deny else []) + ["--permission-mode", "auto"]
+        a += ["--permission-prompts", "none"]
         a += ["--model", model] if model else []
         a += ["--effort", effort] if effort else []
         a += ["--settings", settings] if settings else []
@@ -744,6 +748,10 @@ def normalize_claude(rec, st):
             acts += bind_session(st, rec.get("session_id"), "system init", keep_allocated=True)
         if rec.get("subtype") == "init":
             acts += [tm_turn("working")] + tm_model(st, rec.get("model"))
+            if rec.get("permissionMode") not in (None, "auto", "bypassPermissions"):
+                # auto mode wasn't available (its model, an old Claude Code, an organization's setting)
+                acts.append(diag(st, "permission", "init", "Claude started in %s mode, not auto: most commands will be refused. "
+                                 "Set JARVIS_WORKER_PERMISSIONS=full, or use a model auto mode supports" % one_line(rec["permissionMode"], 40)))
         return acts
     if rec.get("parent_tool_use_id"):
         return acts                      # a subagent's message: raw only
@@ -788,8 +796,9 @@ def normalize_claude(rec, st):
             st["error"] = one_line(rec.get("result") or rec.get("subtype") or "error", 500)
             acts.append(diag(st, "error", "result", st["error"]))
         for d in rec.get("permission_denials") or []:
-            name = d.get("tool_name", "?") if isinstance(d, dict) else d
-            acts.append(diag(st, "permission", "result", "permission denied: %s" % name))
+            name, what = (d.get("tool_name", "?"), d.get("tool_input")) if isinstance(d, dict) else (d, None)
+            what = (what.get("command") or what.get("file_path") or what.get("url") or "") if isinstance(what, dict) else ""
+            acts.append(diag(st, "permission", "result", "permission denied: %s%s" % (name, what and ": " + one_line(what, 200))))
         u = {k: rec[k] for k in ("usage", "total_cost_usd", "num_turns", "duration_ms", "modelUsage") if k in rec}
         usage(st, u or None)
         if "total_cost_usd" in rec:
@@ -1078,7 +1087,8 @@ def prepare(a):
             d = run.inv_dir(n, create=True)
             scratch = safe_dir(os.path.join(d, "scratch"), True)
             argv = build_argv(cur["agent"], cur["model"], cur["effort"], prompt + TRAILER % scratch,
-                              cur["native_session"], resume=True, settings=a.settings)
+                              cur["native_session"], resume=True, settings=a.settings,
+                              permissions=a.permissions, deny=a.deny)
             exe = shutil.which(argv[0])
             if not exe:
                 raise Fail(EX_INVALID, "no %s on PATH" % argv[0])
@@ -1098,7 +1108,7 @@ def prepare(a):
             raise Fail(EX_INVALID, "brief name can't make an event file: %r" % a.brief)
         model, effort = norm_opts(a.agent, a.model, a.effort)
         session = str(uuid.uuid4()) if a.agent == "claude" else None
-        build_argv(a.agent, model, effort, prompt, session, settings=a.settings)   # refuse before any write
+        build_argv(a.agent, model, effort, prompt, session, settings=a.settings, permissions=a.permissions, deny=a.deny)   # refuse before any write
         exe = shutil.which(a.agent)
         if not exe:
             raise Fail(EX_INVALID, "no %s on PATH" % a.agent)
@@ -1121,7 +1131,8 @@ def prepare(a):
                    "exit_code": None, "signal": None, "interrupt_requested": None, "closed": None}
             d = run.inv_dir(n, create=True)
             scratch = safe_dir(os.path.join(d, "scratch"), True)
-            argv = build_argv(a.agent, model, effort, prompt + TRAILER % scratch, session, settings=a.settings)
+            argv = build_argv(a.agent, model, effort, prompt + TRAILER % scratch, session, settings=a.settings,
+                              permissions=a.permissions, deny=a.deny)
             write_request(run, n, gen, cur, argv, exe, prompt, a.settings, False, None, scratch)
             run.save(cur)
     sup = spawn_supervisor(run, n, gen)
@@ -1884,6 +1895,8 @@ def parser():
     p.add_argument("--model")
     p.add_argument("--effort")
     p.add_argument("--settings")
+    p.add_argument("--permissions", choices=("auto", "full"), default="auto")   # a Claude worker's; the others ignore both
+    p.add_argument("--deny")
     p.add_argument("--prompt")
     p.add_argument("--prompt-file")
     p.add_argument("--attach", action="append")

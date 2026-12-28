@@ -73,10 +73,12 @@ JARVIS_HOST=""           # superset | ultron | rex | tmux | headless | <name> wi
 # (claude -p, codex exec, opencode run, agy -p), not the JARVIS_AGENT_<cli> lines below
 JARVIS_FABLE_TTL_MIN=120 # minutes a `jarvis fable allow` stays usable
 JARVIS_FABLE_SUPERSET_AGENT=""  # a Superset agent config id that lifts the backstop; empty = no Fable on Superset
+JARVIS_WORKER_PERMISSIONS=auto  # Claude workers on tmux, rex and headless. auto: Claude Code's auto mode reviews each action and JARVIS_WORKER_DENY is refused; full: no checks
+JARVIS_WORKER_DENY="Bash(git commit *),Bash(git push *),Bash(git tag *),Bash(git stash *),Bash(git checkout *),Bash(git restore *),Bash(git reset *),Bash(git clean *),Bash(git switch *),Bash(git worktree *),Bash(git rebase *),Bash(git merge *),Bash(git cherry-pick *),Bash(git revert *),Bash(gh pr create *),Bash(gh pr merge *)"  # what AGENTS.md says only Jarvis does
 JARVIS_LEAD_AGENT=claude # the agent Jarvis itself runs on: claude, or agy, codex or opencode (started with `handoffs/bin/jarvis lead`)
 JARVIS_LEAD_MODEL=""     # a non-Claude Jarvis's model; empty = agy gemini-4-neon-high, codex gpt-6.3-astra; opencode needs provider/model
 JARVIS_LEAD_EFFORT=""    # a codex Jarvis's effort; empty = high. agy and opencode take none
-JARVIS_LEAD_PERMISSIONS=full  # full: the lead skips its CLI's permission prompts, as workers do; ask: it asks
+JARVIS_LEAD_PERMISSIONS=full  # full: the lead skips its CLI's permission prompts; ask: it asks
 # Automatic lead handover between agy and Claude (lib/jarvis_core/lead_quota.py, lead_state.py):
 # a managed lead low on quota hands over to the other agent. Worker quota thresholds are separate.
 # Kept from the environment when set there, then jarvis.conf decides. Invalid values turn
@@ -116,6 +118,8 @@ JARVIS_MODELS_REFRESH_H=${JARVIS_MODELS_REFRESH_H:-24}  # jarvis status re-lists
 # worker behaves the same on either host. Any other agent CLI is one more line.
 # shellcheck disable=SC2016,SC2034
 JARVIS_AGENT_claude='claude --dangerously-skip-permissions ${JARVIS_MODEL:+--model "$JARVIS_MODEL"} ${JARVIS_EFFORT:+--effort "$JARVIS_EFFORT"} "$JARVIS_PROMPT"'
+# shellcheck disable=SC2034
+JARVIS_BUILTIN_claude=$JARVIS_AGENT_claude   # worker_cmd changes the permission flags of this line only, never of jarvis.conf's own
 # shellcheck disable=SC2016,SC2034
 JARVIS_AGENT_codex='codex --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${JARVIS_MODEL:+-m "$JARVIS_MODEL"} ${JARVIS_EFFORT:+-c model_reasoning_effort="$JARVIS_EFFORT"} -- "$JARVIS_PROMPT"'
 # shellcheck disable=SC2016,SC2034
