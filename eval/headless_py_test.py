@@ -169,9 +169,16 @@ class Pure(unittest.TestCase):
 
     def test_argv_templates(self):
         P, U = "do the brief", "6f1c2a3b-4d5e-4f60-8a1b-2c3d4e5f6a7b"
-        self.assertEqual(hl.build_argv("claude", "opus", "high", P, U), [
-            "claude", "--dangerously-skip-permissions", "--permission-prompts", "none", "--model", "opus",
-            "--effort", "high", "-p", "--output-format", "stream-json", "--verbose", "--session-id", U, "--", P])
+        rest = ["--permission-prompts", "none", "--model", "opus", "--effort", "high", "-p", "--output-format", "stream-json",
+                "--verbose", "--session-id", U, "--", P]
+        self.assertEqual(hl.build_argv("claude", "opus", "high", P, U), ["claude", "--permission-mode", "auto"] + rest)
+        self.assertEqual(hl.build_argv("claude", "opus", "high", P, U, deny="Bash(git commit *),Bash(git push *)"),
+                         ["claude", "--disallowedTools", "Bash(git commit *),Bash(git push *)", "--permission-mode", "auto"] + rest)
+        self.assertEqual(hl.build_argv("claude", "opus", "high", P, U, permissions="full", deny="Bash(git commit *)"),
+                         ["claude", "--dangerously-skip-permissions"] + rest)
+        for agent, sid in (("codex", None), ("opencode", None), ("agy", None)):   # theirs don't change
+            self.assertEqual(hl.build_argv(agent, "m", "", P, sid, permissions="auto", deny="x"),
+                             hl.build_argv(agent, "m", "", P, sid, permissions="full"))
         self.assertEqual(hl.build_argv("claude", "opus", "high", P, U, resume=True)[-4:], ["--resume", U, "--", P])
         self.assertEqual(hl.build_argv("codex", "gpt-6-astra", "high", P), [
             "codex", "--no-daemon", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox",
@@ -253,6 +260,13 @@ class Pure(unittest.TestCase):
             acts += hl.render_stdout(line, False, st)
         return st, [t for k, t in acts if k == "log"], [t for k, t in acts if k == "stop"]
 
+    def test_claude_says_when_auto_mode_was_not_to_be_had(self):
+        init = {"type": "system", "subtype": "init"}
+        for mode, n in (("auto", 0), ("bypassPermissions", 0), (None, 0), ("default", 1)):
+            st, _, _ = self.feed("claude", [dict(init, permissionMode=mode) if mode else init])
+            self.assertEqual([d["kind"] for d in st["diagnostics"]], ["permission"] * n, mode)
+        self.assertIn("started in default mode, not auto", st["diagnostics"][0]["text"])
+
     def test_normalize_claude(self):
         U = "6f1c2a3b-4d5e-4f60-8a1b-2c3d4e5f6a7b"
         st, logs, stops = self.feed("claude", [
@@ -263,7 +277,8 @@ class Pure(unittest.TestCase):
             {"type": "assistant", "parent_tool_use_id": "t1", "message": {"content": [{"type": "text", "text": "sub"}]}},
             {"type": "user", "message": {"content": [{"type": "tool_result", "is_error": True, "content": "nope"}]}},
             {"type": "result", "subtype": "success", "session_id": U, "result": "all done", "total_cost_usd": 0.5,
-             "permission_denials": [{"tool_name": "WebFetch"}]}], session=U)
+             "permission_denials": [{"tool_name": "WebFetch"}, {"tool_name": "Bash", "tool_input": {"command": "git commit\n-m x"}}]}],
+            session=U)
         self.assertEqual(st["session"], U)                  # the allocated id is never rebound
         self.assertFalse(st["session_bad"])
         self.assertTrue(any("another session" in w for w in st["warnings"]))
@@ -273,7 +288,8 @@ class Pure(unittest.TestCase):
         self.assertIn("[tool result] error: nope", logs)
         self.assertEqual(stops, ["all done"])
         self.assertEqual(st["cost"], 0.5)
-        self.assertEqual([d["kind"] for d in st["diagnostics"]], ["permission"])
+        self.assertEqual([(d["kind"], d["text"]) for d in st["diagnostics"]], [
+            ("permission", "permission denied: WebFetch"), ("permission", "permission denied: Bash: git commit -m x")])
         st, _, _ = self.feed("claude", [{"type": "result", "subtype": "error_during_execution", "is_error": True,
                                          "result": "Claude AI usage limit reached"}], session=U)
         self.assertEqual(st["diagnostics"][0]["kind"], "quota")

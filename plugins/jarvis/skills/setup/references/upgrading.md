@@ -313,3 +313,15 @@ can't reach, such as a landing page or docs that no test reads.
 Step 1 is always by hand: the **Checks** rule holds the project's own
 commands, so it sits outside the `jarvis:begin`/`jarvis:end` blocks and
 `install.sh --upgrade` leaves it alone.
+
+## 16. Upgrading a repo set up with jarvis 2.0
+
+Claude workers on tmux, Rex and headless no longer skip every permission
+check. They start in Claude Code's auto mode, with the git commands only
+Jarvis runs denied.
+
+1. Tell the user, and that `JARVIS_WORKER_PERMISSIONS=full` in
+   `handoffs/jarvis.conf` brings the old behaviour back.
+2. A `JARVIS_AGENT_claude` line of the user's own in `handoffs/jarvis.conf`
+   still runs as written on tmux and Rex. If it holds
+   `--dangerously-skip-permissions`, ask whether they still want that.

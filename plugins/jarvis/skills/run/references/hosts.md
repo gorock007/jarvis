@@ -257,7 +257,7 @@ model or effort that's empty is left out. The worker runs in the checkout
 root with stdin `/dev/null`:
 
 ```text
-claude --dangerously-skip-permissions --permission-prompts none --model <m> --effort <e>
+claude --disallowedTools <deny list> --permission-mode auto --permission-prompts none --model <m> --effort <e>
   -p --output-format stream-json --verbose --session-id <new UUID> -- <prompt>
 claude … same … --resume <saved UUID> -- <reply>
 
@@ -275,7 +275,9 @@ agy … same … --conversation <saved id> -p <reply>
 OpenCode gets no effort, and agy drops `--effort` when the model id ends in
 one, as on tmux. An authorized Fable Claude worker also gets
 `--settings <grant>` (before `-p`); a resume needs a fresh grant. These
-commands are fixed: the `JARVIS_AGENT_*` lines don't apply to headless. A
+commands are fixed: the `JARVIS_AGENT_*` lines don't apply to headless.
+`JARVIS_WORKER_PERMISSIONS=full` puts `--dangerously-skip-permissions` in place
+of Claude's first two flags, for new turns of a run already open too. A
 user who needs another executable or permission profile writes a host of
 their own. Only these four agents run headless; any other `worker:` is
 refused before anything starts. The prompt gets tmux's "Read this attached
@@ -304,7 +306,8 @@ invocation's failure; nothing is retried by itself.
 **Keys.** Only one `esc`, `escape` or `ctrl+c` works: it sends SIGINT to
 the running CLI, and succeeds only once that CLI and the processes it
 started have exited. Every other key is refused. There is no screen to
-answer prompts on, which is why the commands skip permission prompts.
+answer prompts on, which is why no command asks: what a Claude worker isn't
+allowed is refused, and the others skip their checks.
 
 **read, list, close.** `jarvis read <run>` shows the tail of a rendered log
 (assistant text, `[tool]` lines, stderr, errors, and a line at each
@@ -325,8 +328,8 @@ fakes that follow each CLI's documented output. The flags come from Claude
 Code 2.1.311, codex-cli 0.157.1, OpenCode 1.18.31 and agy 1.5.18; a CLI
 that drops one fails that invocation visibly, and Jarvis never falls back
 to a paid launch. OpenCode's newer background-service mode isn't used.
-Workers skip permission prompts as on tmux: they run any command as you,
-unattended.
+Codex, OpenCode and agy workers skip permission checks: they run any command
+as you, unattended. Claude's follow `JARVIS_WORKER_PERMISSIONS`.
 
 **Jarvis on headless** runs outside any host terminal, so:
 
@@ -535,7 +538,7 @@ lead (`--force` claims the terminal anyway), and it warns when the running
 Jarvis was started on a different agent than the config now names.
 
 **Permissions.** `JARVIS_LEAD_PERMISSIONS=full`, the default, lets the lead
-run any command without asking, as workers do. `ask` keeps its CLI's own
+run any command without asking. `ask` keeps its CLI's own
 prompts:
 
 - agy: `--mode accept-edits` instead of `--dangerously-skip-permissions`;

@@ -196,6 +196,11 @@ for a in claude codex opencode agy; do
     opencode) [ "$(call "$s" 1 '"\(.model) \(.effort) \(.resume)"')" = "opencode/big-pickle null false" ] ;;
     agy) [ "$(call "$s" 1 '"\(.model) \(.effort) \(.resume)"')" = "gemini-4-neon-high null false" ] ;;
   esac
+  if [ $a = claude ]; then
+    [ "$(call "$s" 1 .permissions)" = auto ] && call "$s" 1 .deny | grep -q '^Bash(git commit \*),.*Bash(git stash \*)' \
+      && call "$s" 1 .prompt | grep -q 'name it in your handoff'
+    check "claude: auto mode, Jarvis's git commands denied, told to report a refusal" $?
+  fi
   check "$a: model and effort as the brief says (none for opencode, none beside agy's -high), no resume flag" $?
   [ "$(call "$s" 1 '"\(.cwd)|\(.stdin_null)"')" = "$(pwd -P)|true" ]; check "$a: runs in the checkout, stdin at EOF" $?
   [ "$(call "$s" 1 '.env | "\(.JARVIS_ROLE) \(.JARVIS_RUN) \(.JARVIS_BRIEF) \(.JARVIS_HEADLESS_EVENTS) \(.JARVIS_HEADLESS_INVOCATION) \(.FORCE_PROMPT_CACHING_5M)"')" \
@@ -301,6 +306,16 @@ for a in claude codex opencode agy; do
   hwait "$id" exited 2 && done_handoff "$s" done; check "$a: the resumed turn answers with its done handoff" $?
   sess1=$( [ $a = claude ] && call "$s" 1 .session || cat "$HL_FAKE_DIR/sessions/$s")
   [ "$(call "$s" 2 '"\(.resume) \(.resume_ok)"')" = "true true" ] && [ "$(call "$s" 2 .session)" = "$sess1" ]; check "$a: it resumed exactly the first turn's conversation" $?
+  if [ $a = claude ]; then
+    [ "$(call "$s" 2 '"\(.permissions) \(.deny)"')" = "$(call "$s" 1 '"\(.permissions) \(.deny)"')" ] && [ "$(call "$s" 2 .permissions)" = auto ]
+    check "claude: the resumed turn has the first one's permissions" $?
+    cp handoffs/jarvis.conf "$tmp/conf.perm"; echo JARVIS_WORKER_PERMISSIONS=full >> handoffs/jarvis.conf
+    mk r-full claude claude-sonnet-5-5 high; full=$(spawn r-full) && hwait "$full" exited
+    [ "$(call r-full 1 '"\(.permissions) \(.deny)"')" = "full null" ] && ! call r-full 1 .prompt | grep -q 'permission check'
+    check "claude: JARVIS_WORKER_PERMISSIONS=full skips the checks, as before" $?
+    J close "$full" >/dev/null 2>&1
+    cp "$tmp/conf.perm" handoffs/jarvis.conf
+  fi
   [ "$(call "$s" 2 .prompt)" = "$text" ]; check "$a: the message, leading hyphen, newline, quotes and all, arrived as one argument" $?
   [ "$(grep -c "^brief: handoffs/briefs/$s.md$" handoffs/.jarvis/runs/hl-*  | awk -F: '{n += $NF} END {print n}')" = 1 ] \
     && [ "$(grep -c "term $id " handoffs/OPEN.md)" = 1 ] && [ "$(grep -c '^started:' "handoffs/briefs/$s.md")" = 1 ] \
@@ -474,6 +489,7 @@ check "assistant prose about limits and prompts: no limit alert, no prompt alert
 printf '%s' "$out" | grep -q "worker $(sh_ "$cr")'s turn exited (2) without a handoff" && ! printf '%s' "$out" | grep -q "usage limit in worker $(sh_ "$cr")"
 check "a protocol failure with no quota wording: its nonzero exit, not a limit" $?
 printf '%s' "$out" | grep -q "worker $(sh_ "$pe") was refused a permission or asked a question it couldn't"; check "a permission denial: an alert" $?
+J read "$pe" 30 2>/dev/null | grep -q 'permission denied: Bash: git commit -m x'; check "…and its log says what was refused" $?
 ! printf '%s' "$out" | grep -q "worker $(sh_ "$si")"; check "a silent running turn under JARVIS_BUSY_STALL_MIN: nothing" $?
 out=$(tick)
 ! printf '%s' "$out" | grep -q 'alerts for the external' && [ "$(ncalls e-nudge)" = 1 ]; check "the next tick repeats nothing" $?

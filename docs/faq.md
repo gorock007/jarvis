@@ -103,6 +103,12 @@ reads the terminal and answers the prompt or sends a nudge with
 `jarvis send`. It treats a prompt for something outside the
 brief as a question for you. You can also say "check on the workers".
 
+**A Claude worker was refused a command it needed**
+Claude workers run in auto mode, and the git commands only Jarvis runs are
+denied. The worker names what was refused in its handoff. Let Jarvis run that
+step, or set `JARVIS_WORKER_PERMISSIONS=full` in `handoffs/jarvis.conf` to
+start workers with no checks, as before.
+
 **A Codex worker sat at "Trust this folder?"**
 Codex asks once for each folder path, and every checkout has its own
 path. Since 0.3.2, `jarvis spawn` records the checkout as trusted in
