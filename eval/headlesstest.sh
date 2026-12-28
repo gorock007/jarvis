@@ -28,6 +28,7 @@ set -u
 # checkout) resumes it at a stale offset, in the caller's directory, outside every `cd`.
 {
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/groups.sh"; groups_main "$0" "$@"
 tpl="$here/../plugins/jarvis/skills/setup/templates"
 fakes="$here/headless_fakes.py"
 fails=0
@@ -156,7 +157,9 @@ tick() { J watch --once 2>&1; }
 pending_tok() { J status 2>/dev/null | sed -n 's/.*jarvis watch --ack \([0-9]*\)).*/\1/p' | head -n 1; }
 done_handoff() { [ "$(sed -n 's/^status: //p' "handoffs/hf-$1.md" 2>/dev/null)" = "$2" ]; }   # $1 slug, $2 status
 
-echo "HL01 host selection at runtime"
+sh_() { printf '%s' "$1" | cut -c1-8; }
+
+if group "HL01 host selection at runtime"; then
 mkrepo sel
 J doctor 2>/dev/null | grep -q '^terminals on headless:'; check "no Superset, Ultron or tmux around: headless, the last default" $?
 TMUX=/tmp/hl-fake-tmux,1,0 J doctor 2>/dev/null | grep -q '^terminals on tmux:'; check "inside tmux: tmux, as before" $?
@@ -164,7 +167,9 @@ SUPERSET_WORKSPACE_ID=ws TMUX=/tmp/hl-fake-tmux,1,0 J doctor 2>/dev/null | grep 
 ULTRON_SESSION_ID=u1 TMUX=/tmp/hl-fake-tmux,1,0 J doctor 2>/dev/null | grep -q '^terminals on ultron:'; check "Ultron before tmux, as before" $?
 conf JARVIS_HOST=headless
 TMUX=/tmp/hl-fake-tmux,1,0 SUPERSET_WORKSPACE_ID=ws J doctor 2>/dev/null | grep -q '^terminals on headless:'; check "JARVIS_HOST=headless wins inside a terminal host" $?
+fi
 
+if group "HL02-HL06, HL13, HL14: one checkout's runs"; then
 echo "HL02 launch: all four agents, their argv, environment, attachments and scratch"
 mkrepo main JARVIS_HOST=headless
 J start >/dev/null 2>&1
@@ -433,8 +438,9 @@ d="handoffs/.jarvis/headless/$id"
 check "run folders 0700, its records and logs 0600" $?
 git check-ignore -q handoffs/.jarvis/headless && ! git status --porcelain | grep -q 'handoffs/\.jarvis'; check "the runtime state is ignored by git" $?
 [ "$(git rev-parse HEAD)" = "$head0" ] && [ -z "$(git stash list)" ] && [ "$(git branch --list | wc -l | tr -d ' ')" = 1 ]; check "launches and resumes changed no git state" $?
+fi
 
-echo "HL07/HL08 events and the watcher's alerts"
+if group "HL07/HL08 events and the watcher's alerts"; then
 mkrepo events JARVIS_HOST=headless JARVIS_STALL_MIN=60 JARVIS_BUSY_STALL_MIN=60
 J start >/dev/null 2>&1
 JARVIS_ROLE=worker JARVIS_BRIEF=handoffs/briefs/e-hook.md JARVIS_RUN=hl-00000000000000aa JARVIS_HEADLESS_EVENTS=1 J hook event working </dev/null
@@ -453,7 +459,6 @@ for s in e-nudge e-block e-silent e-quota e-prose e-crash e-perm e-oc; do spawn 
 for s in e-nudge e-block e-quota e-prose e-crash e-perm e-oc; do hwait "$(cat "$tmp/id-$s")" exited || bad "$s didn't exit"; done
 n=$(cat "$tmp/id-e-nudge"); bl=$(cat "$tmp/id-e-block"); si=$(cat "$tmp/id-e-silent"); q=$(cat "$tmp/id-e-quota")
 pr=$(cat "$tmp/id-e-prose"); cr=$(cat "$tmp/id-e-crash"); pe=$(cat "$tmp/id-e-perm"); oc=$(cat "$tmp/id-e-oc")
-sh_() { printf '%s' "$1" | cut -c1-8; }
 [ "$(events e-oc | awk '$1 == "stop"' | grep -c .) $(events e-oc | awk '$1 == "ended"' | grep -c .)" = "0 1" ] \
   && [ "$(J read "$oc" 30 2>/dev/null | grep -c '^\[step finished\]')" = 2 ]
 check "OpenCode: two step_finish records, no stop event; its exit is the one ended" $?
@@ -492,8 +497,9 @@ backdate "$n" ended 3700; tick >/dev/null; tick >/dev/null
 [ "$(events e-nudge | awk '$1 == "ended" {print $2}' | tr '\n' ' ')" = "1 2 " ] \
   && [ "$(events e-nudge | awk '$2 == 2' | awk '{print $3}' | sort -u)" = "$(hdesc "$n" .generation)" ]
 check "each invocation's events carry its own invocation and generation" $?
+fi
 
-echo "HL11 doctor, leftovers and merge"
+if group "HL11 doctor, leftovers and merge"; then
 mkrepo doc JARVIS_HOST=headless
 J start >/dev/null 2>&1
 mk d-exit codex gpt-5.6-sol high
@@ -519,6 +525,7 @@ check "doctor --apply: exited and orphaned left alone, vanished marked lost, fin
 osid=$(cat "handoffs/.jarvis/sessions/$orph")
 J close "$orph" >/dev/null 2>&1 && [ "$(hdesc "$orph" .cli.alive)" = false ] && ! ls "$JARVIS_HOME/headless-active/" | grep -q "\.$orph\."
 check "jarvis close ends the orphaned CLI and drops its cap index entry" $?
+[ -n "${s1:-}" ] || s1=$(sentinel unrelated)
 s2=$(sentinel claude --resume "$osid")   # the user resuming that conversation by hand, after the run closed
 mk d-mine codex gpt-5.6-sol high; mode d-mine child-hold
 mi=$(spawn d-mine) && until_ 100 kid_seen "$mi" d-mine.child
@@ -554,8 +561,9 @@ check "a double-forked child in its own session isn't recorded as the run's" $?
 J leftovers --stop >/dev/null 2>&1; J doctor --apply >/dev/null 2>&1; J close "$dt" >/dev/null 2>&1
 kid_alive d-det.detached && sent_alive "$s1" && sent_alive "$s2"
 check "leftovers --stop, doctor --apply and close leave it, an unrelated process and the user's resumed session alone" $?
+fi
 
-echo "HL12 the external lead and the background watcher"
+if group "HL12 the external lead and the background watcher"; then
 mkrepo lead JARVIS_HOST=headless JARVIS_WATCH_SEC=1 JARVIS_STALL_MIN=60
 out=$(JARVIS_ROLE=worker J start 2>&1); rc=$?
 [ $rc != 0 ] && printf '%s' "$out" | grep -q "a worker can't start as Jarvis"; check "a worker can't start as Jarvis" $?
@@ -612,9 +620,10 @@ check "an ack of an older batch is refused; both alerts are kept" $?
 t2=$(pending_tok)
 J watch --ack "$t2" 2>&1 | grep -q "acknowledged the alerts ($t2)" && [ ! -e handoffs/.jarvis/watch.pending ] && ! J status 2>/dev/null | grep -q 'alerts waiting for Jarvis'
 check "the ack of what status showed clears it" $?
+fi
 
 echo "HL14 nothing left running"
-sent_alive "$s1" && sent_alive "$s2" && sent_alive "$s3"; check "every unrelated sentinel survived the whole suite" $?
+r=0; for p in $(cut -d' ' -f1 "$tmp/sentinels" 2>/dev/null); do sent_alive "$p" || r=1; done; [ $r = 0 ]; check "every unrelated sentinel survived the whole suite" $?
 cleanup
 left=0
 for r in "$tmp"/r-*; do

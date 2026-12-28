@@ -19,6 +19,8 @@
 #                                    clamped to 2–4; 1 is sequential)
 #   SELFTEST_LOCK_WAIT=S eval/selftest.sh  give up after S seconds if another run holds
 #                                    the machine-wide lease (default: wait for it)
+# eval/installtest.sh, captest.sh and headlesstest.sh, run on their own, run their groups side by
+# side, and one group with --group <part of its name> (--list names them): eval/groups.sh.
 # Only one selftest runs at a time per machine, from any checkout: a second run prints
 # the holder's PID and waits. Run Homebrew bash and /bin/bash one after another.
 set -u
@@ -58,7 +60,7 @@ sections_for() {
   local f=${1#./} t=plugins/jarvis/skills/setup/templates
   case "$f" in
     site/*|docs/*|handoffs/*|README.md|CHANGELOG.md|CONTRIBUTING.md|LICENSE|AGENTS.md|CLAUDE.md|.gitignore|.github/*) ;;
-    eval/selftest.sh|eval/selftest-lib.sh|eval/headless_fakes.py|eval/hook-payloads/*) echo ALL ;;
+    eval/selftest.sh|eval/selftest-lib.sh|eval/groups.sh|eval/headless_fakes.py|eval/hook-payloads/*) echo ALL ;;
     eval/briefs/*|eval/terminals/*) printf '%s\n' fail-open 'request shape' masking ;;
     # run by hand or by CI, never from here
     eval/headless_py_test.py|eval/lessons/*|eval/models/*|eval/jarvis-model/*|eval/labels.json|eval/run.sh|eval/phase3-measure.sh|eval/vision-e2e.sh) ;;
@@ -519,6 +521,7 @@ children_until() {
     sleep 0.2
   done
 }
+export GROUP_JOBS=1   # eval/groups.sh: whole suites run side by side here, so each runs its groups in order
 suite() { # <section name> <script> <stem> [<the script's arguments>…]
   want "$1" || return 0
   child_names[$child_total]=$1
@@ -562,6 +565,7 @@ suite "watch wake delivery (eval/waketest.sh)" waketest.sh wake                 
 suite "tmux host (eval/selftest-tmux.sh)" selftest-tmux.sh tmux                                   # [20]
 suite "jarvis models (fake CLIs) (eval/selftest-models.sh)" selftest-models.sh models             # [15]
 suite "jarvis lock (eval/locktest.sh)" locktest.sh lock                                           # [10]
+suite "groups of a shell suite (eval/groupstest.sh)" groupstest.sh groups                        # [10]
 suite "bin/jarvis team mode (eval/selftest-team.sh)" selftest-team.sh team                        # [10]
 suite "machine load and selftest tmux (eval/machine_test.py)" machine_test.py machine             # [5]
 suite "rex host (fake rex) (eval/selftest-rex.sh)" selftest-rex.sh rex                            # [5]
