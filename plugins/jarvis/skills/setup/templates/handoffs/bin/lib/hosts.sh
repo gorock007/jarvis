@@ -104,6 +104,7 @@ worker_perms() { # auto | full; anything else is said and refused, before a work
 worker_cmd() { # $1 = agent
   local v p f=--dangerously-skip-permissions
   v=$(agent_cmd "$1") && p=$(worker_perms) || return 1
+  # shellcheck disable=SC2154 # JARVIS_BUILTIN_claude: lib/defaults.sh
   if [ "$1" = claude ] && [ "$p" = auto ] && [ "$v" = "$JARVIS_BUILTIN_claude" ]; then
     v="${v%%"$f"*}${JARVIS_WORKER_DENY:+--disallowedTools $(tmux_sq "$JARVIS_WORKER_DENY") }--permission-mode auto${v#*"$f"}"
   fi
