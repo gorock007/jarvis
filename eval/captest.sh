@@ -23,7 +23,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 tpl="$here/../plugins/jarvis/skills/setup/templates"
 tmp=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/jarvis-captest.XXXXXX")" && pwd -P)
 procs="$tmp/procs"
-trap 'for p in $(cat "$procs" 2>/dev/null); do kill "$p" 2>/dev/null; done; rm -rf "$tmp" 2>/dev/null || { sleep 1; rm -rf "$tmp"; }' EXIT  # again: a status's background job may still be writing there
+trap 'for p in $(cat "$procs" 2>/dev/null); do kill "$p" 2>/dev/null; done; rm -rf "$tmp"' EXIT
 fails=0
 ok() { echo "  ok    $1"; }
 bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
@@ -39,7 +39,7 @@ mkdir -p "$tmp/fake" "$CLAUDE_CONFIG_DIR/sessions" "$JARVIS_HOME" "$tmp/sshome/s
 # A fake agy, off PATH, so nothing here ever runs the host's agy; status and band refresh
 # it in the background only where a test asks. It is an agy older than 1.5.22: `usage
 # --json` fails, so each refresh falls back to `agy -p /quota`.
-export JARVIS_AGY_BIN="$tmp/agy/agy" JARVIS_AGY_QUOTA_REFRESH_MIN=0
+export JARVIS_AGY_BIN="$tmp/agy/agy" JARVIS_AGY_QUOTA_REFRESH_MIN=0 JARVIS_MODELS_REFRESH_H=0   # nor lists the host CLIs' models in the background
 cat > "$JARVIS_AGY_BIN" <<'EOT'
 #!/bin/sh
 echo "agy $*" >> "${JARVIS_AGY_BIN%/agy}/calls"
