@@ -111,15 +111,24 @@ claude_sessions() { # Jarvis (on Claude) plus every running Claude worker
 
 # lead_n, lead_who and the rest of the agent Jarvis runs on: lib/lead.sh
 
-open_finish_rewrite() { # $1 = temp file beside OPEN; replace its contents without replacing its mode
+# Every rewrite of OPEN goes to a temp file beside it, renamed over it: written in place it is
+# empty for a moment, and a command reading it then found no Jarvis and no workers.
+open_tmp() { # prints a new temp file beside OPEN, with OPEN's mode (mktemp's own is 0600)
+  local tmp; tmp=$(mktemp "${OPEN}.tmp.XXXXXX") || return 1
+  { [ ! -f "$OPEN" ] || cp -p "$OPEN" "$tmp"; } && printf '%s' "$tmp" || { rm -f "$tmp"; return 1; }
+}
+
+open_finish_rewrite() { # $1 = open_tmp's file, now holding the new text
   local tmp=$1 rc=0
-  cat "$tmp" > "$OPEN" || rc=$?
+  if [ -L "$OPEN" ]; then cat "$tmp" > "$OPEN" || rc=$?   # a link stays one: its target is written in place
+  elif [ -e "$OPEN" ] && [ ! -w "$OPEN" ]; then echo "$OPEN is read-only" >&2; rc=1   # a rename wouldn't ask
+  else mv -f "$tmp" "$OPEN" || rc=$?; fi
   rm -f "$tmp"
   return "$rc"
 }
 
 open_add_running() { # $1 = line
-  local tmp; tmp=$(mktemp "${OPEN}.tmp.XXXXXX") || return 1
+  local tmp; tmp=$(open_tmp) || return 1
   if awk -v line="$1" '{print} /^## Running workers/ && !done {print line; done=1}' "$OPEN" > "$tmp"; then
     open_finish_rewrite "$tmp"
   else
@@ -128,7 +137,7 @@ open_add_running() { # $1 = line
 }
 
 open_drop() { # drop list items that mention $1
-  local tmp; tmp=$(mktemp "${OPEN}.tmp.XXXXXX") || return 1
+  local tmp; tmp=$(open_tmp) || return 1
   if awk -v k="$1" '!(/^- / && index($0, k))' "$OPEN" > "$tmp"; then
     open_finish_rewrite "$tmp"
   else
@@ -137,7 +146,7 @@ open_drop() { # drop list items that mention $1
 }
 
 open_set() { # $1 = "Jarvis session" | "Usage band", $2 = value
-  local tmp; tmp=$(mktemp "${OPEN}.tmp.XXXXXX") || return 1
+  local tmp; tmp=$(open_tmp) || return 1
   if awk -v k="$1" -v v="$2" 'index($0, k ":") == 1 {print k ": " v; next} {print}' "$OPEN" > "$tmp"; then
     open_finish_rewrite "$tmp"
   else
