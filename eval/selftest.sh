@@ -15,12 +15,12 @@
 #   eval/selftest.sh --changed       --for each file git shows as changed or new (in a shared
 #                                    checkout that includes other workers' files: use --for)
 #                                    Add --list to either to see the sections and run nothing.
+#   eval/installtest.sh, captest.sh and headlesstest.sh, run on their own, run their groups side by
+#   side, and one group with --group <part of its name> (--list names them): eval/groups.sh.
 #   SELFTEST_JOBS=N eval/selftest.sh  child suites in parallel (default half the CPUs,
 #                                    clamped to 2–4; 1 is sequential)
 #   SELFTEST_LOCK_WAIT=S eval/selftest.sh  give up after S seconds if another run holds
 #                                    the machine-wide lease (default: wait for it)
-# eval/installtest.sh, captest.sh and headlesstest.sh, run on their own, run their groups side by
-# side, and one group with --group <part of its name> (--list names them): eval/groups.sh.
 # Only one selftest runs at a time per machine, from any checkout: a second run prints
 # the holder's PID and waits. Run Homebrew bash and /bin/bash one after another.
 set -u
@@ -60,10 +60,11 @@ sections_for() {
   local f=${1#./} t=plugins/jarvis/skills/setup/templates
   case "$f" in
     site/*|docs/*|handoffs/*|README.md|CHANGELOG.md|CONTRIBUTING.md|LICENSE|AGENTS.md|CLAUDE.md|.gitignore|.github/*) ;;
-    eval/selftest.sh|eval/selftest-lib.sh|eval/groups.sh|eval/headless_fakes.py|eval/hook-payloads/*) echo ALL ;;
+    eval/selftest.sh|eval/selftest-lib.sh|eval/headless_fakes.py|eval/hook-payloads/*) echo ALL ;;
     eval/briefs/*|eval/terminals/*) printf '%s\n' fail-open 'request shape' masking ;;
     # run by hand or by CI, never from here
     eval/headless_py_test.py|eval/lessons/*|eval/models/*|eval/jarvis-model/*|eval/labels.json|eval/run.sh|eval/phase3-measure.sh|eval/vision-e2e.sh) ;;
+    eval/groups.sh) echo ALL ;;
     eval/*test.sh|eval/selftest-*.sh|eval/*_test.py) echo "$f" ;;
     plugins/jarvis/install.sh) echo eval/installtest.sh ;;
     "$t"/handoffs/bin/jarvis-usage.py) echo eval/usagetest.sh ;;
