@@ -36,7 +36,7 @@ set -u
     row() { printf '%s\n' "$out" | grep -Eq "^  $1 +$2\$"; }
 
     out=$($J models 2>&1); rc=$?
-    [ $rc = 0 ] && for c in claude codex opencode agy; do printf '%s\n' "$out" | grep -q "^$c — " || exit 1; done; check "models: a section per installed CLI" $?
+    for c in claude codex opencode agy; do printf '%s\n' "$out" | grep -q "^$c — " || rc=1; done; check "models: a section per installed CLI" $rc
     printf '%s\n' "$out" | grep -qx 'claude — ids found in the installed Claude Code; nothing called' \
       && ! printf '%s\n' "$out" | grep -q 20250514 && ! printf '%s\n' "$out" | grep -q gpt-reserve; check "…claude's ids read from the program (dated ids aside), codex's hidden ones left out" $?
     row claude-opus-5-5 'top, workhorse' && row claude-sonnet-5-5 light && row claude-haiku-5-5 trivial \

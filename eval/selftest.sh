@@ -239,6 +239,13 @@ if want "caller env cleared"; then
   check "no JARVIS_ROLE/BRIEF/RUN, REX_BLOCK, TMUX, SUPERSET_* or an outer lock's JARVIS_LOCK_DIR reaches the tests" $?
 fi
 
+if want "checks read their own status"; then
+  echo "checks read their own status"
+  # check "… $(cmd) …" $? passes cmd's status, not the test's, so it can't fail: keep the status first (rc=$?)
+  n=$(grep -nE 'check "([^"]*[^"\\])?\$\([^(].*\$\?$' "$here"/*.sh "$here"/*/*.sh "$here"/*/*/*.sh); [ -z "$n" ]
+  check "no check runs a command in its name and then reads \$?${n:+: $(printf '%s\n' "$n" | cut -d: -f1,2 | tr '\n' ' ')}" $((${#n} > 0))
+fi
+
 if want "selftest --list and --filter"; then
   echo "selftest --list and --filter"
   mkdir -p "$tmp/st-tmp"

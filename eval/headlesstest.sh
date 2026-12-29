@@ -196,12 +196,12 @@ for a in claude codex opencode agy; do
     opencode) [ "$(call "$s" 1 '"\(.model) \(.effort) \(.resume)"')" = "opencode/big-pickle null false" ] ;;
     agy) [ "$(call "$s" 1 '"\(.model) \(.effort) \(.resume)"')" = "gemini-4-neon-high null false" ] ;;
   esac
+  check "$a: model and effort as the brief says (none for opencode, none beside agy's -high), no resume flag" $?
   if [ $a = claude ]; then
     [ "$(call "$s" 1 .permissions)" = auto ] && call "$s" 1 .deny | grep -q '^Bash(git commit \*),.*Bash(git stash \*)' \
       && call "$s" 1 .prompt | grep -q 'name it in your handoff'
     check "claude: auto mode, Jarvis's git commands denied, told to report a refusal" $?
   fi
-  check "$a: model and effort as the brief says (none for opencode, none beside agy's -high), no resume flag" $?
   [ "$(call "$s" 1 '"\(.cwd)|\(.stdin_null)"')" = "$(pwd -P)|true" ]; check "$a: runs in the checkout, stdin at EOF" $?
   [ "$(call "$s" 1 '.env | "\(.JARVIS_ROLE) \(.JARVIS_RUN) \(.JARVIS_BRIEF) \(.JARVIS_HEADLESS_EVENTS) \(.JARVIS_HEADLESS_INVOCATION) \(.FORCE_PROMPT_CACHING_5M)"')" \
     = "worker $id handoffs/briefs/$s.md 1 1 1" ] \
@@ -217,8 +217,8 @@ for a in claude codex opencode agy; do
   case "$p" in "You are a Jarvis worker. Read AGENTS.md, then do the task in handoffs/briefs/$s.md."*" Read this attached file first: $att") true ;; *) false ;; esac
   check "$a: the attachment's name, quotes, \$() and backticks and all, is one piece of the prompt" $?
   [ "$(events "$s" | awk '{print $1}' | tr '\n' ' ')" = "$( [ $a = opencode ] && echo 'working ended ' || echo 'working stop ended ')" ] \
-    && [ "$(events "$s" | awk -v g="$(call "$s" 1 .env.JARVIS_HEADLESS_GENERATION)" '$2 != 1 || $3 != g' | grep -c .)" = 0 ]
-  check "$a: events working, $( [ $a = opencode ] && echo 'no stop for its step_finish' || echo stop), ended, each with its invocation and generation" $?
+    && [ "$(events "$s" | awk -v g="$(call "$s" 1 .env.JARVIS_HEADLESS_GENERATION)" '$2 != 1 || $3 != g' | grep -c .)" = 0 ]; rc=$?
+  check "$a: events working, $( [ $a = opencode ] && echo 'no stop for its step_finish' || echo stop), ended, each with its invocation and generation" $rc
   J read "$id" 20 2>/dev/null | grep -q "^=== invocation 1 · $a/" && J read "$(printf '%s' "$id" | cut -c1-10)" 3 2>/dev/null | grep -q '· exited 0 ·'
   check "$a: jarvis read shows the invocation's boundaries and its exit (a short id works)" $?
 done

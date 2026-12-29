@@ -81,8 +81,8 @@ need tmux jq
       cmp -s "$tw/$m.out" "$tw/$m.want" \
         && [ "$(wc -l < "$tw/$m.pieces")" -gt 1 ] \
         && LC_ALL=C awk 'length($0) > 256 {bad = 1} END {exit bad}' "$tw/$m.pieces" \
-        && [ "$(grep -c '^key ' "$tw/log")" = 1 ] && [ "$(tail -n 1 "$tw/log")" = "key Enter" ]
-      check "send ($m, $(wc -c < "$tw/$m.want" | tr -d ' ') bytes) arrives whole and in order, in pieces of at most 256 bytes, then one Enter" $?
+        && [ "$(grep -c '^key ' "$tw/log")" = 1 ] && [ "$(tail -n 1 "$tw/log")" = "key Enter" ]; rc=$?
+      check "send ($m, $(wc -c < "$tw/$m.want" | tr -d ' ') bytes) arrives whole and in order, in pieces of at most 256 bytes, then one Enter" $rc
       tmux -L "$sock" kill-pane -t "$rp" 2>/dev/null
     done
     iconv -f UTF-8 -t UTF-8 < "$tw/wide.pieces" >/dev/null 2>&1   # a piece per line: a cut character is invalid there
