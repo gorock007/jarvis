@@ -345,7 +345,7 @@ $trust"
       if [ "$count" = 10 ]; then ok "fast fixtures: replayed all 10 live captures"; else bad "fast fixtures: expected 10 live captures, got $count"; fi
     )
 } | tee "$tmp/fastpath.out"
-n=$(grep -c '^  FAIL' "$tmp/fastpath.out"); fails=$((fails + n))
+body_done "$tmp/fastpath.out" "${PIPESTATUS[0]}"
 st_done
 exit # inside the group: bash never reads past it
 }

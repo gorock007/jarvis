@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Offline test of eval/groups.sh: a small suite of three groups, run each way a suite can be.
+# Offline test of what the shell suites share: eval/groups.sh, with a small suite of three
+# groups run each way a suite can be, and how eval/selftest-lib.sh ends a suite.
 #
 #   eval/groupstest.sh
 # shellcheck disable=SC2319 # `[ … ]; check "…" $?` reads the test's own status
@@ -56,6 +57,29 @@ out=$(TOY_DIE=1 GROUP_JOBS=3 toy); rc=$?
 i=0; while [ "$(npids)" -lt 3 ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
 kill "$p"; wait "$p"; rc=$?
 r=0; for q in $(cat "$tmp/pids"); do kill -0 "$q" 2>/dev/null && r=1; done; [ $rc = 143 ] && [ $r = 0 ]; check "TERM ends every group's process" $?
+
+echo "selftest-lib.sh"
+mkdir -p "$tmp/eval"; cp "$here/selftest-lib.sh" "$tmp/eval/"
+cat > "$tmp/eval/selftest-toy.sh" <<'EOT'
+set -u
+. "$(cd "$(dirname "$0")" && pwd)/selftest-lib.sh"
+(
+  ok a
+  case "${TOY:-}" in exit) exit 1 ;; unset) echo "$no_such_variable" ;; esac
+  [ "${TOY:-}" != fail ]; check b $?
+) | tee "$tmp/toy.out"
+body_done "$tmp/toy.out" "${PIPESTATUS[0]}"
+st_done
+EOT
+out=$("$BASH" "$tmp/eval/selftest-toy.sh" 2>&1); rc=$?
+[ $rc = 0 ] && [ "$(printf '%s\n' "$out" | tail -n 1)" = "selftest-toy: all passed" ]; check "a suite whose body reaches its end passes" $?
+out=$(TOY=fail "$BASH" "$tmp/eval/selftest-toy.sh" 2>&1); rc=$?
+[ $rc = 1 ] && [ "$(printf '%s\n' "$out" | tail -n 1)" = "selftest-toy: 1 failed" ]; check "…a failed check is counted once" $?
+for t in exit unset; do
+  out=$(TOY=$t "$BASH" "$tmp/eval/selftest-toy.sh" 2>&1); rc=$?
+  [ $rc = 1 ] && printf '%s\n' "$out" | grep -q '^  FAIL  stopped before its end' && [ "$(printf '%s\n' "$out" | tail -n 1)" = "selftest-toy: 1 failed" ]
+  check "…one that stops partway ($t) fails" $?
+done
 
 echo; [ "$fails" = 0 ] && echo "groupstest: all passed" || { echo "groupstest: $fails failed"; exit 1; }
 exit # inside the group: bash never reads past it

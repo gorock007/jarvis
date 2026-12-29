@@ -226,6 +226,12 @@ fails=0
 ok() { echo "  ok    $1"; }
 bad() { echo "  FAIL  $1"; fails=$((fails + 1)); echo "  FAIL  $1" >> "$tmp/failed"; }
 check() { if [ "$2" = 0 ]; then ok "$1"; else bad "$1"; fi; }
+# body_done <its output> <its status>: after a section's `( … ) | tee <out>`, count the checks that
+# failed in it. One that stopped partway prints no FAIL for the checks it never reached.
+body_done() {
+  [ "$2" = 0 ] || echo "  FAIL  stopped before its end (exit $2): the checks after the last one above never ran" | tee -a "$1"
+  fails=$((fails + $(grep -c '^  FAIL' "$1"))); grep '^  FAIL' "$1" >> "$tmp/failed"
+}
 
 if want "caller env cleared"; then
   echo "caller env cleared"
@@ -400,7 +406,7 @@ if want "merge filename safety"; then
     check "…exactly the listed files, the rename's both sides and the handoff" $?
     [ "$(git status --porcelain)" = '?? bystander.txt' ]; check "…and leaves the bystander alone, nothing else pending" $?
   ) | tee "$tmp/mf.out"
-  n=$(grep -c '^  FAIL' "$tmp/mf.out"); fails=$((fails + n)); grep '^  FAIL' "$tmp/mf.out" >> "$tmp/failed"
+  body_done "$tmp/mf.out" "${PIPESTATUS[0]}"
 fi
 
 # A helper of bin/jarvis, run on its own from the template's source: the OpenCode plugin's
@@ -426,7 +432,7 @@ if want "launch URL"; then
       [ "$got" = "$ROOT/$STATE/launch/opencode-events.js|function" ]
       check "opencode plugin URL: a checkout path with a space, #, ? and % loads the plugin file" $?
     ) | tee "$tmp/ocurl.out"
-    n=$(grep -c '^  FAIL' "$tmp/ocurl.out"); fails=$((fails + n)); grep '^  FAIL' "$tmp/ocurl.out" >> "$tmp/failed"
+    body_done "$tmp/ocurl.out" "${PIPESTATUS[0]}"
   else
     echo "  (plugin URL check skipped: no node)"
   fi
@@ -438,7 +444,7 @@ if want "launch URL"; then
       && [ "$(url_path "/a${lf}b")" = "/a%0Ab" ] && [ "$(url_path "/a b#c?d%e")" = "/a%20b%23c%3Fd%25e" ]
     check "url_path: a tab, CR and LF are percent-encoded, % first (no %25 of the new %0A)" $?
   ) | tee "$tmp/up.out"
-  n=$(grep -c '^  FAIL' "$tmp/up.out"); fails=$((fails + n)); grep '^  FAIL' "$tmp/up.out" >> "$tmp/failed"
+  body_done "$tmp/up.out" "${PIPESTATUS[0]}"
 fi
 
 # bin/jarvis sources lib/ from beside its real file: called through symlinks that live
@@ -481,7 +487,7 @@ if want "lib/ beside bin/jarvis"; then
     err=$(echo '{"prompt":"hi"}' | "$BASH" handoffs/bin/jarvis hook prompt 2>&1 >/dev/null); rc=$?
     [ $rc = 1 ] && printf '%s' "$err" | grep -q 're-run jarvis:setup$'; check "no lib/: hook prompt exits 1, the message on stderr" $?
   ) | tee "$tmp/lib.out"
-  n=$(grep -c '^  FAIL' "$tmp/lib.out"); fails=$((fails + n)); grep '^  FAIL' "$tmp/lib.out" >> "$tmp/failed"
+  body_done "$tmp/lib.out" "${PIPESTATUS[0]}"
 fi
 
 if want "brief template"; then
@@ -581,7 +587,7 @@ suite "watch wake delivery (eval/waketest.sh)" waketest.sh wake                 
 suite "tmux host (eval/selftest-tmux.sh)" selftest-tmux.sh tmux                                   # [20]
 suite "jarvis models (fake CLIs) (eval/selftest-models.sh)" selftest-models.sh models             # [15]
 suite "jarvis lock (eval/locktest.sh)" locktest.sh lock                                           # [10]
-suite "groups of a shell suite (eval/groupstest.sh)" groupstest.sh groups                        # [10]
+suite "what the shell suites share (eval/groupstest.sh)" groupstest.sh groups                        # [10]
 suite "bin/jarvis team mode (eval/selftest-team.sh)" selftest-team.sh team                        # [10]
 suite "rex host (fake rex) (eval/selftest-rex.sh)" selftest-rex.sh rex                            # [5]
 suite "jarvis usage (eval/usagetest.sh)" usagetest.sh usage                                       # [5]

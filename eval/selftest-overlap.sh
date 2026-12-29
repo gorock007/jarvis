@@ -146,7 +146,7 @@ worktree: yes/' handoffs/briefs/ovn.md; rm -f handoffs/briefs/ovn.md.bak
     [ $rc = 1 ] && printf '%s' "$out" | grep -q "can't take the spawn lease of this checkout in /dev/null/locks (exit [0-9]*): spawn refused" && ! grep -q 'agents create' "$FAKE_LOG"
     check "…a lease that can't be taken still says so" $?
   ) | tee "$tmp/ov.out"
-  n=$(grep -c '^  FAIL' "$tmp/ov.out"); fails=$((fails + n))
+  body_done "$tmp/ov.out" "${PIPESTATUS[0]}"
 st_done
 exit # inside the group: bash never reads past it
 }

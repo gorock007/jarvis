@@ -286,7 +286,7 @@ need jq
     $J merge handoffs/h7.md --no-push >/dev/null 2>&1; check "merge takes a handoff that lists itself" $?
     git show --name-only --format= HEAD | grep -qx 'handoffs/merged/h7.md' && [ ! -e handoffs/h7.md ]; check "…and commits it at its merged path only" $?
   ) | tee "$tmp/jarvis.out"
-  n=$(grep -c '^  FAIL' "$tmp/jarvis.out"); fails=$((fails + n))
+  body_done "$tmp/jarvis.out" "${PIPESTATUS[0]}"
 st_done
 exit # inside the group: bash never reads past it
 }

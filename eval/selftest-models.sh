@@ -115,7 +115,7 @@ gone: codex gpt-6.1-terra — still mapped to light in jarvis.conf; accept a rep
     JARVIS_MODELS_REFRESH_H=24 $J status >/dev/null 2>&1; check "status still exits 0 with a broken models.seen and failing CLIs" $?
     i=0; while [ $i -lt 50 ] && [ -d handoffs/.jarvis/models.lock ]; do sleep 0.2; i=$((i + 1)); done
   ) | tee "$tmp/models.out"
-  n=$(grep -c '^  FAIL' "$tmp/models.out"); fails=$((fails + n))
+  body_done "$tmp/models.out" "${PIPESTATUS[0]}"
 st_done
 exit # inside the group: bash never reads past it
 }

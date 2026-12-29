@@ -41,6 +41,14 @@ need() {
     command -v "$t" >/dev/null 2>&1 || { echo "$st_name: skipped ($t not installed)"; echo "$st_name: all passed"; exit 0; }
   done
 }
+# body_done <its output> <its status>: after a suite's `( … ) | tee <out>`, count the checks that
+# failed in it. One that stopped partway (a failed cd, an unbound variable) prints no FAIL for
+# the checks it never reached: its status says so, so a body ends on a command that succeeds.
+body_done() {
+  [ "$2" = 0 ] || stopped "$2" | tee -a "$1"
+  fails=$((fails + $(grep -c '^  FAIL' "$1")))
+}
+stopped() { echo "  FAIL  stopped before its end (exit $1): the checks after the last one above never ran"; }
 st_done() { echo; [ "$fails" = 0 ] && echo "$st_name: all passed" || { echo "$st_name: $fails failed"; exit 1; }; }
 
 # The fake `superset` the bin/jarvis suites and spawn overlap drive

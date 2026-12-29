@@ -85,7 +85,7 @@ need tmux jq
       check "send ($m, $(wc -c < "$tw/$m.want" | tr -d ' ') bytes) arrives whole and in order, in pieces of at most 256 bytes, then one Enter" $?
       tmux -L "$sock" kill-pane -t "$rp" 2>/dev/null
     done
-    while IFS= read -r p; do printf '%s' "$p" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || exit 1; done < "$tw/wide.pieces"
+    iconv -f UTF-8 -t UTF-8 < "$tw/wide.pieces" >/dev/null 2>&1   # a piece per line: a cut character is invalid there
     check "…and multibyte text with no spaces is cut between characters" $?
     rm -f "$tw/log" "$tw/log.n"; rp=$(rawpane "$tw/fail.out"); sleep 0.5
     err=$(TW_FAIL_AT=2 TL send "$rp" "$long" 2>&1 >/dev/null); rc=$?
@@ -271,7 +271,7 @@ EOF
     rc=$?; check "…its hooks reach jarvis hook event with agy's payloads: working once a turn, stop, then ended; no effort beside -high" $rc
     [ $rc = 0 ] || { [ -n "$ta" ] && T read "$ta" 40 | sed 's/^/        | /'; echo "        events: $(evs 2026-10-20-1200-ta)"; grep '^agy()' handoffs/.jarvis/launch/ta.sh | sed 's/^/        launch: /'; }
   ) | tee "$tmp/tmux.out"
-  n=$(grep -c '^  FAIL' "$tmp/tmux.out"); fails=$((fails + n))
+  body_done "$tmp/tmux.out" "${PIPESTATUS[0]}"
 st_done
 exit # inside the group: bash never reads past it
 }

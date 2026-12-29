@@ -207,7 +207,7 @@ sb_env
       ev_setup claude; ev_at 30 working; ev_handoff handoffs/briefs/ev.md.old; ev_at 0 ended; ev_tick; ev_woke 'ended without a handoff'; check "…while another brief's (ev.md.old) doesn't" $?
     )
 } | tee "$tmp/events.out"
-n=$(grep -c '^  FAIL' "$tmp/events.out"); fails=$((fails + n))
+body_done "$tmp/events.out" "${PIPESTATUS[0]}"
 st_done
 exit # inside the group: bash never reads past it
 }

@@ -101,7 +101,7 @@ export CLAUDE_CONFIG_DIR="$tmp/cc" JARVIS_LOCK_DIR="$tmp/locks" FAKE_OPEN=jarvis
       grep -q '"kind":"stop"' handoffs/.jarvis/events/t1.jsonl 2>/dev/null; check "team: a worker's JARVIS_ROLE=worker survives the conf's JARVIS_ROLE (its hook event lands)" $?
     )
 } | tee "$tmp/team.out"
-n=$(grep -c '^  FAIL' "$tmp/team.out"); fails=$((fails + n))
+body_done "$tmp/team.out" "${PIPESTATUS[0]}"
 st_done
 exit # inside the group: bash never reads past it
 }
