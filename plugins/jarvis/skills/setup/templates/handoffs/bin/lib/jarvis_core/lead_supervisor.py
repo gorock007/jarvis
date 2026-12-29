@@ -667,7 +667,8 @@ def replace_session_row(state, open_path, expect, new, _between=None):
     descriptor the file was read from, right after it is checked again (the same inode
     at the path, size, mtime and bytes): only an append landing in the two syscalls
     between that check and the write (pwrite, then ftruncate) can still be lost, until
-    every writer of OPEN takes the lock."""
+    every writer of OPEN takes the lock. The other writers rename a new file over the
+    path: one that does so in that window leaves this write in the old file, a Conflict."""
     if "\n" in new or "\r" in new:
         raise lead_state.StateError("a session row is one line")
     with lead_state.OwnerLock(state):
@@ -697,6 +698,9 @@ def replace_session_row(state, open_path, expect, new, _between=None):
             except OSError:
                 with_suppress(_write_all, fd, data, len(out))  # put the old text back as far as it goes
                 raise
+            at = os.stat(open_path)
+            if (at.st_dev, at.st_ino) != (st.st_dev, st.st_ino):
+                raise lead_state.Conflict("OPEN was replaced while its session row was written")
         finally:
             os.close(fd)
     return hashlib.sha256(data).hexdigest(), hashlib.sha256(out).hexdigest()

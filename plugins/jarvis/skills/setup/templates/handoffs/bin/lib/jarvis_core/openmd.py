@@ -50,12 +50,12 @@ def running_lines(path):
 
 
 def drop(path, needle):
-    """open_drop: the "- " items that mention needle go; the file keeps its inode and mode.
+    """open_drop: the "- " items that mention needle go; the file keeps its mode.
     False when there is no file to rewrite (nothing changed), as open_drop's failed awk."""
     try:
         lines = textio.read_lines(path)
     except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
         return False
     keep = [line for line in lines if not (needle and line.startswith("- ") and needle in line)]
-    fsutil.rewrite_in_place(path, textio.join_lines(keep))
+    fsutil.rewrite(path, textio.join_lines(keep))
     return True

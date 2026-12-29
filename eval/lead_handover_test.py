@@ -1921,6 +1921,16 @@ class OpenRowTest(Temp):
             lead_supervisor.replace_session_row(self.state, self.open, "jt-1 · agy/gemini-4-neon-high", "jt-1 · claude/y",
                                                 _between=rewrite)
         self.assertEqual(Path(self.open).read_bytes(), before)
+
+        write_all = lead_supervisor._write_all
+
+        def replaced(fd, data, old_len):  # another writer's rename, after the last check
+            self.write(self.open + ".new", before.decode())
+            os.replace(self.open + ".new", self.open)
+            write_all(fd, data, old_len)
+        with unittest.mock.patch.object(lead_supervisor, "_write_all", replaced), self.assertRaises(Conflict):
+            lead_supervisor.replace_session_row(self.state, self.open, "jt-1 · agy/gemini-4-neon-high", "jt-1 · claude/y")
+        self.assertEqual(Path(self.open).read_bytes(), before)
         short = "jt-1 · a/b"
         lead_supervisor.replace_session_row(self.state, self.open, "jt-1 · agy/gemini-4-neon-high", short)
         self.assertEqual(Path(self.open).read_bytes(), before.replace(b"jt-1 \xc2\xb7 agy/gemini-4-neon-high", short.encode()),

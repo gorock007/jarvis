@@ -107,18 +107,43 @@ class FsutilTest(Temp):
         self.assertEqual(stat.S_IMODE(os.stat(f).st_mode), 0o600)
         self.assertEqual(os.listdir(self.tmp), ["rec"])
 
-    def test_rewrite_in_place_keeps_inode_and_mode(self):
-        f = self.path("OPEN.md")
-        with open(f, "w") as fh:
-            fh.write("old\n")
-        os.chmod(f, 0o644)
-        ino = os.stat(f).st_ino
-        fsutil.rewrite_in_place(f, "new — text\n")
-        st = os.stat(f)
-        self.assertEqual((st.st_ino, stat.S_IMODE(st.st_mode)), (ino, 0o644))
-        with open(f, encoding="utf-8") as fh:
-            self.assertEqual(fh.read(), "new — text\n")
-        self.assertEqual(os.listdir(self.tmp), ["OPEN.md"])
+    def test_rewrite_is_never_seen_half_done(self):
+        """By both writers, fsutil.rewrite and core.sh's: who has the file open keeps the whole old text."""
+        old = "Jarvis session: old\n"
+        for how in ("python", "bash"):
+            with self.subTest(how):
+                f = self.path("OPEN.%s.md" % how)
+                write(f, old)
+                os.chmod(f, 0o640)
+
+                def change(path=f):
+                    if how == "python":
+                        return fsutil.rewrite(path, "Jarvis session: new — text\n")
+                    return bash_fn('OPEN=$1; open_set "Jarvis session" "new — text" 2>/dev/null || echo refused', path)
+                with open(f, encoding="utf-8") as reader:
+                    change()
+                    self.assertEqual(reader.read(), old)
+                self.assertEqual(stat.S_IMODE(os.stat(f).st_mode), 0o640)
+                with open(f, encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), "Jarvis session: new — text\n")
+                write(f, old)
+                link = self.path("link.%s.md" % how)
+                os.symlink(f, link)
+                change(link)
+                self.assertTrue(os.path.islink(link), "a link stays a link")
+                with open(f, encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), "Jarvis session: new — text\n")
+                write(f, old)
+                os.chmod(f, 0o440)
+                if os.getuid():  # root writes a read-only file
+                    if how == "python":
+                        with self.assertRaises(PermissionError):
+                            change()
+                    else:
+                        change()
+                    with open(f, encoding="utf-8") as fh:
+                        self.assertEqual(fh.read(), old, "a read-only file is left alone")
+        self.assertEqual([n for n in os.listdir(self.tmp) if ".tmp." in n], [])
 
     def test_append_line(self):
         f = self.path("log")
@@ -899,7 +924,7 @@ class ModelsBinTest(Temp):
         self.write_conf("JARVIS_MAX_CLAUDE=3")
         with open(os.path.join(self.repo, "handoffs/jarvis.local.conf"), "w") as fh:
             fh.write("  JARVIS_TIER_light_agy=mine\n")
-        ino = os.stat(self.conf).st_ino
+        os.chmod(self.conf, 0o640)
         rc, out, err = self.jarvis("models", "accept", "agy", "gemini-5-neon-high", "--tier=top,light")
         self.assertEqual(rc, 0, err)
         self.assertEqual(out, "JARVIS_TIER_top_agy=gemini-5-neon-high in handoffs/jarvis.conf\n"
@@ -908,7 +933,7 @@ class ModelsBinTest(Temp):
                               "note: handoffs/jarvis.local.conf sets JARVIS_TIER_light_agy too, and wins for whoever uses it\n")
         self.assertEqual(self.read_conf(), "JARVIS_MAX_CLAUDE=3\nJARVIS_TIER_top_agy=gemini-5-neon-high\n"
                                            "JARVIS_TIER_light_agy=gemini-5-neon-high\n")
-        self.assertEqual(os.stat(self.conf).st_ino, ino, "jarvis.conf is rewritten in place")
+        self.assertEqual(stat.S_IMODE(os.stat(self.conf).st_mode), 0o640, "jarvis.conf keeps its mode")
 
     def test_accept_refusals_leave_conf(self):
         self.write_conf(self.BASE)
@@ -1103,7 +1128,6 @@ class OpenmdDropTest(Temp):
         for p in (f, g):
             write(p, self.TEXT)
         os.chmod(f, 0o640)
-        ino = os.stat(f).st_ino
         self.assertTrue(openmd.drop(f, "handoffs/briefs/a.md"))
         self.assertTrue(openmd.drop(f, "a.md"))
         bash_fn('OPEN=$1; open_drop handoffs/briefs/a.md && open_drop a.md', g)
@@ -1113,7 +1137,7 @@ class OpenmdDropTest(Temp):
             self.assertEqual(fh.read(), "# Open\n\n## Running workers\n- now · codex/y high · term t2 · handoffs/briefs/b.md · b\n"
                              "## To-do\n  - handoffs/briefs/a.md (an indented item stays)\nprose naming handoffs/briefs/a.md stays\n")
         st = os.stat(f)
-        self.assertEqual((st.st_ino, stat.S_IMODE(st.st_mode)), (ino, 0o640))
+        self.assertEqual(stat.S_IMODE(st.st_mode), 0o640)
         self.assertEqual(sorted(os.listdir(self.tmp)), ["OPEN.bash.md", "OPEN.md"])
         self.assertFalse(openmd.drop(self.path("none.md"), "x"))
         self.assertFalse(os.path.exists(self.path("none.md")))

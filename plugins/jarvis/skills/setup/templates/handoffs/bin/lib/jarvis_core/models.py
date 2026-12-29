@@ -488,7 +488,7 @@ def accept(ctx, args):
     for t in ts:
         key = "JARVIS_TIER_%s_%s" % (t, c)
         old = ctx.config.raw(key, "")
-        fsutil.rewrite_in_place(conf, set_key(textio.read_text(conf), key, m))
+        fsutil.rewrite(conf, set_key(textio.read_text(conf), key, m))
         print("%s=%s in %s%s" % (key, m, CONF_REL, " (was %s)" % old if old else ""))
         sys.stdout.flush()
         for rel, path in (("handoffs/jarvis.local.conf", os.path.join(ctx.handoffs, "jarvis.local.conf")),
