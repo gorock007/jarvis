@@ -31,12 +31,12 @@ Subcommands. Each prints one JSON object on stdout ({"ok": true, ...} or {"ok": 
 which prints nothing.
 
   prepare  --root R --agent A --brief B [--model M] [--effort E] [--settings F] [--permissions auto|full] [--deny RULES]
-           (--prompt TEXT | --prompt-file F) [--attach PATH]...
+           --prompt TEXT [--attach PATH]...
            A new run and its invocation 1, prepared but not started: a detached supervisor
            waits for activate. → run, invocation, generation, session (Claude's allocated UUID,
            else null), supervisor_pid, supervisor_start, scratch, log, command (argv with the
            prompt shown as <prompt>).
-  prepare  --root R --run ID (--prompt TEXT | --prompt-file F) [--settings F] [--permissions auto|full] [--deny RULES]
+  prepare  --root R --run ID --prompt TEXT [--settings F] [--permissions auto|full] [--deny RULES]
            [--agent/--model/--effort, which must equal the run's]
            Resume: invocation N+1 of an exited or interrupted run, same conversation.
            Refused busy (3) while a supervisor/CLI lives or another invocation is starting;
@@ -589,7 +589,7 @@ def tm_activity(kind):
     return ("tm", {"event": "claude.activity", "activity": {"kind": kind, "evidence_at_ms": int(time.time() * 1000)}})
 
 
-def tm_limit(st, text="", status=None, code=None, native=None):
+def tm_limit(text="", status=None, code=None, native=None):
     """One observation per error event; native request identity lets readers dedup.
     The text is only searched for allowlisted codes, never sent to telemetry."""
     low = str(text or "").lower()
@@ -766,7 +766,7 @@ def normalize_claude(rec, st):
             acts.append(diag(st, "error", "assistant", rec.get("error")))
             code = {"rate_limit": "RATE_LIMITED", "billing_error": "credits_exhausted"}.get(
                 rec["error"] if isinstance(rec["error"], str) else None)
-            acts += tm_limit(st, rec.get("error"), code=code, native=rec)
+            acts += tm_limit(rec.get("error"), code=code, native=rec)
         acts += tm_model(st, msg.get("model"), msg.get("provider"))
         t = time.monotonic()
         if t - st.get("tm_activity", -TM_ACTIVITY_SEC) >= TM_ACTIVITY_SEC:
@@ -800,7 +800,7 @@ def normalize_claude(rec, st):
             st["cost"] = rec["total_cost_usd"]
         acts += [tm_turn("stop"), tm_activity("completion")]
         acts += tm_usage(rec.get("usage"), "invocation", "cumulative", usd=rec.get("total_cost_usd"))
-        acts += tm_limit(st, st["error"], native=rec) if failed else tm_success(st, rec)
+        acts += tm_limit(st["error"], native=rec) if failed else tm_success(st, rec)
         text = rec.get("result") if isinstance(rec.get("result"), str) else ""
         acts.append(("log", "[result] %s" % (st["status"] or "?")))
         acts.append(("stop", text or st["last_text"]))
@@ -849,11 +849,11 @@ def normalize_codex(rec, st):
         st["error"] = one_line(err.get("message") or "turn failed", 500)
         acts.append(diag(st, "error", "turn.failed", st["error"]))
         st["tm_turns"] = st.get("tm_turns", 0) + 1
-        return acts + [tm_turn("stop")] + tm_limit(st, st["error"], native=rec)
+        return acts + [tm_turn("stop")] + tm_limit(st["error"], native=rec)
     if typ == "error":
         st["error"] = one_line(rec.get("message") or "error", 500)
         acts.append(diag(st, "error", "error", st["error"]))
-        return acts + tm_limit(st, st["error"], native=rec)
+        return acts + tm_limit(st["error"], native=rec)
     if typ == "turn.started":
         return [tm_turn("working")]
     st["unknown"] += 1
@@ -890,7 +890,7 @@ def normalize_opencode(rec, st):
         acts.append(diag(st, "error", "error", st["error"]))
         code = data.get("statusCode")
         if code == 429:
-            acts += tm_limit(st, data.get("message"), 429, native=rec)
+            acts += tm_limit(data.get("message"), 429, native=rec)
     else:
         st["unknown"] += 1
     return acts
@@ -946,7 +946,7 @@ def normalize_agy(rec, st):
             st["usage"] = [u]           # cumulative: the last one stands, never a sum
         acts += [tm_turn("stop")] + tm_usage(u, "invocation", "cumulative")
         failed = bool(err) or str(st["status"]).lower() in ("error", "failed", "failure")
-        acts += tm_limit(st, st["error"], native=rec) if failed else tm_success(st, r, rec)
+        acts += tm_limit(st["error"], native=rec) if failed else tm_success(st, r, rec)
         resp = r.get("response") if isinstance(r.get("response"), str) else ""
         acts.append(("log", "[result] %s" % st["status"]))
         acts.append(("stop", resp or st["last_text"]))
@@ -954,7 +954,7 @@ def normalize_agy(rec, st):
     if typ == "error":
         st["error"] = one_line(rec.get("message") or rec.get("error") or "error", 500)
         acts.append(diag(st, "error", "error", st["error"]))
-        return acts + tm_limit(st, st["error"], native=rec)
+        return acts + tm_limit(st["error"], native=rec)
     st["unknown"] += 1
     return acts
 
@@ -1030,16 +1030,9 @@ def render_stdout(line, cut, st):
 # ---------------------------------------------------------------- prepare / activate / abort
 
 def read_prompt(a):
-    if a.prompt_file:
-        try:
-            with open(a.prompt_file, "rb") as f:
-                p = f.read().decode("utf-8")
-        except (OSError, UnicodeDecodeError) as e:
-            raise Fail(EX_INVALID, "can't read --prompt-file: %s" % e)
-    elif a.prompt is not None:
-        p = a.prompt
-    else:
-        raise Fail(EX_INVALID, "prepare needs --prompt or --prompt-file")
+    if a.prompt is None:
+        raise Fail(EX_INVALID, "prepare needs --prompt")
+    p = a.prompt
     if not p.strip() or "\x00" in p:
         raise Fail(EX_INVALID, "empty prompt or NUL in it")
     for att in a.attach or []:
@@ -1464,7 +1457,6 @@ class Supervisor(object):
             self.emit_acts([warn(st, "no native session id recorded: resume unavailable")])
         self.clock(False)
         phase = None
-        status = "supervisor_stopped" if rc is None else "exited"
         try:
             lk = lifecycle_lock(run.dir, timeout=10)
             lk.__enter__()
@@ -1480,8 +1472,7 @@ class Supervisor(object):
                 c.update(ended=now(), exit_code=code, signal=sig, native_session=session, session_error=session_error)
                 run.save(c)
                 phase = c["phase"]
-            if rc is not None:
-                status = "interrupted" if phase == "interrupted" else "exited"
+            status = "supervisor_stopped" if rc is None else "interrupted" if phase == "interrupted" else "exited"
             atomic_json(self.p("result.json"), {
                 "schema": SCHEMA, "run": run.id, "invocation": self.n, "generation": self.gen, "status": status,
                 "exit_code": code, "signal": sig, "result_recognized": st["result"], "native_status": st["status"],
@@ -1618,6 +1609,20 @@ def env_num(name, default):
         return float(default)
 
 
+def stop_procs(a, procs, protect):
+    """TERM, wait the grace, then KILL what survives when reap is on. → (still alive, signals, reap)"""
+    grace = a.grace if a.grace is not None else env_num("JARVIS_STOP_GRACE", 10)
+    reap = a.reap if a.reap is not None else int(env_num("JARVIS_REAP", 1))
+    audit = [(p["pid"], "TERM", signal_verified(p["pid"], p["start"], p["uid"], signal.SIGTERM, protect))
+             for p in procs]
+    left = wait_gone(procs, grace)
+    if left and reap:
+        audit += [(p["pid"], "KILL", signal_verified(p["pid"], p["start"], p["uid"], signal.SIGKILL, protect))
+                  for p in left]
+        left = wait_gone(left, 3)
+    return left, audit, reap
+
+
 def close_run(a):
     run = Run(a.root, a.run)
     with lifecycle_lock(run.dir):
@@ -1629,8 +1634,6 @@ def close_run(a):
             cur.update(phase="closing", closing_since=now(), phase_before_close=cur["phase"])
             run.save(cur)
     protect = ancestors()
-    grace = a.grace if a.grace is not None else env_num("JARVIS_STOP_GRACE", 10)
-    reap = a.reap if a.reap is not None else int(env_num("JARVIS_REAP", 1))
     table = ps_table(strict=True)
     procs = live(owned_procs(run, table), table)
     keep = set(a.keep or [])       # descendants a handoff declared under "Processes left running"; never the CLI
@@ -1638,14 +1641,7 @@ def close_run(a):
     procs = [p for p in procs if p not in kept]
     order = sorted([p for p in procs if p["role"] == "descendant"], key=lambda p: -p["depth"]) \
         + [p for p in procs if p["role"] == "cli"] + [p for p in procs if p["role"] == "supervisor"]
-    audit = []
-    for p in order:
-        audit.append((p["pid"], "TERM", signal_verified(p["pid"], p["start"], p["uid"], signal.SIGTERM, protect)))
-    left = wait_gone(order, grace)
-    if left and reap:
-        for p in left:
-            audit.append((p["pid"], "KILL", signal_verified(p["pid"], p["start"], p["uid"], signal.SIGKILL, protect)))
-        left = wait_gone(left, 3)
+    left, audit, reap = stop_procs(a, order, protect)
     left = left or live(order, ps_table(strict=True))   # wait_gone can't tell gone from a ps that failed
     if left:
         run.log("=== close: %d owned process(es) still running: %s ===" % (
@@ -1814,21 +1810,13 @@ def job_stop(a):
     o = job_owner(root, a.job)
     d = os.path.join(root, "handoffs", ".jarvis", "jobs", a.job)
     protect = ancestors()
-    grace = a.grace if a.grace is not None else env_num("JARVIS_STOP_GRACE", 10)
-    reap = a.reap if a.reap is not None else int(env_num("JARVIS_REAP", 1))
     table = ps_table(strict=True)
     head = {"pid": int(o["pid"]), "start": o["start"], "uid": int(o["uid"])}
     known = snapshot_owned(head, {}, table)
     procs = sorted([dict(e, role="descendant") for e in known.values() if e["alive"]], key=lambda e: -e["depth"])
     if same_process(head["pid"], head["start"], head["uid"]):
         procs.append(dict(head, role="job"))
-    audit = [(p["pid"], "TERM", signal_verified(p["pid"], p["start"], p["uid"], signal.SIGTERM, protect))
-             for p in procs]
-    left = wait_gone(procs, grace)
-    if left and reap:
-        audit += [(p["pid"], "KILL", signal_verified(p["pid"], p["start"], p["uid"], signal.SIGKILL, protect))
-                  for p in left]
-        left = wait_gone(left, 3)
+    left, audit, _ = stop_procs(a, procs, protect)
     left = left or live(procs, ps_table(strict=True))
     if left:
         out({"ok": False, "error": "failed", "job": a.job, "remaining": [brief_proc(p) for p in left],
@@ -1874,7 +1862,6 @@ def parser():
     p.add_argument("--permissions", choices=("auto", "full"), default="auto")   # a Claude worker's; the others ignore both
     p.add_argument("--deny")
     p.add_argument("--prompt")
-    p.add_argument("--prompt-file")
     p.add_argument("--attach", action="append")
     for name, fn in (("activate", activate), ("abort", abort)):
         p = cmd(name, fn)

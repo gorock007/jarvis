@@ -917,6 +917,16 @@ class Live(unittest.TestCase):
         self.cli("job-start", "--name", "../x", "--command", "true", code=2)
         self.assertEqual(stat.S_IMODE(Path(j["log"]).stat().st_mode), 0o600)
 
+    def test_job_stop_kills_what_ignores_term_only_when_reaping(self):
+        j = self.cli("job-start", "--name", "stubborn", "--command", "trap '' TERM; echo started; sleep 30 & wait")
+        wait_until(lambda: "started" in Path(j["log"]).read_text(), 10, "job output")
+        r = self.cli("job-stop", "--job", j["job"], "--grace", "0.5", "--reap", "0", code=1)
+        self.assertEqual({s[1] for s in r["signals"]}, {"TERM"})
+        self.assertTrue(hl.same_process(j["pid"], j["start"], os.getuid()))
+        r = self.cli("job-stop", "--job", j["job"], "--grace", "0.5", "--reap", "1")
+        self.assertIn(("KILL", "sent"), {(s[1], s[2]) for s in r["signals"]})
+        self.assertFalse(hl.same_process(j["pid"], j["start"], os.getuid()))
+
 
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I left it off
