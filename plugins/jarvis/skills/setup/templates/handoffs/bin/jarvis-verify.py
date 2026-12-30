@@ -965,6 +965,7 @@ class Verify:
         env = self.check_env()
         names = sorted(set(a.reuse_env.split()) | set(KEY_ENV) | {k for k in env if k.startswith("LC_")})
         u = os.uname()
+        lib = runner_lib(a.runner)
         m = {
             "schema": KEY_SCHEMA, "head": self.head, "tree": self.tree_id, "baseline": self.baseline,
             "sources": [[s["path"], s["mode"], s["sha"]] for s in self.snaps],
@@ -973,8 +974,8 @@ class Verify:
             "blocks": [[b["n"], b["class"], b["timeout"], b["reuse"], b["body"]] for b in self.blocks],
             "inputs": self.inputs, "copies": self.copies, "dependencies": self.dep_digests,
             "runner": fsha(a.runner),
-            "runner_lib": [[n, fsha(os.path.join(runner_lib(a.runner), n))]
-                           for n in sorted(os.listdir(runner_lib(a.runner)))] if os.path.isdir(runner_lib(a.runner)) else None,
+            "runner_lib": sorted([os.path.relpath(os.path.join(d, n), lib), fsha(os.path.join(d, n))]
+                                 for d, _, files in os.walk(lib) for n in files if not n.endswith(".pyc")),
             "helper": fsha(os.path.abspath(__file__)), "lock_helper": fsha(self.lock_pl),
             "shim": self.shim, "classes": self.class_specs, "lock_wait": a.lock_wait, "grace": a.grace,
             "bash": [os.path.realpath(a.bash), self.result.get("bash_version", "")],

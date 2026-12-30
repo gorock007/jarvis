@@ -537,6 +537,9 @@ check "a reuse=never block: never reused" $?
 VR handoffs/hA.md >/dev/null 2>&1; out=$(VR handoffs/hA.md 2>&1)
 [ $? = 0 ] && printf '%s' "$out" | grep -q '^verify: reused pass from' && printf '%s' "$out" | grep -q 'no run record'
 check "a standalone handoff's pass is reused too" $?
+cp handoffs/bin/lib/jarvis_core/textio.py "$tmp/textio.py"; echo '# changed' >> handoffs/bin/lib/jarvis_core/textio.py
+out=$(VR handoffs/hA.md 2>&1); [ $? = 0 ] && ! printf '%s' "$out" | grep -q 'reused pass from'; check "a changed file in lib/jarvis_core: no reuse" $?
+cp "$tmp/textio.py" handoffs/bin/lib/jarvis_core/textio.py
 for i in 1 2 3 4 5 6 7 8 9 10 11 12; do handoffs/bin/jarvis _run-set term-R "k$i" "v$i" & done; wait
 n=0; for i in 1 2 3 4 5 6 7 8 9 10 11 12; do [ "$(rk "k$i")" = "v$i" ] && n=$((n + 1)); done
 [ $n = 12 ] && [ "$(rk state)" = running ] && [ "$(rk custom)" = kept ] && [ "$(rk verify_status)" = passed ]
