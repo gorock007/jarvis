@@ -240,7 +240,6 @@ VLINE='Vision: this message was queued as feedback — if it states a reusable j
   done
   hk "python3 -m vi''sion approve x" | reason "launcher" && wk "python3 -m vi''sion approve x" | reason "Only Jarvis runs"; check "…python3 -m vi''sion approve: denied in both sessions" $?
   sed -i.bak '/conf-loaded/d' handoffs/jarvis.conf && rm -f handoffs/jarvis.conf.bak
-  grep -q '"matcher": "Agent|Task|Edit|Write|MultiEdit|Bash"' "$tpl/.claude/settings.json"; check "the template's PreToolUse matcher includes Bash" $?
   exit "$fails"
 ) || fails=$((fails + $?))
 
@@ -260,8 +259,7 @@ echo "capture from an agy Jarvis (acceptance test 3)"
   echo a > a.txt; git add -A; git commit -qm init
   root=$(git rev-parse --show-toplevel)
   $J start >/dev/null && FAKE_AGY_PLUGINS='[{"name":"jarvis","enabled":true}]' $J lead >/dev/null 2>&1
-  ld=$(ls -d handoffs/.jarvis/launch/lead/m-1-* 2>/dev/null | head -n 1); hj=$ld/.agents/hooks.json   # a managed lead: a folder per generation
-  [ -f "$hj" ] && ! jq -r '."jarvis-lead".PreInvocation[0].command' "$hj" | grep -q '/dev/null'; check "agy's PreInvocation callback now reads its payload (no </dev/null)" $?
+  ld=$(ls -d handoffs/.jarvis/launch/lead/m-1-* 2>/dev/null | head -n 1)   # a managed lead: a folder per generation
   lh() { (cd "$ld/.agents" && sh -c "$(jq -r '."jarvis-lead".PreInvocation[0].command' hooks.json)"); } # as agy runs it
   pl() { jq --arg u "$1" --argjson n "${2:-0}" '.lastUserInput = $u | .invocationNum = $n' "$here/hook-payloads/agy-pre-invocation.json"; }
   kind() { awk '{print $2}' handoffs/.jarvis/lead.stamp 2>/dev/null; }

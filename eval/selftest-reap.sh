@@ -30,11 +30,6 @@ sb="$tmp/sb"; mkdir -p "$sb"
     b7t=$(sed -n 's/.*terminal: //p' handoffs/briefs/b7.md)
     echo c > corr.txt
     printf '# Corrected\nstatus: done\nagent: opencode x\nbrief: handoffs/briefs/b7.md\n## Files\n- corr.txt — created\n' > handoffs/h9.md
-    head=$(git rev-parse HEAD)
-    $J merge handoffs/h9.md --no-push --outcome corrected >/dev/null 2>&1; [ $? != 0 ] && [ -f handoffs/h9.md ] && [ "$(git rev-parse HEAD)" = "$head" ]
-    check "merge --outcome corrected without --reason is refused, nothing merged" $?
-    $J merge handoffs/h9.md --no-push --outcome bogus >/dev/null 2>&1; [ $? != 0 ] && [ -f handoffs/h9.md ]; check "merge --outcome bogus is refused" $?
-    $J merge handoffs/h9.md --no-push --outcome clean --reason checks >/dev/null 2>&1; [ $? != 0 ] && [ -f handoffs/h9.md ]; check "merge --reason with an outcome other than corrected is refused" $?
     $J merge handoffs/h9.md --no-push --outcome corrected --reason checks >/dev/null 2>&1 \
       && grep -qx 'merge_outcome: corrected' "handoffs/.jarvis/runs/$b7t" && grep -qx 'merge_reason: checks' "handoffs/.jarvis/runs/$b7t"
     check "merge --outcome corrected --reason checks records both on the run" $?

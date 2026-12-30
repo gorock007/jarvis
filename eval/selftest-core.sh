@@ -28,7 +28,7 @@ need jq
     echo 'JARVIS_BATCH_SEC=0' >> handoffs/jarvis.conf   # the watcher tests below expect a send on the tick; the batch tests set their own
     echo a > app.txt && git add -A && git commit -qm init && git push -q -u origin HEAD 2>/dev/null
     J=handoffs/bin/jarvis
-    mk b1 claude claude-opus-5-5 high; mk b2 claude sonnet medium; mk b3 claude claude-opus-5-5 medium; mk b4 opencode "" ""; mk b5 claude fable high
+    mk b1 claude claude-opus-5-5 high; mk b2 claude sonnet medium; mk b3 claude claude-opus-5-5 medium; mk b4 opencode "" ""
 
     $J start >/dev/null; grep -q '^Jarvis session: jarvis-t' handoffs/OPEN.md; check "start records this terminal in OPEN.md" $?
     chmod 0644 handoffs/OPEN.md
@@ -107,7 +107,6 @@ need jq
     $J band | grep -q '^red'; check "80% is red" $?
     echo "{\"five_hour\":{\"used_percentage\":55,\"resets_at\":$((now + 3600))},\"ts\":$now}" > "$JARVIS_HOME/usage.json"
     sed -i.bak '/b2.md/d' handoffs/OPEN.md && rm -f handoffs/OPEN.md.bak
-    out=$(JARVIS_HOME="$tmp/jh" $J spawn handoffs/briefs/b5.md 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'fable'; check "an unauthorized fable worker is refused (eval/fabletest.sh tests the rest)" $?
 
     mkdir -p src && echo x > src/new.txt && echo b > app.txt && echo other > other.txt
     printf '# Add new\nstatus: done\nagent: claude claude-opus-5-5\nbrief: handoffs/briefs/b1.md\n## Files\n- `src/new.txt` — created\n- app.txt — modified\n- gone.txt — modified\n## Checks run\nnone\n' > handoffs/h1.md

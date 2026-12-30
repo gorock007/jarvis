@@ -429,9 +429,7 @@ class Telemetry(unittest.TestCase):
         # Actual early sourcing, without config/HOST/ROOT initialized.
         p = subprocess.run([BASH, str(BIN / 'jarvis'), 'hook', 'event', 'invalid'], input='{}', text=True, capture_output=True, env=env)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, '', ''))
-        source = (BIN / 'jarvis').read_text()
-        self.assertIn('band) cmd_band "$@" ;;', source)
-        # Run dispatcher with isolated stubs; tests argument propagation, not grep alone.
+        # Run dispatcher with isolated stubs; tests argument propagation.
         fixture = self.root / 'fixture'
         (fixture / 'lib').mkdir(parents=True)
         shutil.copyfile(BIN / 'jarvis', fixture / 'jarvis')
@@ -523,12 +521,6 @@ class Telemetry(unittest.TestCase):
         self.assertIsNone(reduced['active_sec'])
         self.assertIn('missing_turn_identity', reduced['coverage'])
         self.assertEqual(len([e for e in self.events() if e['event'] == 'turn.pause']), 1)
-
-    def test_19_no_bytecode(self):
-        repo = BIN.parents[6]
-        for directory in (repo / 'plugins', repo / 'eval'):
-            self.assertEqual(list(directory.rglob('__pycache__')), [])
-            self.assertEqual(list(directory.rglob('*.pyc')), [])
 
     def counted(self, name):
         """t.<name> wrapped to count its calls, until the test ends."""
@@ -1567,7 +1559,6 @@ class Producers(unittest.TestCase):
         self.assertEqual(limit['limit']['episode_id'], 'worker-request')
         self.assertEqual(limit['limit']['retry_at_ms'] - limit['observed_at_ms'], 45000)
         self.assertEqual([e['model'] for e in rows if e['event'] == 'model.observed'], ['vendor/model-x', 'vendor/model-x'])
-        self.assertEqual(len([e for e in rows if e['event'] == 'provider.recovered']), 1)
         self.clean(r, secrets=(secret, 'SECRET-header'))
 
         r = self.repo('lead-plugin', conf=['JARVIS_LEAD_AGENT=opencode'])

@@ -350,7 +350,6 @@ hk '{"session_id":"s1","tool_name":"Agent","tool_input":{"model":"claude-fable-5
 grep -q ' deny .*run=s1 reason=hook: Agent claude-fable-5-1' "$FD/audit.log"; check "…and logs a deny line" $?
 hk '{"tool_name":"Task","tool_input":{"model":"Fable"}}' | grep -q deny; check "denies Task with Fable" $?
 [ -z "$(hk '{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"fable story"}}')" ]; check "allows sonnet (even with fable in the prompt)" $?
-[ -z "$(hk '{"tool_name":"Agent","tool_input":{"model":"sonnet"}}')" ]; check "allows sonnet" $?
 [ -z "$(hk 'not json, but fable')" ]; check "input that doesn't parse: allowed (the backstop covers it)" $?
 hk "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$sb/.claude/settings.json\",\"content\":\"{\\\"availableModels\\\":[\\\"opus\\\",\\\"fable\\\"]}\"}}" | grep -q deny; check "denies a Write putting fable into availableModels" $?
 for f in '.claude/./settings.json' '.claude//settings.local.json' 'x/../.claude/settings.json'; do

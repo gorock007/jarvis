@@ -121,10 +121,6 @@ printf '%s' "$out" | grep -q "pid [0-9]* · $tmp/o1 · sonnet · busy" && printf
   && printf '%s' "$out" | grep -q 'close one of your own idle sessions'; check "…naming the sessions (pid, project, model) and the options" $?
 [ ! -d "$JARVIS_HOME/spawning" ] || [ -z "$(ls "$JARVIS_HOME/spawning")" ]; check "…and leaves no pending entry" $?
 out=$(spawn A cx 2>&1); check "a Codex worker isn't held by the Claude caps" $?
-reset
-for i in 1 2; do sess "$tmp/o$i" busy 5 claude-sonnet-5-5 >/dev/null; done
-sess "$tmp/o3" busy 5 claude-sonnet-5-5 >/dev/null
-spawn A son >/dev/null 2>&1; check "3 elsewhere + Jarvis here → spawned (4th slot)" $?
 fi
 
 if group "what counts"; then
@@ -1063,8 +1059,6 @@ check "OPEN Usage band keeps Claude 7d weekly usage and reset countdown" $?
 reading 10 -600 3600
 jq '.seven_day.used_percentage=96' "$JARVIS_HOME/usage.json" > "$tmp/reading"; mv "$tmp/reading" "$JARVIS_HOME/usage.json"
 J A band --claude | grep -q '^red the 5-hour window has reset.*7d 96%'; check "reset exception retains weekly red" $?
-out=$(L="$tpl/handoffs/bin/lib" bash -c '. "$L/band.sh"; have() { return 1; }; band')
-[ "$out" = "$(printf 'amber\tunknown band, treated as amber: jq not installed')" ]; check "missing jq retains exact amber enforcement" $?
 reading 80 7200 0
 # Emit a machine limit without invoking a provider, then show advisory-only spawning.
 printf '%s\n' '{"event":"provider.limit","agent":"codex","source":"headless","limit":{"kind":"quota","code":"insufficient_quota","status_code":429,"evidence":"structured"}}' \

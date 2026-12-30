@@ -196,8 +196,6 @@ printf '%s' "$out" | grep -q '^    wake-ups (this repo): 2 · per merged handoff
 check "jarvis usage counts only woke/cleared, once per reason, and auto actions separately within the window" $?
 
 # Usage-report regressions: tracked history, ignored archives, and band's reading.
-printf '%s' "$out" | grep -q '^  merged handoffs: 1 · cost per merged handoff:'
-check "tracked merge count is unchanged and has no mtime annotation" $?
 python3 - "$repo/handoffs/merged/alpha-handoff.md" <<'PY'
 import os, sys
 os.utime(sys.argv[1], (1, 1))

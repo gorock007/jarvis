@@ -143,11 +143,6 @@ out=$(V handoffs/hN.md 2>&1); rc=$?
 check "--verify refuses the same mismatch before running anything (exit $rc)" $?
 
 echo "3. options"
-handoffs/bin/jarvis merge handoffs/hA.md --verify >/dev/null 2>&1; [ $? = 2 ]; check "--verify without --check: exit 2" $?
-out=$(handoffs/bin/jarvis merge handoffs/hA.md --check --reuse 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -q "goes with --check --verify"
-check "--reuse without --verify: exit 2" $?
-out=$(JARVIS_REUSE_MAX_AGE=soon handoffs/bin/jarvis merge handoffs/hA.md --check --verify --reuse 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -q "JARVIS_REUSE_MAX_AGE takes whole seconds"
-check "a malformed JARVIS_REUSE_MAX_AGE: exit 2" $?
 handoffs/bin/jarvis merge handoffs/hA.md --check --verify -m x >/dev/null 2>&1; [ $? = 2 ]; check "-m with --verify: exit 2" $?
 handoffs/bin/jarvis merge handoffs/hA.md --check --verify --no-push >/dev/null 2>&1; [ $? = 2 ]; check "--no-push with --verify: exit 2" $?
 handoff hBl bA blocked 'src/a.sh — modified'

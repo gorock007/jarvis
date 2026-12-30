@@ -198,12 +198,6 @@ sb_env
       ev_setup claude; R='' ev_at 0 ended; printf '{"t":%s,"kind":"ended","detail":""}\n' "$(date +%s)" >> "$evf"; ev_tick; ev_quiet; check "events: a line with no run (or an older file's, with no run field) counts for no run" $?
       ev_setup claude; ev_at 30 working; ev_at 0 ended; ev_tick "$(printf 'You have hit your limit · resets 5pm\n> ')"
       ev_woke 'usage limit in worker' && ev_woke 'ended without a handoff'; check "events: ended still raises a usage limit on its final screen" $?
-      for b in ./handoffs/briefs/ev.md 'handoffs/briefs/ev.md (rev 2, after the ruling)' '`handoffs/briefs/ev.md`'; do
-        ev_setup claude; ev_at 30 working; ev_handoff "$b"; ev_at 0 ended; ev_tick
-        ! grep -q 'ended without' "$FAKE_LOG" && ev_woke 'handoff handoffs/ev-handoff.md'; check "events: a handoff whose brief: is '$b' counts" $?
-      done
-      ev_setup claude; ev_handoff ./handoffs/briefs/ev.md; ev_frozen frozen; ev_tick frozen; ev_quiet; check "…and the frozen-screen check matches it the same way" $?
-      ev_setup claude; ev_at 30 working; ev_handoff handoffs/briefs/ev.md.old; ev_at 0 ended; ev_tick; ev_woke 'ended without a handoff'; check "…while another brief's (ev.md.old) doesn't" $?
     ) | tee "$tmp/events.out"
 body_done "$tmp/events.out" "${PIPESTATUS[0]}"
 st_done

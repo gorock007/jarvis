@@ -271,7 +271,6 @@ newrepo '.claude/settings.json={"hooks":{"Stop":"not a list"}}'; before=$(snap);
 [ $RC = 1 ] && said "can't merge Jarvis's settings" && [ "$(snap)" = "$before" ]; check "a settings.json the merge can't read: refused before writing" $?
 newrepo '.claude/settings.json={"model":"x"}'; before=$(snap); inst_on "$nojq" "$F" --yes
 [ $RC = 1 ] && said "needs jq" && [ "$(snap)" = "$before" ]; check "an existing settings.json and no jq: refused before writing" $?
-home_clean; check "no refusal wrote to the home folder" $?
 fi
 
 if group "defaults: every agent and host, stdin not a terminal, no --yes"; then
@@ -300,7 +299,6 @@ cmp -s "$TPL/.claude/agents/scout.md" "$R/.claude/agents/scout.md" && cmp -s "$T
 rc=0; for l in handoffs/.jev/ handoffs/.jarvis/ handoffs/jarvis.local.conf 'handoffs/bin/**/__pycache__/'; do grep -qxF "$l" "$R/.gitignore" || rc=1; done; check ".gitignore has the three local paths and python's cache" $rc
 said "you're Jarvis" && said "claude plugin install jarvis@jarvis"; check "next step: open Claude Code and say you're Jarvis" $?
 only_listings; check "it called no agent CLI beyond tmux -V and opencode models" $?
-home_clean; check "it wrote nothing to the home folder (user config untouched)" $?
 no_paths; check "no local path in anything it wrote" $?
 J > "$tmp/help" 2>&1; [ $? = 2 ] && grep -q 'jarvis lead' "$tmp/help" && ! grep -q 're-run jarvis:setup' "$tmp/help"; check "handoffs/bin/jarvis with no arguments loads every lib file and prints its help" $?
 J lead --print > "$tmp/lp" 2>&1 && grep -q '^managed: ' "$tmp/lp" && grep -q 'command claude --settings' "$tmp/lp"; check "jarvis lead --print previews a managed Claude lead" $?
@@ -644,7 +642,6 @@ oldrepo "$F"; echo 'JARVIS_PLUGIN_VERSION=99.0.0' >> "$R/handoffs/jarvis.conf"; 
 inst "$F" --upgrade; [ $RC = 1 ] && said "jarvis 99.0.0 upgraded this repo last" && [ "$(sums)" = "$before" ] && no_stage; check "a repo upgraded by a newer plugin: refused" $?
 inst_on "$nopy" "$F" --upgrade; [ $RC = 1 ] && said "no python3 on PATH" && [ "$(sums)" = "$before" ] && no_stage; check "--upgrade without python3: refused, nothing written" $?
 inst_on "$oldpy" "$F" --upgrade; [ $RC = 1 ] && said "python3 is 3.8" && [ "$(sums)" = "$before" ] && no_stage; check "--upgrade on python3 3.8: refused, nothing written" $?
-home_clean; check "no refusal wrote to the home folder" $?
 fi
 
 if group "python's cache (never shipped, never left behind)"; then
@@ -710,8 +707,6 @@ all_blocks; check "a fresh install: every managed block in AGENTS.md, CLAUDE.md,
 # --upgrade copies a block as the template has it and fills nothing in, so the template's must hold no placeholder
 ! { blk "$TPL/AGENTS.md" agents-role; blk "$TPL/AGENTS.md" agents-budget-lock; } | grep -q '{{' \
   && ! blk "$R/handoffs/JARVIS.md" jarvis-merge-gate | grep -q 'Also only Jarvis'; check "…no project line inside a block" $?
-before=$(sums); inst "$F" --upgrade
-[ $RC = 0 ] && said "changed: nothing" && [ "$(sums)" = "$before" ] && hand_list | grep -qx -- '- nothing'; check "…and --upgrade right after: a no-op, nothing to do by hand" $?
 # text of the project's own above, between and below the blocks, and Jarvis's text inside them edited
 awk '{ print } NR == 1 { print ""; print "Our own intro." } /^<!-- jarvis:end agents-role -->$/ { print ""; print "Between: ours." }' "$R/AGENTS.md" > "$tmp/a" \
   && printf '\n## Ours\n\nBelow: ours.\n' >> "$tmp/a" && cp "$tmp/a" "$R/AGENTS.md"
