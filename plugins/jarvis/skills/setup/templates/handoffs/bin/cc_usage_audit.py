@@ -372,30 +372,22 @@ def budget_main(argv):
     "<usd> <context of the newest main-thread turn> <failed test runs>" over the given
     transcripts (a worker's sessions and their subagents), reading only what each gained
     since the last call. STATE (JSON) keeps each file's byte offset and running totals."""
-    ap = argparse.ArgumentParser(prog="cc_usage_audit.py --budget", description=budget_main.__doc__)
-    ap.add_argument("state")
-    ap.add_argument("files", nargs="*")
-    ap.add_argument("--prices", help="JSON file of {model_prefix: [in, out, cache_read, write_5m, write_1h]} to merge in")
-    ap.add_argument("--test-regex", default=DEFAULT_TEST_RE)
-    a = ap.parse_args(argv)
-    prices = dict(PRICES)
-    if a.prices:
-        prices.update({k: tuple(v) for k, v in json.load(open(a.prices)).items()})
-    test_re = re.compile(a.test_regex, re.I)
+    state_path, *transcripts = argv
+    test_re = re.compile(DEFAULT_TEST_RE, re.I)
     try:
-        state = json.load(open(a.state))
+        state = json.load(open(state_path))
     except (OSError, ValueError):
         state = {}
     files = state.get("files", {})
-    for f in a.files:
-        files[f] = budget_read(f, files.get(f, {}), prices, test_re)
+    for f in transcripts:
+        files[f] = budget_read(f, files.get(f, {}), PRICES, test_re)
     usd = sum(s.get("usd", 0) for s in files.values())
     fails = sum(s.get("fails", 0) for s in files.values())
     newest = max((s for s in files.values() if s.get("ctx_t")), key=lambda s: s["ctx_t"], default={})
-    tmp = a.state + ".tmp.%d" % os.getpid()
+    tmp = state_path + ".tmp.%d" % os.getpid()
     with open(tmp, "w") as fh:
         json.dump({"files": files}, fh)
-    os.replace(tmp, a.state)
+    os.replace(tmp, state_path)
     print(f"{usd:.4f} {newest.get('ctx', 0)} {fails}")
 
 def main():
