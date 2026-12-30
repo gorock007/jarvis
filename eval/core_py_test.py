@@ -162,8 +162,9 @@ class LocksTest(Temp):
         self.assertFalse(b.acquire(), "a fresh lock someone holds is not taken")
         a.release()
         self.assertFalse(os.path.exists(self.path("x.lock")))
-        with b:
-            self.assertTrue(os.path.isdir(self.path("x.lock")))
+        self.assertTrue(b.acquire())
+        self.assertTrue(os.path.isdir(self.path("x.lock")))
+        b.release()
         self.assertFalse(os.path.exists(self.path("x.lock")))
 
     def test_mkdir_lock_stale(self):
@@ -448,10 +449,9 @@ class MainTest(Temp):
             env["JARVIS_CORE_" + k] = ""
         env.update(JARVIS_CORE_ROOT=root, JARVIS_CORE_ROOTP=root, JARVIS_CORE_OPEN="handoffs/OPEN.md", JARVIS_CORE_LIB=str(LIB),
                    JARVIS_LEAD_AGENT="agy", JARVIS_LEAD_MODEL="gemini-4-neon-high")
-        p = subprocess.run([PY, "-I", "-B", str(MAIN), "lead-effective"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.assertEqual((p.returncode, p.stdout), (0, b"agy\0gemini-4-neon-high\0\0"), p.stderr)
         p = subprocess.run([PY, "-I", "-B", str(MAIN), "lead-effective", "--json"], env=env, stdout=subprocess.PIPE)
-        self.assertEqual(json.loads(p.stdout)["source"], "primary")
+        eff = json.loads(p.stdout)
+        self.assertEqual((eff["source"], eff["agent"], eff["model"]), ("primary", "agy", "gemini-4-neon-high"))
         for argv, code in ((["lead-supervisor"], 2), (["lead-supervisor", "run"], 2), (["lead-supervisor", "rpc", "nope"], 2),
                            (["lead-supervisor", "rpc", "status"], 75), (["lead-supervisor", "recover"], 0),
                            (["lead-handover", "--status"], 0), (["lead-handover", "--bogus"], 2),

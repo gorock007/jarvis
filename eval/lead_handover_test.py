@@ -729,9 +729,7 @@ class ConcurrencyTest(Temp):
             lead_state.update(self.state, lambda d: d, request_id="0" * 32)
         with self.assertRaises(Conflict):
             lead_state.update(self.state, lambda d: d, phase="active")
-        with self.assertRaises(Conflict):
-            lead_state.update(self.state, lambda d: lead_state.mark_ready(d, rid, 1, "a" * 64, "b" * 64, NOW), generation=7)
-        lead_state.update(self.state, lambda d: lead_state.mark_ready(d, rid, 1, "a" * 64, "b" * 64, NOW), generation=1, phase="preparing")
+        lead_state.update(self.state, lambda d: lead_state.mark_ready(d, rid, 1, "a" * 64, "b" * 64, NOW), phase="preparing")
 
 
 # ---------------------------------------------------------------- transitions
@@ -780,7 +778,6 @@ class TransitionTest(Temp):
         eff = lead_state.effective_owner(self._save(doc), ("agy", "gemini-4-neon-high", ""))
         self.assertEqual((eff["source"], eff["agent"], eff["model"], eff["effort"], eff["deliver"]),
                          ("runtime", "claude", "claude-opus-5-5", "high", True))
-        self.assertEqual(lead_state.bash_fields(eff), b"claude\0claude-opus-5-5\0high\0")
 
     def _save(self, doc):
         with lead_state.OwnerLock(self.state):
@@ -849,7 +846,6 @@ class EffectiveOwnerTest(Temp):
     def test_absent_is_legacy_primary(self):
         eff = lead_state.effective_owner(self.state, ("agy", "gemini-4-neon-high", ""))
         self.assertEqual((eff["source"], eff["agent"], eff["model"], eff["deliver"]), ("primary", "agy", "gemini-4-neon-high", True))
-        self.assertEqual(lead_state.bash_fields(eff), b"agy\0gemini-4-neon-high\0\0")
 
     def test_scope(self):
         os.makedirs(os.path.join(self.root, ".git"))

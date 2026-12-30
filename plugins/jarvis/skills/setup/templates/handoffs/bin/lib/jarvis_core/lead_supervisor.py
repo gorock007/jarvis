@@ -264,10 +264,9 @@ def left_running(rec, named=None):
 class Child:
     """A lead CLI: the supervisor's own (reaped here) or, in recover, a recorded orphan."""
 
-    def __init__(self, pid, start, gen, master=None, own=True, rid=None, boot=None):
+    def __init__(self, pid, start, gen, master=None, own=True):
         self.pid, self.start, self.gen, self.master, self.own = pid, start, gen, master, own
         self.pgid = pid  # it called setsid(): its session and group are its PID
-        self.rid, self.boot = rid, boot
         self.status = None
         self.left = []  # [[pid, start]] an unproven stop left running
 
@@ -286,7 +285,7 @@ class Child:
                 self.status = -1
                 return self.status
             if pid:
-                self.status = os.waitstatus_to_exitcode(st) if hasattr(os, "waitstatus_to_exitcode") else st
+                self.status = os.waitstatus_to_exitcode(st)
         else:
             try:
                 if not procs.same_proc(self.pid, self.start, strict=True):
@@ -855,8 +854,6 @@ class Supervisor:
         doc = lead_state.load(self.state)
         if doc is None:
             agent, model, effort = self.primary
-            if agent not in lead_state.AGENTS:
-                raise SupervisorError("a managed lead runs agy or claude, not %s" % agent)
             for r in records(self.state):  # an earlier owner state's: all dead (checked above)
                 with_suppress(os.unlink, record_path(self.state, r["boot_id"], r["generation"]))
             self._reserve(1, None)
@@ -1061,15 +1058,13 @@ class Supervisor:
             pid, start, master = spawn(script, self.checkout, env, on_forked, self._winsize())
         except Exception as e:  # noqa: BLE001 - not recorded, not started or not exec'd: the launch failed
             return self._launch_failed(rid, "startup: %s" % e)
-        self.child = Child(pid, start, gen, master, rid=rid, boot=self.boot)
+        self.child = Child(pid, start, gen, master)
         self.children.append(self.child)
         self.frozen = False
         if rid is not None:
             doc = lead_state.load(self.state)
-            req = doc["request"] if doc else None
-            ready = (req or {}).get("settings", {}).get("ready_sec") if req else None
-            ready = ready if isinstance(ready, int) and not isinstance(ready, bool) and ready > 0 else self.ready_sec
-            self.accept_by = self.clock() + ready
+            ready = ((doc or {}).get("request") or {}).get("settings", {}).get("ready_sec")
+            self.accept_by = self.clock() + (ready if type(ready) is int and ready > 0 else self.ready_sec)
             self.notice("generation %d started (%s): it accepts with jarvis handover --accept %s" % (gen, script, rid))
 
     def _launch_failed(self, rid, why):
@@ -1543,10 +1538,7 @@ class Supervisor:
                     wr.append(c.master)
                 elif due is not None:
                     timeout = min(timeout, due)  # wake for the next typed piece
-                try:
-                    r, w, _ = select.select(rd, wr, [], timeout)
-                except InterruptedError:
-                    continue
+                r, w, _ = select.select(rd, wr, [], timeout)
                 if self.wake_r in r:
                     with_suppress(os.read, self.wake_r, 4096)
                 if live and c.master in r:
@@ -1644,26 +1636,22 @@ class Supervisor:
                 break
         end = time.monotonic() + timeout
         while self.out and time.monotonic() < end:
-            try:
-                _, w, _ = select.select([], [self.stdout], [], 0.1)
-            except InterruptedError:
-                continue
+            _, w, _ = select.select([], [self.stdout], [], 0.1)
             if w:
                 self._to_user()
 
     def _accept(self):
         try:
             conn, _ = self.sock.accept()
-        except (BlockingIOError, InterruptedError):
+        except BlockingIOError:
             return
         conn.setblocking(False)
-        conn.set_inheritable(False)
         self.conns.append(_Conn(conn, time.monotonic() + CONN_SEC))
 
     def _read_conn(self, x):
         try:
             chunk = x.sock.recv(65536)
-        except (BlockingIOError, InterruptedError):
+        except BlockingIOError:
             return
         except OSError:
             chunk = b""
@@ -1692,7 +1680,6 @@ class Supervisor:
             except (ValueError, TypeError, RecursionError):
                 data = b'{"ok":false,"error":"unencodable reply","code":"internal"}\n'
         try:
-            x.sock.setblocking(True)
             x.sock.settimeout(2.0)
             x.sock.sendall(data)
         except OSError:
@@ -2047,20 +2034,15 @@ def _cmd_rpc(ctx, args):
         print(json.dumps({"ok": False, "error": "supervisor unreachable: %s" % e, "code": "absent"}))
         return BUSY
     print(json.dumps(rep, ensure_ascii=False, separators=(",", ":")))
-    if rep.get("ok"):
-        return OK
-    return BUSY if rep.get("code") in ("busy", "absent") else (USAGE if rep.get("code") == "usage" else REFUSED)
+    from jarvis_core.lead_cli import rpc_code  # here: lead_cli imports this module
+    return rpc_code(rep)
 
 
 def cmd_lead_effective(ctx, args):
-    """_core lead-effective [--json]: the effective lead (agent NUL model NUL effort NUL, or JSON with its source)."""
-    if args not in ([], ["--json"]):
-        raise Die("usage: jarvis _core lead-effective [--json]", USAGE)
+    """_core lead-effective --json: the effective lead, with its source."""
+    if args != ["--json"]:
+        raise Die("usage: jarvis _core lead-effective --json", USAGE)
     from jarvis_core import context
     eff = context.effective_lead(ctx)
-    if args:
-        print(json.dumps(eff, sort_keys=True))
-    else:
-        sys.stdout.flush()
-        os.write(1, lead_state.bash_fields(eff))
+    print(json.dumps(eff, sort_keys=True))
     return OK
