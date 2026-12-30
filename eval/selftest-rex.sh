@@ -225,7 +225,7 @@ EOF
     check "watch --start launches the watcher in a Rex tab" $?
 
     doc=$(R doctor 2>/dev/null)
-    printf '%s' "$doc" | grep -q '^terminals on rex:' && ! printf '%s' "$doc" | grep -q '99999999'
+    printf '%s' "$doc" | grep -q '^terminals on rex:' && printf '%s\n' "$doc" | grep -q '^  22222222 · ' && ! printf '%s' "$doc" | grep -q '99999999'
     check "doctor lists only terminal blocks on rex (filters non-terminal blocks)" $?
 
     env -u JARVIS_ROLE -u JARVIS_BRIEF -u SUPERSET_TERMINAL_ID -u ULTRON_SESSION_ID \

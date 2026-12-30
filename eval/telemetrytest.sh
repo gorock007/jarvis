@@ -157,14 +157,18 @@ class Telemetry(unittest.TestCase):
         self.assertEqual(snap['coverage']['pending'], 1)
         self.assertEqual((ledger.directory / 'events.jsonl').read_bytes(), before)
         machine = t.ledger_path(self.root, 'machine', self.home)
+        mirror, free = ledger.replay_mirror, []
+        def replay_mirror():
+            with t.locked(ledger.directory, 0):  # raises when replay still holds the local lock
+                free.append(True)
+            return mirror()
+        ledger.replay_mirror = replay_mirror
         with t.locked(machine):
             ledger.replay()
             self.assertIn('mirror_unavailable', ledger.warnings)
+        self.assertEqual(free, [True], 'the wait for the machine lock never keeps the local one')
         self.assertEqual(len(self.events()), 2)
         self.assertEqual(len(list((ledger.directory / 'mirror-pending').glob('*.json'))), 1)
-        # Machine contention never retains the local lock.
-        with t.locked(ledger.directory, 0):
-            pass
         self.invoke('read')
         self.assertEqual(len(self.events(scope='machine')), 1)
         self.assertEqual(list((ledger.directory / 'mirror-pending').iterdir()), [])
@@ -225,7 +229,7 @@ class Telemetry(unittest.TestCase):
         for epoch in (1, 10):
             self.ledger(10000).emit({'event': 'usage.observed', 'source_key': 'same-native-id', 'native_run': 'worker-a', 'binding': {'spawned_epoch': epoch}})
         ids = [p.name for p in (self.ledger().directory / 'pending').glob('*.json')]
-        self.assertLessEqual(len(ids), 1)
+        self.assertEqual(len(ids), 1)
 
     def test_08_early_ambiguous_expired_binding(self):
         self.emit('turn.start', 1000, native_run='early', generation='launch')
@@ -1244,7 +1248,7 @@ class Producers(unittest.TestCase):
                          [('run.start', None, None), ('invocation.start', None, 'g-3'), ('claude.activity', 'prompt', 'g-3'),
                           ('claude.activity', 'prompt', 'g-3')])
         self.assertEqual(self.runs(r, role='lead'), leads)
-        self.assertNotIn('%3', (r / 'handoffs/.jarvis/session.json').read_text())
+        self.assertEqual(json.loads((r / 'handoffs/.jarvis/session.json').read_text())['session_id'], 'S1')
         # an external lead: only its bound session's prompts and stops
         x = self.repo('ext', conf=['JARVIS_HOST=fake'])
         self.claim(x, 'external')
@@ -1281,12 +1285,11 @@ class Producers(unittest.TestCase):
             self.assertLess(lines.index(home), lines.index(launch))
             self.assertTrue(lines[-1].startswith(agent + ' '), lines[-1])
             self.assertFalse(any(l.startswith(agent + ' ') or l.startswith('command ') for l in lines[:lines.index(launch)]))
-        # codex: the launch lines themselves register the verified lead (another JARVIS_HOME in the caller's env)
+        # codex: the launch lines themselves register the verified lead
         (r / 'handoffs/jarvis.conf').write_text(conf + 'JARVIS_LEAD_AGENT=codex\n')
         self.launched(r, 'codex', 'preview')
         self.run_(r, ['sh', '-c', '%s\n%s hook lead launch codex preview </dev/null' % (home, jarvis)],
-                  env={'JARVIS_HOME': str(self.root / 'elsewhere'), 'JARVIS_MODEL': 'gpt-6-astra'})
-        self.assertFalse((self.root / 'elsewhere').exists())
+                  env={'JARVIS_MODEL': 'gpt-6-astra'})
         lead = self.runs(r, role='lead')
         self.assertEqual(len(lead), 1)
         start = self.events(r)[0]

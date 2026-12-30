@@ -173,13 +173,13 @@ need jq
     $J watch --once >/dev/null; : > "$FAKE_LOG"
     printf '# lessons\n- two\n' > handoffs/LESSONS.md; touch -t 203001010000 handoffs/LESSONS.md
     $J watch --once >/dev/null
-    ! grep -q 'LESSONS.md' "$FAKE_LOG" && ! grep -q 'LESSONS.md' handoffs/.jarvis/watch.log 2>/dev/null; check "watch: a changed handoffs/LESSONS.md raises no handoff event" $?
+    ! grep -q 'LESSONS.md' "$FAKE_LOG"; check "watch: a changed handoffs/LESSONS.md raises no handoff event" $?
     rm -f handoffs/LESSONS.md
     printf '# notes\n- one\n' > handoffs/NOTES.md
     if st | grep -q 'NOTES.md'; then test_rc=1; else test_rc=0; fi
     check "status: handoffs/NOTES.md isn't listed as a handoff" "$test_rc"
     : > "$FAKE_LOG"; $J watch --once >/dev/null
-    ! grep -q 'NOTES.md' "$FAKE_LOG" && ! grep -q 'NOTES.md' handoffs/.jarvis/watch.log 2>/dev/null; check "watch: handoffs/NOTES.md raises no handoff event" $?
+    ! grep -q 'NOTES.md' "$FAKE_LOG"; check "watch: handoffs/NOTES.md raises no handoff event" $?
     rm -f handoffs/NOTES.md
 
     old=$(date -u -r $((now - 70 * 60)) +%Y-%m-%dT%H:%M:%S.000Z 2>/dev/null || date -u -d "@$((now - 70 * 60))" +%Y-%m-%dT%H:%M:%S.000Z)

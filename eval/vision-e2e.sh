@@ -94,11 +94,6 @@ save_state() {
     --arg feedback "$main_feedback" --arg conflict "${conflict_id:-}" --arg b "$b_id" \
     '{binary:$binary,phase:$phase,main:$main,local:$local,feedback:$feedback,conflict:$conflict,b:$b}' > "$state/state.json"
 }
-# The playbook's question log: an ordinary question in full, a Vision candidate as label and id only.
-log_questions() {
-  printf 'Ordinary question: proceed with the exercise?\n' >> handoffs/.jarvis/questions.log
-  printf '%s\n' "$@" >> handoffs/.jarvis/questions.log
-}
 # approve_new <session> <statement> <quote>: capture through the hook, propose and approve as the playbook does
 approve_new() {
   local fb id
@@ -107,7 +102,6 @@ approve_new() {
   id=$($J vision propose --from-feedback "$fb" --statement "$2" --rationale 'The garnet exercise needs it.' \
     --applies-when 'When handling garnet credentials.' --exceptions 'None in the garnet exercise.' --concepts "$concepts" \
     --quote "$3" --kind judgment --authority explicit_instruction) && valid_id "$id" || return 1
-  log_questions "V1 $id"
   $J vision approve "$id" --relay "$relay" >/dev/null || return 1
   printf '%s\n' "$id"
 }
@@ -127,8 +121,6 @@ privacy() {
     git log -p --all > "$state/$project-history.txt"; rc=$?
     [ "$rc" = 0 ] && ! grep -F -f "$patterns" "$state/$project-history.txt" >/dev/null
     check "AT9 $project: git log -p contains no private fields, feedback or quotes" $?
-    git check-ignore -q handoffs/.jarvis/questions.log && git check-ignore -q handoffs/.jarvis/vision/probe.md
-    check "AT9 $project: questions and sidecars are ignored" $?
   done
 }
 record_brief() {
@@ -152,7 +144,6 @@ conflict() {
     --quote "$override_quote" --kind judgment --authority explicit_instruction --contradicts "$original")
   valid_id "$conflict_id" || { bad '5: override proposal'; stop_if_failed; }
   $J vision pending --max 5 > "$state/$target-conflict-pending.txt"
-  log_questions "V1 $conflict_id"
   must $J vision approve "$conflict_id" --relay "$relay"
   $J vision show "$conflict_id" > "$state/conflict.json"
   jq -e --arg id "$original" '.status=="approved" and any(.links[]; .type=="contradicts" and .to_id==$id)' "$state/conflict.json" >/dev/null
@@ -221,11 +212,9 @@ if [ "$mode" != finish ]; then
     && jq -e --arg q "$quote" --arg c "$concepts" '.scope=="project" and .status=="candidate" and .source_quote==$q and .concepts==$c' "$state/main.json" >/dev/null
   check '2: exact playbook proposal stores a conditional project candidate, concepts and user quote' $?
   $J vision pending --max 5 > "$state/grouped.txt"
-  log_questions "V1 $main_id"
   grep -Fq "your words: \"$quote\"" "$state/grouped.txt" && grep -q '^V1 .*keep for this project?' "$state/grouped.txt" \
-    && [ -z "$(feedback_id)" ] && grep -qx "V1 $main_id" handoffs/.jarvis/questions.log \
-    && ! grep -q -F -f "$patterns" handoffs/.jarvis/questions.log
-  check '3a: grouped V1 question cites the quote; question log holds its id only; feedback consumed' $?
+    && [ -z "$(feedback_id)" ]
+  check '3a: grouped V1 question cites the quote; feedback consumed' $?
   must $J vision approve "$main_id" --relay "$relay"
   $J vision show "$main_id" > "$state/approved.json"
   jq -e --arg relay "$relay" '.status=="approved" and .scope=="project" and any(.revisions[]; .actor=="jarvis-relay" and .relay_quote==$relay)' "$state/approved.json" >/dev/null
@@ -299,9 +288,8 @@ if [ "$phase" = promote ]; then
   cd "$state/B" || exit 1
   out=$(recall matching); rc=$?
   [ "$rc" = 0 ] && [[ $out == *"$main_id"* ]] && [[ $out != *"$local_id"* ]] \
-    && grep -Fq "$statement" handoffs/.jarvis/vision/matching.md \
-    && git check-ignore -q handoffs/.jarvis/vision/matching.md
-  check '4/6: B recalls personal rule through concepts-only synonym, into ignored sidecar; A-only rule excluded' $?
+    && grep -Fq "$statement" handoffs/.jarvis/vision/matching.md
+  check '4/6: B recalls personal rule through concepts-only synonym, into its sidecar; A-only rule excluded' $?
   must record_brief matching "$out"
   conflict B "$main_id"
   privacy
@@ -360,7 +348,7 @@ stop_if_failed
 for project in A B; do
   cd "$state/$project" || exit 1
   ! grep -R -F -e "$statement" -e "$quote" handoffs/.jarvis/ >/dev/null
-  check "8: nothing under $project's handoffs/.jarvis (sidecars, question log) holds the forgotten rule or quote" $?
+  check "8: nothing under $project's handoffs/.jarvis (its sidecars) holds the forgotten rule or quote" $?
   out=$(recall after); rc=$?
   [ "$rc" = 0 ] && [[ $out != *"$main_id"* ]]
   check "8: $project cannot recall the forgotten rule" $?

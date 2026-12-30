@@ -302,12 +302,13 @@ if want "fail-open"; then
   out=$(env -u TYPESAFE_API_KEY "$jev" brief "$brief" 2>&1); rc=$?
   [ $rc = 0 ] && printf '%s' "$out" | grep -q '^jev: skipped'; check "brief without a key skips, exit 0" $?
   out=$(env -u TYPESAFE_API_KEY "$jev" triage --file "$term" 2>&1); rc=$?
-  [ $rc = 0 ] && [ -n "$out" ]; check "triage without a key falls back to the raw tail, exit 0" $?
+  [ $rc = 0 ] && printf '%s\n' "$out" | grep -qF "$(grep . "$term" | tail -n 1)"; check "triage without a key falls back to the raw tail, exit 0" $?
   start=$(date +%s)
   out=$(TYPESAFE_API_KEY=selftest TYPESAFE_API_URL=http://127.0.0.1:9/ "$jev" brief "$brief" 2>&1); rc=$?
   [ $rc = 0 ] && printf '%s' "$out" | grep -q '^jev: skipped'; check "brief with the API unreachable skips, exit 0" $?
   [ $(( $(date +%s) - start )) -le 20 ]; check "…and gives up within 20s" $?
-  out=$(env -u TYPESAFE_API_KEY "$jev" outcome "$brief" clean 2>&1); check "outcome needs no key" $?
+  out=$(env -u TYPESAFE_API_KEY "$jev" outcome "$brief" clean 2>&1); rc=$?
+  [ $rc = 0 ] && ! printf '%s' "$out" | grep -q 'TYPESAFE_API_KEY not set'; check "outcome needs no key" $?
   [ ! -e "$JEV_LOG_DIR/log.jsonl" ] || ! grep -q '"kind":"brief"' "$JEV_LOG_DIR/log.jsonl"; check "skipped calls log no verdict" $?
 fi
 
@@ -632,9 +633,11 @@ if want "skill size limits"; then
   # every worker reads these at launch: keep them small
   [ "$(wc -c < "$tpl/AGENTS.md")" -lt 8192 ]; check "templates/AGENTS.md is under 8192 bytes" $?
   [ "$(wc -c < "$tpl/handoffs/briefs/TEMPLATE.md")" -lt 4096 ]; check "handoffs/briefs/TEMPLATE.md is under 4096 bytes" $?
-  # spawn.sh's own prompt lines, run for the longest case (agy, with --after, a 60-char brief path)
+  # spawn.sh's own prompt lines, run with --after and a 60-char brief path for each worker with a sentence of its own
   prompt_src=$(sed -n '/^  prompt="You are a Jarvis worker/,/Put every question in one first handoff/p' "$tpl/handoffs/bin/lib/spawn.sh")
-  prompt_len=$(brief=$(printf 'handoffs/briefs/%042d.md' 0) after=$(printf 'handoffs/%047d.md' 0) worker=agy bash -c "$prompt_src"'; printf %s "$prompt" | wc -c' | tr -d ' ')
+  prompt_len=$(for w in agy claude; do
+    brief=$(printf 'handoffs/briefs/%042d.md' 0) after=$(printf 'handoffs/%047d.md' 0) worker=$w perms=auto bash -c "$prompt_src"'; printf %s "$prompt" | wc -c'
+  done | tr -d ' ' | sort -n | tail -n 1)
   [ -n "$prompt_src" ] && [ "${prompt_len:-9999}" -gt 100 ] && [ "$prompt_len" -lt 512 ]; check "the worst-case worker launch prompt is under 512 bytes ($prompt_len)" $?
 fi
 

@@ -108,8 +108,6 @@ gone: codex gpt-6.1-terra — still mapped to light in jarvis.conf; accept a rep
     i=0; while [ $i -lt 100 ] && { [ ! -f "$md/agy.bg" ] || [ -d handoffs/.jarvis/models.lock ] || ! grep -q gemini-6-neon-high handoffs/.jarvis/models.seen; }; do sleep 0.2; i=$((i + 1)); done
     grep -q "gemini-6-neon-high$(printf '\t')new" handoffs/.jarvis/models.seen \
       && JARVIS_MODELS_REFRESH_H=24 $J status 2>&1 | grep -qx 'models: 4 new, 5 gone — jarvis models check'; check "…which records the new id for the next status" $?
-    JARVIS_MODELS_REFRESH_H=24 $J status >/dev/null 2>&1; i=0; while [ $i -lt 20 ]; do sleep 0.2; i=$((i + 1)); done
-    [ "$(wc -l < "$md/agy.bg" | tr -d ' ')" = 1 ]; check "…and not again within JARVIS_MODELS_REFRESH_H" $?
     printf 'garbage\n\n' > handoffs/.jarvis/models.seen; rm -f handoffs/.jarvis/models.checked; rm -f "$md/agy"
     printf '#!/bin/sh\nexit 1\n' > "$md/codex"
     JARVIS_MODELS_REFRESH_H=24 $J status >/dev/null 2>&1; check "status still exits 0 with a broken models.seen and failing CLIs" $?

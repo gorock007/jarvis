@@ -102,12 +102,14 @@ need tmux jq
       && printf '%s' "$err" | grep -q "typed but Enter wasn't pressed" && printf '%s' "$err" | grep -q "sits unsubmitted in $rp's input"
     check "an Enter that fails after the text: exit 74, the text said to sit in the input" $?
     tmux -L "$sock" kill-pane -t "$rp" 2>/dev/null
-    T close %0 >/dev/null 2>&1; [ $? = 1 ] && tmux -L "$sock" list-panes -a -F '#{pane_id}' | grep -qx %0; check "close refuses a pane Jarvis didn't open" $?
+    np=$(tmux -L "$sock" new-window -d -P -F '#{pane_id}' cat); err=$(T close "$np" 2>&1)
+    [ $? = 1 ] && printf '%s' "$err" | grep -q "$np is not a window jarvis spawn opened" && tmux -L "$sock" list-panes -a -F '#{pane_id}' | grep -qx "$np"; check "close refuses a pane Jarvis didn't open" $?
+    tmux -L "$sock" kill-pane -t "$np"
     T send %1 --keys ctrl+d && poll shows 3 'exited (0)'; check "an agent that exits leaves its window up" $?
     printf '# done\nstatus: done\nbrief: handoffs/briefs/2026-10-20-1200-tw.md\nagent: fake m1\n\n## Files\n- note.txt\n' > handoffs/htw.md
     T watch --once | grep -q 'woke Jarvis: handoff handoffs/htw.md'; check "the watcher wakes Jarvis's pane" $?
     T merge handoffs/htw.md --no-push | grep -q 'closed %1' && ! tmux -L "$sock" list-panes -a -F '#{pane_id}' | grep -qx %1; check "merge closes the worker's window" $?
-    env -u SUPERSET_WORKSPACE_ID -u TMUX -u TMUX_PANE handoffs/bin/jarvis read %1 >/dev/null 2>&1; [ $? = 1 ]; check "with no host, jarvis says so" $?
+    err=$(env -u SUPERSET_WORKSPACE_ID -u TMUX -u TMUX_PANE handoffs/bin/jarvis read %0 2>&1); [ $? = 1 ] && printf '%s' "$err" | grep -q '%0 is not a headless run id'; check "outside tmux the host is headless, and a pane id isn't one of its runs" $?
     # a Claude worker's launch script gives its hooks JARVIS_ROLE and JARVIS_BRIEF; others' don't
     # shellcheck disable=SC2016
     printf '%s\n' 'JARVIS_AGENT_claude='"'"'echo "role=$JARVIS_ROLE brief=$JARVIS_BRIEF run=$JARVIS_RUN"'"'" >> handoffs/jarvis.conf
