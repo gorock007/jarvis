@@ -25,9 +25,11 @@ guide and answers `{tier, agent, model, effort, reason}`. Scoring:
 - tier exact, or in the label's `accept` set
 - **too low**, the costly miss: a failed worker and a respawn
 - too high, which only costs tokens
-- agent rules: media and computer-use work goes to Codex `gpt-6-astra`,
-  security work to `gpt-5.6-sol`, and OpenCode only for light or trivial work
-  with no real secrets
+- agent rules: top-tier, media and computer-use work goes to Codex Astra
+  (`gpt-6.3-astra` in today's guide), security work to Codex Sol
+  (`gpt-6.2-sol`), and OpenCode only for light or trivial work with no real
+  secrets. The scorer checks the family, not the version, so older records
+  still score
 
 **Review (8 fixtures, `review/`).** Each fixture holds a brief, the worker's
 handoff, `git status --porcelain` and the diff. The candidate reviews it

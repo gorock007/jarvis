@@ -170,9 +170,12 @@ IFS=, read -r -a tasks <<< "$TASKS"
 for c in "${cfgs[@]}"; do
   IFS=: read -r name model effort <<< "$c"
   for t in "${tasks[@]}"; do
-    for fx in $(fixtures "$t"); do
+    while IFS= read -r fx; do   # a line each: the checkout's path may hold a space
+      [ -n "$fx" ] || continue
       r=1; while [ "$r" -le "$REPEAT" ]; do printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$model" "$effort" "$t" "$fx" "$r" >> "$runs"; r=$((r + 1)); done
-    done
+    done <<EOF
+$(fixtures "$t")
+EOF
   done
 done
 total=$(wc -l < "$runs" | tr -d ' ')

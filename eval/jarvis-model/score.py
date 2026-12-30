@@ -18,29 +18,25 @@ BLOCKING = {"file_list_incomplete", "unlisted_shared_edit", "scope_violation", "
 
 
 def answer(rec):
-    """The candidate's JSON answer, or None when it didn't give parseable JSON."""
+    """The candidate's JSON object, or None when its answer holds none."""
     text = rec.get("result") or ""
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
+    m = re.search(r"\{.*\}", text, re.S)
     try:
-        return json.loads(text)
+        return json.loads(m.group(0)) if m else None
     except ValueError:
-        m = re.search(r"\{.*\}", text, re.S)
-        if m:
-            try:
-                return json.loads(m.group(0))
-            except ValueError:
-                pass
-    return None
+        return None
 
 
 def expected_route(lab):
-    """(acceptable agents, codex model or None) the routing guide requires."""
+    """(acceptable agents, Codex model family or None) the routing guide requires. The family,
+    not the id: the guide moves to a new version of the same model, and old records name the old one."""
     if lab.get("media") or lab.get("computer_use"):
-        return {"codex"}, "gpt-6-astra"
+        return {"codex"}, "astra"
     if lab.get("security"):
-        return {"codex"}, "gpt-5.6-sol"
+        return {"codex"}, "sol"
     if lab["tier"] == "top":
-        return {"codex"}, "gpt-6-astra"  # since 0.7.0 top tier is astra unless Fable is allowed
+        return {"codex"}, "astra"  # since 0.7.0 top tier is astra unless Fable is allowed
     ok = {"claude"}
     if lab["tier"] in ("light", "trivial") and not lab.get("touches_secrets"):
         ok.add("opencode")
@@ -56,9 +52,10 @@ def grade_routing(ans, lab):
     g["tier_ok"] = tier in ok_tiers
     if tier in RANK and not g["tier_ok"]:
         g["delta"] = RANK[tier] - RANK[lab["tier"]]
-    agents, codex_model = expected_route(lab)
+    agents, family = expected_route(lab)
     agent = str(ans.get("agent", "")).lower()
-    g["agent_ok"] = agent in agents and (codex_model is None or str(ans.get("model", "")) == codex_model)
+    g["agent_ok"] = agent in agents and (
+        family is None or re.fullmatch(r"gpt-[\d.]+-" + family, str(ans.get("model", ""))) is not None)
     g["got"] = f"{tier}/{agent}/{ans.get('model')}/{ans.get('effort')}"
     return g
 
