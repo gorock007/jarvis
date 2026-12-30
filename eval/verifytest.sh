@@ -399,6 +399,14 @@ rm fixtures/gen.json
 out=$(V handoffs/hI.md 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'required input missing: fixtures/gen.json'
 check "a required file nowhere: exit 1, a different message" $?
 printf 'gen\n' > fixtures/gen.json
+badinput() { # $1 = the verify-inputs object, $2 = the refusal it gets, $3 = the case
+  printf '%s\n' '```json verify-inputs' "$1" '```' '```bash verify class=light timeout=30' true '```' | brief bI
+  out=$(V handoffs/hI.md 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -qF "$2"; check "$3" $?
+}
+badinput '{"requires": ["./../x"]}' "verify-inputs requires './../x': not a plain relative path" "a parent path in requires: exit 2, quoted as written"
+badinput '{"copy": "x"}' 'verify-inputs copy is a list of paths' "copy that is no list: exit 2"
+badinput '{"dependencies": [{"path": "d", "kind": "node", "lockfiles": ["./../x"]}]}' "dependency lockfiles '../x': not a plain relative path" "a parent path in lockfiles: exit 2"
+badinput '{"dependencies": [{"path": "d", "kind": "node", "manifests": [1]}]}' 'dependency manifests is a list of paths' "manifests that are no paths: exit 2"
 brief bI <<'EOF'
 ```json verify-inputs
 {"requires": ["fixtures/gen.json"], "copy": ["fixtures/gen.json"], "dependencies": []}
