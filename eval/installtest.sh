@@ -239,6 +239,14 @@ newrepo "handoffs/OPEN.md=# old"; before=$(snap); inst "$F" --yes
 [ $RC = 1 ] && said "already set up" && [ "$(snap)" = "$before" ]; check "an older Jarvis (handoffs/OPEN.md): already set up" $?
 newrepo "CLAUDE.md=Run handoffs/bin/jarvis start"; before=$(snap); inst "$F" --yes
 [ $RC = 1 ] && said "already set up" && [ "$(snap)" = "$before" ]; check "a CLAUDE.md naming handoffs/bin/jarvis: already set up" $?
+for pair in "CLAUDE.md AGENTS.md" "AGENTS.md CLAUDE.md"; do
+  link=${pair% *} file=${pair#* }
+  newrepo "$file=# My rules"; ln -s "$file" "$R/$link"; before=$(snap); inst "$F" --yes
+  [ $RC = 1 ] && said "$link is a symlink ($file)" && [ "$(snap)" = "$before" ] && [ -L "$R/$link" ] && [ "$(cat "$R/$file")" = "# My rules" ]
+  check "$link a symlink to $file: refused before writing" $?
+done
+(cd "$R" && cp AGENTS.md AGENTS.md.new && mv AGENTS.md.new AGENTS.md); inst "$F" --yes
+[ $RC = 0 ] && ! grep -q 'as a worker$' "$R/CLAUDE.md" && grep -q 'as a worker$' "$R/AGENTS.md"; check "…and set up once it is a file of its own, as the message says" $?
 newrepo "sub/x=1"; before=$(snap); OUT=$(cd "$R/sub" && PATH="$F:$sys" "$BASH" "$INST" --yes </dev/null 2>&1); RC=$?
 [ $RC = 1 ] && said "repo's root" && [ "$(snap)" = "$before" ]; check "run from a folder inside the repo: refused" $?
 n=$((n + 1)); mkdir -p "$tmp/plain $n"; OUT=$(cd "$tmp/plain $n" && PATH="$F:$sys" "$BASH" "$INST" --yes </dev/null 2>&1); RC=$?
