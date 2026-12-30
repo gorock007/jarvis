@@ -120,6 +120,12 @@ def catch_up(cwd):
     return "merge: fast-forwarded %s commit(s) from %s first" % (behind, up), ""
 
 
+def in_head(cwd, path):
+    """Does the last commit hold it (a file or a folder)?"""
+    rc, out = _git(cwd, "ls-tree", "--name-only", "HEAD", "--", path)
+    return rc == 0 and bool(out)
+
+
 def add(cwd, paths):
     """git add -A of the paths; git's own error is the caller's to see. No paths: nothing to add."""
     if not paths:

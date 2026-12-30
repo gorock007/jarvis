@@ -1291,6 +1291,29 @@ class MergeBinTest(Temp):
         self.assertEqual(git(r, "show", "HEAD:old.txt"), "a new file where the old one was\n")
         self.assertEqual(git(r, "status", "--porcelain", "--", ".", ":!handoffs/.jarvis"), "?? bystander.txt\n")
 
+    def test_git_rm_and_a_name_that_is_no_file(self):
+        """Neither is on disk or in the index, which git add refuses: the merge still commits the rest."""
+        r = self.repo
+        write(os.path.join(r, "dir/x.txt"))
+        git(r, "add", "dir")
+        git(r, "commit", "-q", "-m", "dir")
+        git(r, "rm", "-q", "-r", "old.txt", "dir")
+        write(os.path.join(r, "a.txt"))
+        ho = self.handoff("hr.md", ["old.txt", "dir/x.txt", "a.txt"])
+        rc, out, e = self.jarvis("merge", ho, "--no-push")
+        self.assertEqual((rc, e), (0, ""), out)
+        self.assertEqual(git(r, "show", "--no-renames", "--name-status", "--format=", "HEAD"),
+                         "A\ta.txt\nD\tdir/x.txt\nA\thandoffs/merged/hr.md\nD\told.txt\n")
+        write(os.path.join(r, "b.txt"))
+        ho = self.handoff("ht.md", ["b.txt", "typo.txt"])
+        rc, out, e = self.jarvis("merge", ho, "--no-push")
+        self.assertEqual((rc, os.path.isfile(os.path.join(r, ho))), (1, True), "refused without --force, the handoff where it was")
+        rc, out, e = self.jarvis("merge", ho, "--no-push", "--force")
+        self.assertEqual((rc, e), (0, ""), out)
+        self.assertIn("merge: not committed (no such file): typo.txt\n", out)
+        self.assertEqual(git(r, "show", "--no-renames", "--name-status", "--format=", "HEAD"), "A\tb.txt\nA\thandoffs/merged/ht.md\n")
+        self.assertEqual(git(r, "status", "--porcelain", "--", ".", ":!handoffs/.jarvis"), "")
+
     def test_ignored_handoffs_and_only_a_git_mv_source(self):
         r = self.repo
         git(r, "rm", "-r", "-q", "--cached", "handoffs")

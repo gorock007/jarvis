@@ -170,7 +170,7 @@ def cmd_merge(ctx, args):
         verify_exec(ctx, ho, reuse)
     if check:
         return bad
-    return _commit(ctx, o, ho, status, brief, agent, files, bad, gone, push)
+    return _commit(ctx, o, ho, status, brief, agent, files, bad, push)
 
 
 def _telemetry(ctx, dest, sha, status, brief, outcome, reason, runs):
@@ -359,7 +359,7 @@ def _vision_emit(ctx, ho, dest, status, outcome, reason, title, brief, files, co
         _vision_warn(e.strerror if isinstance(e, OSError) and e.strerror else type(e).__name__)
 
 
-def _commit(ctx, o, ho, status, brief, agent, files, bad, gone, push):
+def _commit(ctx, o, ho, status, brief, agent, files, bad, push):
     """The merge itself: commit, push, close the brief's runs, outcome, leftovers."""
     root, cfg = ctx.root, ctx.config
     at = lambda p: os.path.join(root, p)  # noqa: E731 (bash ran in the checkout: paths as given)
@@ -405,7 +405,11 @@ def _commit(ctx, o, ho, status, brief, agent, files, bad, gone, push):
     # git add refuses an ignored, untracked path (a repo keeping handoffs/ local):
     # leave those out, before anything moves; check-ignore skips tracked ones
     skipped = [p for p in paths if gitio.check_ignore(root, p)]
-    paths = [p for p in paths if p not in skipped]
+    # it refuses one neither on disk nor in the index too. What git rm or git mv took is still in HEAD, so
+    # commit takes it; any other is a name --force let through, and there is nothing to commit
+    off = [f for f in files if f in paths and not os.path.lexists(at(f)) and not gitio.is_tracked(root, f)]
+    nofile = [f for f in off if not gitio.in_head(root, f)]
+    paths = [p for p in paths if p not in skipped and p not in nofile]
     skipped_s = "".join(" " + p for p in skipped)
     br = bridge.Bridge(ctx)
     runs = runreg.brief_runs(ctx, brief) if brief else []
@@ -421,8 +425,9 @@ def _commit(ctx, o, ho, status, brief, agent, files, bad, gone, push):
     if paths:
         if skipped:
             _say("merge: not committed (git-ignored):" + skipped_s)
-        # git mv's old path is in neither the tree nor the index: git add would refuse it, commit takes it
-        if not gitio.add(root, [p for p in paths if p not in gone]):
+        if nofile:
+            _say("merge: not committed (no such file): " + " ".join(nofile))
+        if not gitio.add(root, [p for p in paths if p not in off]):
             raise Die("git add failed")
         title = ""
         try:
