@@ -138,7 +138,7 @@ class LandTest(unittest.TestCase):
             self.j("reviewed", "12", A)
             self.j("ship", "12", JARVIS_PR_LAND=how)
             self.assertIn("--" + how, self.calls("merge")[-1])
-        self.j_dies("ship", "12", JARVIS_PR_LAND="yolo")
+        self.assertIn("JARVIS_PR_LAND=yolo", self.j_dies("ship", "12", JARVIS_PR_LAND="yolo"))
 
     def test_never_without_a_review(self):
         self.assertIn("no recorded review", self.refused("ship", "12"))
@@ -218,7 +218,7 @@ class LandTest(unittest.TestCase):
                      ["land", "12"]):
             self.assertIn("usage: jarvis pr", self.refused(*args))
         for cfg in ({"JARVIS_GH_BIN": "gh;id"}, {"JARVIS_PR_REPO": "o/r"}):
-            self.refused("ship", "12", **cfg)
+            self.assertIn("%s=%s" % next(iter(cfg.items())), self.refused("ship", "12", **cfg))
         os.environ["JARVIS_ROLE"] = "worker"
         self.assertIn("only Jarvis", self.refused("ship", "12"))
 
