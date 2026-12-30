@@ -22,8 +22,8 @@ brief_terminal() {
   sed -n 's/.*terminal:[[:space:]]*\([^ ]*\).*/\1/p' "$1" 2>/dev/null | head -n 1 | grep -v '^<' || true
 }
 
-handoff_of() { # the latest handoff written for a brief, merged or not
-  grep -l "^brief:[[:space:]]*$1" "$H"/*.md "$H"/merged/*.md 2>/dev/null | tail -n 1
+handoff_of() { # the latest handoff written for a brief: one still to merge, else the last merged
+  grep -l "^brief:[^A-Za-z0-9_]*$1" "$H"/merged/*.md "$H"/*.md 2>/dev/null | tail -n 1
 }
 
 live_sids() { # this checkout's session ids that a process of this user names on its command line
@@ -39,6 +39,7 @@ live_sids() { # this checkout's session ids that a process of this user names on
 
 brief_of_session() { # the brief a session of this checkout worked from, if it was a worker
   local f="$CLAUDE_DIR/projects/$PROJ/$1.jsonl" b t
+  [ -f "$f" ] || f="$HOME/.claude/projects/$PROJ/$1.jsonl"   # CLAUDE_CONFIG_DIR may be set here and not in its terminal
   # the spawn prompt names the brief, and it opens the worker's transcript
   [ -f "$f" ] && b=$(head -n 30 "$f" | grep -o "${SPAWN_RE}$H/briefs/[^ \"\\\\]*\\.md" | head -n 1 | sed 's/.* do the task in //')
   # a worker that ran /clear has a new transcript; the prompt hook saw it in the worker's terminal

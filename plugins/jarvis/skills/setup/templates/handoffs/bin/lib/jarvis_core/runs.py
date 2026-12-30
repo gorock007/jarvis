@@ -335,7 +335,10 @@ def brief_of_session(ctx, sid):
     """The brief a session of this checkout worked from, if it was a worker: the spawn prompt
     opening its transcript, else (after /clear) the brief started in the terminal it was seen in."""
     b = ""
-    f = os.path.join(ctx.claude_dir, "projects", re.sub(r"[^A-Za-z0-9]", "-", ctx.root), sid + ".jsonl")
+    for d in (ctx.claude_dir, os.path.join(os.environ.get("HOME", ""), ".claude")):  # CLAUDE_CONFIG_DIR may be set only here
+        f = os.path.join(d, "projects", re.sub(r"[^A-Za-z0-9]", "-", ctx.root), sid + ".jsonl")
+        if os.path.isfile(f):
+            break
     if os.path.isfile(f):
         for line in _head(f, 30):
             m = _SPAWN.search(line)

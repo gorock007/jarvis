@@ -1586,6 +1586,15 @@ class ProcsTest(ProcTemp):
         self.assertEqual(audit_lines(state)[-1],
                          "T signal run=run3 brief=- pid=%d procstart=%s result=skipped: no longer that process" % (p1.pid, s1))
 
+    def test_reap_left_when_ps_fails(self):
+        p = self.spawn("sleep", "30")
+        row = (str(p.pid), procs.lstart_of(p.pid))
+        with unittest.mock.patch.object(procs, "_run_ps", side_effect=OSError(35, "no more processes")):
+            out = procs.reap_left(self.path("state"), [row], "r", "b.md", protect=set(), sleep_fn=lambda s: None)
+        self.assertEqual(out[0][0], str(p.pid))
+        self.assertIn("unknown, may still run (ps: ", out[0][1])
+        self.assertIsNone(p.poll())
+
     def test_claude_here(self):
         root = self.path("repo")
         os.makedirs(root)
@@ -1685,6 +1694,15 @@ class RunsTest(RunsBase):
         with self.assertRaises(Die) as e:
             runs.run_resolve(self.ctx, "term-a")
         self.assertEqual(e.exception.msg, "term-a starts 3 runs: term-ab term-abc1 term-abc2; give more of the id")
+
+    def test_brief_of_session_reads_either_claude_folder(self):
+        proj = re.sub(r"[^A-Za-z0-9]", "-", self.root)
+        self.put("handoffs/briefs/x.md", "# x\n")
+        home = self.path("home")
+        write(os.path.join(home, ".claude/projects", proj, "sid-h.jsonl"), json.dumps(
+            {"message": {"content": "You are a Jarvis worker. Read AGENTS.md, then do the task in handoffs/briefs/x.md. Go."}}) + "\n")
+        with unittest.mock.patch.dict(os.environ, HOME=home):
+            self.assertEqual(runs.brief_of_session(self.ctx, "sid-h"), "handoffs/briefs/x.md")
 
     def test_brief_of_session_takes_the_whole_terminal_id(self):
         """After /clear only sessions/<terminal> ties a session to its brief: tmux's %1 isn't %12."""
@@ -5002,6 +5020,13 @@ class BudgetTest(WatchBase):
         write(os.path.join(self.root, self.BRIEF), "# w\n## Goal\nbudget: min=5\n")
         self.assertEqual(L(self.ctx, self.BRIEF)["min"], "90", "only the header counts")
         self.assertEqual(L(self.ctx, "handoffs/briefs/none.md")["min"], "90")
+
+    def test_handoff_of_prefers_the_one_to_merge(self):
+        write(os.path.join(self.root, "handoffs/merged/2026-12-09-1000-old.md"), "# o\nstatus: partial\nbrief: %s\n" % self.BRIEF)
+        self.assertEqual(budget.handoff_of(self.ctx, self.BRIEF), "handoffs/merged/2026-12-09-1000-old.md")
+        self.handoff()
+        sh = lambda: bash_fn(RUNS_PRELUDE + 'handoff_of "$1"', self.root, self.BRIEF, env=C_ENV).stdout.decode().strip()  # noqa: E731
+        self.assertEqual((budget.handoff_of(self.ctx, self.BRIEF), sh()), ("handoffs/2026-12-06-1000-w.md",) * 2)
 
     def test_settings(self):
         """jarvis.conf's own values: unlimited is no limit, 600k is read as a brief's is, and one that can't be
