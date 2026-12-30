@@ -2214,8 +2214,9 @@ class CapsHelpersTest(CapsBase):
         self.put(self.root, "handoffs/OPEN.md", "Jarvis session: jt-1\n## Running workers\n- a · claude/opus · term r1 · b\n"
                  "- a · codex/x · term r2 · b\n- a · claude/sonnet · term r3 · b\n")
         self.assertEqual((caps.claude_sessions(self.ctx), caps.lead_who(self.ctx)), (3, "Jarvis + 2 running Claude worker(s)"))
-        cx = self.mkctx(JARVIS_LEAD_AGENT="codex")
-        self.assertEqual((caps.claude_sessions(cx), caps.lead_who(cx)), (2, "2 running Claude worker(s) (Jarvis runs on codex)"))
+        for a in ("codex", "opencode"):
+            c = self.mkctx(JARVIS_LEAD_AGENT=a)
+            self.assertEqual((caps.claude_sessions(c), caps.lead_who(c)), (2, "2 running Claude worker(s) (Jarvis runs on %s)" % a))
 
     def test_sess_model(self):
         cwd = "/x/my repo.v2"

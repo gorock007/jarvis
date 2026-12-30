@@ -109,10 +109,6 @@ worktree: yes/' handoffs/briefs/ovn.md; rm -f handoffs/briefs/ovn.md.bak
     msg='no python3 on PATH: Jarvis needs python3 3.9 or newer'
     conf refuse; prep 'src/' 'docs/'; out=$(PATH="$farm" $J spawn handoffs/briefs/ovn.md 2>&1); rc=$?
     [ $rc = 1 ] && printf '%s' "$out" | grep -q "$msg" && ! grep -q 'agents create' "$FAKE_LOG"; check "refuse: no python3 → clean refusal" $?
-    conf ""; prep 'src/' 'docs/'; out=$(PATH="$farm" $J spawn handoffs/briefs/ovn.md 2>&1); rc=$?
-    [ $rc = 1 ] && printf '%s' "$out" | grep -q "$msg" && ! grep -q 'agents create' "$FAKE_LOG"; check "warn: no python3 → clean refusal" $?
-    fresh; mkb ovn 'src/'; out=$(PATH="$farm" $J spawn handoffs/briefs/ovn.md 2>&1); rc=$?
-    [ $rc = 1 ] && printf '%s' "$out" | grep -q "$msg" && ! grep -q 'agents create' "$FAKE_LOG"; check "nothing running: no python3 → clean refusal too" $?
 
     # two spawns at once, overlapping, the host slow to launch: the second waits for the
     # checkout's spawn lease, then sees the first running

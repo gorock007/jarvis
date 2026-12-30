@@ -365,10 +365,6 @@ EOF
         JARVIS_LEAD_LAUNCHED_AGENT=agy $J start 2>&1 >/dev/null | grep -q 'started as agy, and handoffs/jarvis.conf now says codex'; check "…a Jarvis started as another agent is told" $?
         $J doctor 2>/dev/null | grep -q 'Jarvis runs on codex: it is never among them'; check "doctor names codex" $?
         ! $J status | grep -qi agy; check "status for a codex Jarvis says nothing of agy" $?
-        mk m1 claude sonnet low; mk m2 claude sonnet low; mk m3 claude sonnet low; mk m4 claude sonnet low
-        $J spawn handoffs/briefs/m1.md >/dev/null 2>&1 && $J spawn handoffs/briefs/m2.md >/dev/null 2>&1 && $J spawn handoffs/briefs/m3.md >/dev/null 2>&1
-        check "caps: a codex Jarvis isn't a Claude session (3 Claude workers at cap 3)" $?
-        out=$($J spawn handoffs/briefs/m4.md 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q '3 running Claude worker(s) (Jarvis runs on codex)'; check "…a fourth is refused, and says why" $?
         # instructions: the file copy is required, --force or not
         : > handoffs/skills/jarvis-run/references/hosts.md; : > "$FAKE_LOG"
         out=$($J lead --force 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'references/hosts.md is missing or empty' && noran; check "lead: an empty reference of the skill copy refuses, --force too" $?
@@ -442,9 +438,6 @@ EOF
         printf '%s\n' JARVIS_LEAD_PERMISSIONS=ask >> handoffs/jarvis.conf; $J lead >/dev/null 2>&1
         [ "$(jq -r 'join(" ")' "$FAKE_DIR/oc-argv.json" | sed 's/ --prompt .*//')" = '--agent build -m prov/m-1' ]; check "lead=opencode, PERMISSIONS=ask: no --auto" $?
         [ "$(ls -d handoffs/.jarvis/launch/lead/g-* | wc -l | tr -d ' ')" = 1 ]; check "…one launch folder: the old launch's is gone" $?
-        mk n1 claude sonnet low; mk n2 claude sonnet low; mk n3 claude sonnet low; mk n4 claude sonnet low
-        $J spawn handoffs/briefs/n1.md >/dev/null 2>&1 && $J spawn handoffs/briefs/n2.md >/dev/null 2>&1 && $J spawn handoffs/briefs/n3.md >/dev/null 2>&1 \
-          && $J spawn handoffs/briefs/n4.md 2>&1 | grep -q '(Jarvis runs on opencode)'; check "caps: an opencode Jarvis isn't a Claude session; the fourth is refused and says why" $?
       else
         echo "  (opencode lead checks skipped: no node)"
       fi
