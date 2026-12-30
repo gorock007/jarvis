@@ -43,7 +43,7 @@ for m in long wide; do
     && [ "$(grep -c '^submit|' "$uf/$m")" = 1 ] && [ "$(tail -n 1 "$uf/$m")" = "submit|" ]
   check "ultron send (fake, $m): ordered --no-submit pieces of at most 256 bytes rejoin to the flattened text, then one empty submit" $?
 done
-while IFS= read -r p; do printf '%s' "$p" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || exit 1; done < "$uf/wide.pieces"
+iconv -f UTF-8 -t UTF-8 < "$uf/wide.pieces" >/dev/null 2>&1   # a piece per line: a cut character is invalid there
 check "ultron send (fake): multibyte text with no spaces is cut between characters" $?
 usend "$uf/fail" "$long" 2 2>/dev/null; rc=$?
 [ "$rc" = 74 ] && [ "$(wc -l < "$uf/fail")" -eq 1 ] && ! grep -q '^submit|' "$uf/fail"

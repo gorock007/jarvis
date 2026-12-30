@@ -108,7 +108,7 @@ touch "$tmp/afile"
 out=$(JARVIS_LOCK_DIR="$tmp/afile" $J lock docker -- true 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -q "^jarvis lock: can't create $tmp/afile: "; check "a lock folder that can't be made: exit 2, saying why" $?
 
 echo "8. resources"
-bg_in "$r1" "$J" lock docker --wait 30 -- true; q8=$bgpid; sleep 0.3
+bg_in "$r1" "$J" lock docker --wait 30 -- true; q8=$bgpid; waitfor 5 tickets 1
 printf 'pid: 99999\nstart: 1\ncmd: ghost run\n' > "$JARVIS_LOCK_DIR/ghost.slot0"
 out=$($J resources)
 printf '%s\n' "$out" | grep -q '^  slot 0  held  pid [0-9]* · term locktest · [0-9]*s · .*/f5 30$' && printf '%s\n' "$out" | grep -q '^  queue 1 waiting'; check "shows the holder and the queue while held" $?

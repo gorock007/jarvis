@@ -206,6 +206,7 @@ def make_ctx(root, **config):
 class Temp(unittest.TestCase):
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="pr-watch-test."))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)  # not tearDown: a test may call setUp again
         self.root = os.path.join(self.tmp, "repo")
         self.state = os.path.join(self.root, "handoffs/.jarvis")
         os.makedirs(self.state)
@@ -216,9 +217,6 @@ class Temp(unittest.TestCase):
         quiet = unittest.mock.patch.object(watch.machine, "watch_events", return_value=[])
         quiet.start()
         self.addCleanup(quiet.stop)
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- config and repo
@@ -1283,7 +1281,6 @@ class LoopBase(Temp):
     def tearDown(self):
         for lp in self.loops:
             lp.shutdown()
-        Temp.tearDown(self)
 
     def open_md(self, session="jt · claude/opus", workers=()):
         text = "# Open\n\nJarvis session: %s\n\n## Running workers\n%s\n## Next\n" % (session, "".join(w + "\n" for w in workers))
