@@ -89,6 +89,8 @@ need jq
     now=$(date +%s)
     echo "{\"model\":{},\"rate_limits\":{\"five_hour\":{\"used_percentage\":40,\"resets_at\":$((now + 4 * 3600))}}}" \
       | JARVIS_STATUSLINE_CMD='cat >/dev/null; echo mine' $J statusline | grep -qx mine; check "statusline tap runs the user's statusline" $?
+    mkdir -p "$tmp/sl" && echo '{"statusLine":{"command":"echo config-dir"}}' > "$tmp/sl/settings.json"
+    echo '{}' | CLAUDE_CONFIG_DIR="$tmp/sl" $J statusline | grep -qx config-dir; check "…found in CLAUDE_CONFIG_DIR's settings when that is set" $?
     (cd handoffs && bin/jarvis usage --days 1 >/dev/null 2>&1); check "usage runs by a relative path from another folder" $?
     ln -s "$PWD/handoffs/bin/jarvis" "$tmp/linked-jarvis"
     "$tmp/linked-jarvis" usage --days 1 >/dev/null 2>&1 && [ "$("$tmp/linked-jarvis" lock docker -- echo ran 2>/dev/null)" = ran ]; check "…and through a symlink, as lock does" $?
