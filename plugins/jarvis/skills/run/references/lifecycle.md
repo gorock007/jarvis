@@ -311,6 +311,11 @@ A brief overrides the defaults with a line in its header, above the first
 budget: min=120 usd=25 ctx=350k tests=8 attempts=3
 ```
 
+In `handoffs/jarvis.conf`, `JARVIS_BUDGET_MIN`, `_USD`, `_CTX`, `_TESTS` and
+`_ATTEMPTS` set the defaults: a number, or `unlimited` for no limit (`600k`
+works for `_CTX`). `jarvis spawn` refuses one it can't read; until it is fixed,
+running workers have no such limit.
+
 **Step 1, the ask.** The first limit a running worker reaches (in the order
 min, usd, ctx, tests), with no done or partial handoff for its brief yet,
 makes the watcher type one message into its terminal: `[jarvis] Budget

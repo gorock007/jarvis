@@ -4911,6 +4911,40 @@ class BudgetTest(WatchBase):
         self.assertEqual(L(self.ctx, self.BRIEF)["min"], "90", "only the header counts")
         self.assertEqual(L(self.ctx, "handoffs/briefs/none.md")["min"], "90")
 
+    def test_settings(self):
+        """jarvis.conf's own values: unlimited is no limit, 600k is read as a brief's is, and one that can't be
+        read stops the next spawn, never a running worker."""
+        self.bs.update(self.RUN, [("work", "60000"), ("usd", "99"), ("ctx", "590000"), ("tests", "50"), ("read", str(self.now))])
+        U = lambda: budget.usage(self.ctx, self.RUN)  # noqa: E731
+        self.assertEqual(budget.reached(*U()), "min: 1000m/90m")
+        for none in ("unlimited", "", " off ", "Unlimited"):
+            with self.subTest(none=none):
+                self.config(**{"JARVIS_BUDGET_" + k: none for k in ("MIN", "USD", "CTX", "TESTS", "ATTEMPTS")})
+                use, lims = U()
+                self.assertEqual(set(lims.values()), {""})
+                self.assertIsNone(budget.reached(use, lims))
+                self.assertEqual([budget.fmt(k, use, lims) for k in budget.KEYS],
+                                 ["1000m/unlimited", "$99.0/unlimited", "590k/unlimited", "50/unlimited"])
+                self.assertEqual(self.tick(), "", "never asked to stop")
+                self.assertEqual(self.br.sends(self.RUN), [])
+                for i in range(3):
+                    self.record("old%d" % i, brief="handoffs/briefs/o.md", state="merged", spawned="1")
+                budget.budget_gate(self.ctx, "handoffs/briefs/o.md")  # no attempts limit either
+        self.config(JARVIS_BUDGET_CTX="600k")
+        self.assertIsNone(budget.reached(*U()))
+        self.bs.update(self.RUN, [("ctx", "600000")])
+        self.assertEqual(budget.reached(*U()), "ctx: 600k/600k")
+        for k, bad, want in (("MIN", "90m", "a whole number or unlimited"), ("USD", "15usd", "a number or unlimited"),
+                             ("CTX", "1M", "a whole number (600k works too) or unlimited"), ("TESTS", "-1", "a whole number or"),
+                             ("ATTEMPTS", "two", "a whole number or")):
+            with self.subTest(bad=bad):
+                self.config(**dict(self.CFG, **{"JARVIS_BUDGET_" + x: "unlimited" for x in ("MIN", "USD", "CTX", "TESTS")}))
+                self.config(**{"JARVIS_BUDGET_" + k: bad})
+                self.assertIsNone(budget.reached(*U()), "a typo never stops a worker")
+                with self.assertRaises(Die) as e:
+                    budget.budget_gate(self.ctx, "handoffs/briefs/new.md")
+                self.assertIn("JARVIS_BUDGET_%s=%s: give %s" % (k, bad, want), e.exception.msg)
+
     # -- working time
 
     def test_record_screen(self):

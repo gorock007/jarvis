@@ -91,6 +91,25 @@ def parse_kv(kv):
     return None
 
 
+def setting(cfg, key):
+    """A JARVIS_BUDGET_* setting, read as a brief's key=value is: "" for no limit (unlimited, off or
+    empty, as the caps take them), None when it can't be read."""
+    v = cfg.raw("JARVIS_BUDGET_" + key.upper(), "").strip()
+    if v.lower() in ("unlimited", "off", ""):
+        return ""
+    p = parse_kv("%s=%s" % (key, v))
+    return p[1] if p else None
+
+
+def check_settings(cfg):
+    """Die for a budget setting that can't be read: limits() takes it as no limit, so a typo never stops a worker."""
+    for k in KEYS + ("attempts",):
+        if setting(cfg, k) is None:
+            raise Die("JARVIS_BUDGET_%s=%s: give a %snumber%s or unlimited"
+                      % (k.upper(), cfg.raw("JARVIS_BUDGET_" + k.upper(), ""), "" if k == "usd" else "whole ",
+                         " (600k works too)" if k == "ctx" else ""))
+
+
 def _brief_budget(ctx, brief):
     """The brief header's first budget: line (before the first "## "), unless a <placeholder>."""
     if not brief:
@@ -109,9 +128,8 @@ def _brief_budget(ctx, brief):
 
 
 def limits(ctx, brief, run=""):
-    """budget_limits: {min, usd, ctx, tests, attempts}: the defaults, the brief's budget: line, the run's own."""
-    c = ctx.config
-    lims = {k: c.raw("JARVIS_BUDGET_" + k.upper(), "") for k in KEYS + ("attempts",)}
+    """budget_limits: {min, usd, ctx, tests, attempts}: the settings, the brief's budget: line, the run's own; "" = none."""
+    lims = {k: setting(ctx.config, k) or "" for k in KEYS + ("attempts",)}
     over = _brief_budget(ctx, brief) + " " + (runs.store(ctx).get(run, "limits") if run else "")
     for kv in textio.words(over):
         p = parse_kv(kv)
@@ -276,21 +294,21 @@ def usage(ctx, run):
 
 
 def hit(key, use, lims):
-    """budget_hit: reached? (awk's u + 0 >= l + 0, never for an unread value)"""
-    u = use.get(key, "")
-    return u != "" and runs._awk_num(u) >= runs._awk_num(lims.get(key, ""))
+    """budget_hit: reached? (awk's u + 0 >= l + 0, never for an unread value or without a limit)"""
+    u, lim = use.get(key, ""), lims.get(key, "")
+    return u != "" and lim != "" and runs._awk_num(u) >= runs._awk_num(lim)
 
 
 def fmt(key, use, lims):
     """budget_fmt: "<used>/<limit>" as shown."""
     u, lim = use.get(key, "") or "0", lims.get(key, "")
     if key == "min":
-        return "%sm/%sm" % (u, lim)
-    if key == "usd":
-        return "$%.1f/$%s" % (runs._awk_num(u), lim)
-    if key == "ctx":
-        return "%dk/%dk" % (int(runs._awk_num(u) / 1000 + 0.5), int(runs._awk_num(lim) / 1000 + 0.5))
-    return "%s/%s" % (u, lim)
+        u, lim = u + "m", lim and lim + "m"
+    elif key == "usd":
+        u, lim = "$%.1f" % runs._awk_num(u), lim and "$" + lim
+    elif key == "ctx":
+        u, lim = ("%dk" % int(runs._awk_num(x) / 1000 + 0.5) if x else x for x in (u, lim))
+    return "%s/%s" % (u, lim or "unlimited")
 
 
 def reached(use, lims):
@@ -504,6 +522,7 @@ def budget_tick_headless(ctx, run):
 def budget_gate(ctx, brief, after="", force=False):
     """spawn: a brief whose run blew its budget, or that has used its attempts, is respawned only
     --after a handoff for it written since its latest run started, or with --force (logged)."""
+    check_settings(ctx.config)
     rs = runs.store(ctx)
     rl = runs.runs_of(ctx, brief)
     blown, last = [], 0
