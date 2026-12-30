@@ -1612,7 +1612,7 @@ def _settle(t, new, new_kinds, pr=None, send=True):
     queued, none in the outbox) is handled exactly as it always was; one with PR alerts goes
     through _pr_merge and _pr_deliver."""
     ctx, state = t.ctx, t.ctx.state
-    lk = _lock(state)  # a lock held past its 30 s is broken; failing that, the merge goes ahead unlocked, as before
+    lk = _lock(state)  # a lock held past its 30 s is broken; failing that, the merge goes ahead unlocked
     with_pr = False
     try:
         p = watch_pending.read(state)
@@ -2186,7 +2186,6 @@ def cmd_watch(ctx, args, br=None, sleep=time.sleep, ticks=None):
         return watch_stop_headless(ctx)
     if arg == "--pr-status":
         return pr_status(ctx)
-    runs.need_host(ctx)
     os.makedirs(ctx.state, exist_ok=True)
     br = br or bridge.Bridge(ctx)
     if arg == "--once":

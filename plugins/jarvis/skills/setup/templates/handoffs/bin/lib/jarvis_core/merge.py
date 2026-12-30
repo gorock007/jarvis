@@ -472,8 +472,6 @@ def _commit(ctx, o, ho, status, brief, agent, files, bad, push):
                 % (brief or "this handoff (it names no brief)"))
     elif keep:
         note = "--keep-open: nothing closed; still open: %s. Later: handoffs/bin/jarvis close <terminal>" % open_list
-    elif not ctx.host:
-        note = "no host here, so nothing closed: " + open_list
     else:
         closed = 1
         for r in runs:

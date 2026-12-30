@@ -165,18 +165,6 @@ declared_pids() { # the PIDs a handoff lists under "## Processes left running"
     | sed -E 's/^[[:space:]]*[-*][[:space:]]+`?([Pp][Ii][Dd][[:space:]]*)?//' | grep -oE '^[0-9]+' || true
 }
 
-headless_declared() { # $1 = run, $2 = its handoff: "<pid>:<start>" of each live recorded descendant in the process group of a declared PID
-  local procs keep pid st
-  keep=$(declared_pids "$2")
-  [ -n "$keep" ] || return 0
-  procs=$(headless_leftovers "$1" 0)
-  [ -n "$procs" ] || return 0
-  keep=" $(no_pids "$procs" "$(drop_declared "$procs" "$keep")" | awk '{print $2}' | tr '\n' ' ')"
-  headless_procs "$1" | while read -r pid st _; do
-    case "$keep" in *" $pid "*) echo "$pid:$st" ;; esac
-  done
-}
-
 drop_declared() { # $1 = owned_procs lines, $2 = declared PIDs: the lines outside their process groups
   local pid keep=""
   for pid in $2; do keep="$keep $(printf '%s\n' "$1" | awk -v p="$pid" '$2 == p {print $3}')"; done

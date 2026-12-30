@@ -241,7 +241,7 @@ def _describe(ctx, run):
 
 
 def headless_clock(ctx, run, desc=None):
-    """headless_budget_clock: whole seconds the run's CLIs have run, over every invocation; None unknown."""
+    """Whole seconds the run's CLIs have run, over every invocation; None unknown."""
     if desc is None:
         desc = _describe(ctx, run)
     t = procs._text(desc.get("active_sec_total")) if isinstance(desc, dict) else ""

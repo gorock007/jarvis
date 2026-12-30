@@ -46,7 +46,6 @@ rename $tmp, $f or do { unlink $tmp; die "jarvis: cannot replace $f: $!\n" };
 
 run_write() { # $1 = run, $2 = 1: only an existing record (else exit 4), $3 $4 = only while key $3 is $4 (else exit 3; "" = always), then <key> <value> pairs
   local lk="$STATE/run-locks"
-  [ "$RUNS" = "$STATE/runs" ] || lk="$lk/${RUNS##*/}"
   mkdir -p "$RUNS" "$lk" || return 1
   perl -e "$RUN_SET_PL" "$lk/$1.write-lock" "$RUNS/$1" "$2" "$3" "$4" "${@:5}"
 }

@@ -142,7 +142,7 @@ def _read_lines(path):
 
 
 def rec_get(path, key):
-    """fable.sh's rec_get: the first "key: " line's value, "" without one."""
+    """core.sh's rec_get: the first "key: " line's value, "" without one."""
     v = records.value_of(_read_lines(path), key)
     return "" if v is None else v
 

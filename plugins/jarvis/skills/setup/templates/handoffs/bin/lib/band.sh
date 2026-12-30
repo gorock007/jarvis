@@ -84,7 +84,7 @@ usage_burn() {
     }'
 }
 
-# Presentation only: no caller of band()/caps consumes this reducer.
+# band() and the caps don't take this reducer's output; spawn's agy gate does (provider_agy_red).
 provider_report() { # $1 format, $2 legacy band line, remaining query flags
   local format=$1 legacy=$2
   shift 2

@@ -172,7 +172,6 @@ verify_ctx() { # prints the original checkout; 3 = called from outside the workt
     | awk '$1 !~ /^Z/ && NF >= 6 {print $2 "_" $3 "_" $4 "_" $5 "_" $6}')" = "$start" ] || return 1
   printf '%s' "$root"
 }
-JARVIS_VERIFY_ROOT=""
 case "${1:-}" in lock|_verify-lock)
   if [ -n "${JARVIS_VERIFY_CONTEXT:-}" ]; then
     JARVIS_VERIFY_ROOT=$(verify_ctx "$1")
@@ -238,9 +237,8 @@ HOST=$(host_pick)
 [ -n "$HOST" ] && [ -f "$BIN/hosts/$HOST.sh" ] && . "$BIN/hosts/$HOST.sh"
 # shellcheck disable=SC1090
 for JARVIS_M in telemetry band status spawn leftovers runs merge doctor budget watch fable hooks usage lock; do . "$JARVIS_LIB/$JARVIS_M.sh" || exit 1; done
-# the effective lead, after the config and the host (lib/core.sh); commands that never ask skip it,
-# and so does a lib/ without it (a test's stubs)
-case "${1:-}" in statusline|_core|lessons|vision|lock|_verify-lock|_verify-class|_run-set|resources|ui) ;; *) ! type lead_eff_init >/dev/null 2>&1 || lead_eff_init ;; esac
+# the effective lead, after the config and the host (lib/core.sh); commands that never ask skip it
+case "${1:-}" in statusline|_core|lessons|vision|lock|_verify-lock|_verify-class|_run-set|resources) ;; *) lead_eff_init ;; esac
 
 # ---------------------------------------------------------------- main
 

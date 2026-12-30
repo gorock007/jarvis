@@ -33,7 +33,6 @@ JARVIS_AGY_QUOTA_RED_7D=15    # …red
 JARVIS_STALE_MIN=30      # a reading older than this, its window not reset, is treated as amber
 JARVIS_BURN_MIN=20       # the burn rate is the 5-hour % used over this many minutes
 JARVIS_BURN_AMBER=15     # points per JARVIS_BURN_MIN that turn the band amber whatever the projection
-# shellcheck disable=SC2034 # read by lib/status.sh
 JARVIS_OPEN_MAX_KB=16    # OPEN.md over this many KB: jarvis status says to move finished notes to jarvis log
 JARVIS_IDLE_MIN=55       # minutes idle after which a big context is cheaper to clear than reload
 JARVIS_AGY_IDLE_CLEAR=${JARVIS_AGY_IDLE_CLEAR:-0}  # 0 = don't idle-clear agy (1M window); 1 = clear agy after JARVIS_IDLE_MIN
@@ -118,7 +117,6 @@ JARVIS_MODELS_REFRESH_H=${JARVIS_MODELS_REFRESH_H:-24}  # jarvis status re-lists
 # worker behaves the same on either host. Any other agent CLI is one more line.
 # shellcheck disable=SC2016,SC2034
 JARVIS_AGENT_claude='claude --dangerously-skip-permissions ${JARVIS_MODEL:+--model "$JARVIS_MODEL"} ${JARVIS_EFFORT:+--effort "$JARVIS_EFFORT"} "$JARVIS_PROMPT"'
-# shellcheck disable=SC2034
 JARVIS_BUILTIN_claude=$JARVIS_AGENT_claude   # worker_cmd changes the permission flags of this line only, never of jarvis.conf's own
 # shellcheck disable=SC2016,SC2034
 JARVIS_AGENT_codex='codex --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust ${JARVIS_MODEL:+-m "$JARVIS_MODEL"} ${JARVIS_EFFORT:+-c model_reasoning_effort="$JARVIS_EFFORT"} -- "$JARVIS_PROMPT"'

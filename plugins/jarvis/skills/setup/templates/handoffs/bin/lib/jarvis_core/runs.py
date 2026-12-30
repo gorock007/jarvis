@@ -505,19 +505,11 @@ def stop_run(ctx, run, new_state, why, handoff="", br=None):
 
 # ---------------------------------------------------------------- commands
 
-def need_host(ctx):
-    if not ctx.host:
-        raise Die("no host: run Jarvis in a Superset terminal, an Ultron session, a Rex tab or inside tmux, "
-                  "or set JARVIS_HOST in %s/jarvis.conf" % H)
-
-
 def cmd_close(ctx, args):
     """jarvis close <terminal>: a worker given up on; a merged one is closed by merge."""
     if len(args) != 1 or not args[0]:
         raise Die("usage: jarvis close <terminal>")
     run = run_resolve(ctx, args[0])
-    if not hl_is(ctx, run):
-        need_host(ctx)
     if run == openmd.jarvis_terminal(ctx.open):
         raise Die("%s is Jarvis's own terminal" % run)
     # a headless id is closed only when this checkout's helper state is its: no record is made up for it

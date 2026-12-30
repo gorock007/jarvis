@@ -165,10 +165,7 @@ watch_log() { # $1 = what happened (woke, cleared, ...), $2 = kinds, one per eve
 # put, under watch.pending.lock); status reads it here.
 PENDING="$STATE/watch.pending"
 
-pending_get() { # $1 = key
-  [ -f "$PENDING" ] || return 0
-  awk -v k="$1" 'index($0, k ": ") == 1 {print substr($0, length(k) + 3); exit}' "$PENDING"
-}
+pending_get() { rec_get "$PENDING" "$1"; } # $1 = key
 
 pending_token() { # the batch as it stands: its revision, which `watch --ack` must name
   printf '%s|%s' "$(pending_get opened)" "$(pending_get events)" | cksum | awk '{print $1}'

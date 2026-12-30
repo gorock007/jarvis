@@ -436,10 +436,10 @@ class Telemetry(unittest.TestCase):
         fixture = self.root / 'fixture'
         (fixture / 'lib').mkdir(parents=True)
         shutil.copyfile(BIN / 'jarvis', fixture / 'jarvis')
-        for name in ('defaults core hosts host-superset host-ultron host-tmux host-rex host-headless lead band status spawn leftovers runs merge doctor budget watch fable hooks usage lock ui').split():
+        for name in ('defaults core hosts host-superset host-ultron host-tmux host-rex host-headless lead band status spawn leftovers runs merge doctor budget watch fable hooks usage lock').split():
             (fixture / 'lib' / (name + '.sh')).write_text('')
         shutil.copyfile(BIN / 'lib/telemetry.sh', fixture / 'lib/telemetry.sh')
-        (fixture / 'lib/core.sh').write_text('host_pick() { :; }\n')
+        (fixture / 'lib/core.sh').write_text('host_pick() { :; }\nlead_eff_init() { :; }\n')
         (fixture / 'lib/band.sh').write_text('cmd_band() { printf "band:%s:%s\\n" "${1:-}" "${2:-}"; }\n')
         (fixture / 'lib/status.sh').write_text('cmd_status() { echo status-ok; }\n')
         env = dict(os.environ, PATH=str(fake) + os.pathsep + os.environ['PATH'])
