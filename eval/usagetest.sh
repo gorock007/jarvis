@@ -729,6 +729,23 @@ def _():
     eq((x[("codex", "mixed", "worker")]["runs_started"], x[("codex", "m1", "worker")]["runs_started"]), (1, 0), "wall")
 
 
+@case("a brief's model alias and the transcripts' full id share a row")
+def _():
+    full = "claude-sonnet-5-5"
+    r = Repo()
+    r.registry("t1", brief=B % "a", agent="claude", model="sonnet", spawned=(T0 + H) // 1000, ended=(T0 + 2 * H) // 1000, state="merged")
+    r.run("W", "claude", T0 + 3 * H, model="sonnet", brief=B % "b", end=T0 + 4 * H, native="t2")
+    r.ev("model.observed", T0 + 3 * H + M, run_id="W", model=full, model_source="observed")
+    r.registry("t3", brief=B % "c", agent="claude", model="haiku", spawned=(T0 + 5 * H) // 1000, state="running")
+    c = claude(creq("s1", "q0", T0 + H + M, model="claude-haiku-4-5", brief=B % "a", agent_id="sub", usd=0.5),
+               creq("s1", "q1", T0 + H + 2 * M, model=full, brief=B % "a", usd=2.0),
+               creq("s3", "q3", T0 + 5 * H + M, model="claude-opus-5-5", brief=B % "c", usd=1.0))
+    x = rows(r.report(claude=c))
+    eq(sorted(k[1] for k in x), ["claude-haiku-4-5", "claude-opus-5-5", full, "haiku"], "no sonnet row; haiku never seen as itself stays")
+    w = x[("claude", full, "worker")]
+    eq((w["runs_started"], w["priced_runs"], w["api_equivalent_usd"]), (2, 1, 2.0), "both runs and the cost")
+
+
 @case("missing price: unpriced stays null, the USD ratio is incomplete")
 def _():
     r = Repo()
