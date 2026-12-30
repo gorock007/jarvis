@@ -4,12 +4,14 @@ after defaults.sh, jarvis.conf, jarvis.local.conf and the caller's environment. 
 never sources a file and keeps no default of its own: defaults.sh stays the one source."""
 import os
 import re
+import time
 
 from jarvis_core import Die, lead_state, textio
 
 LEADS = ("agy", "codex", "opencode")  # a non-Claude lead jarvis.conf may name; anything else is claude
 CORE = ("ROOT", "ROOTP", "OPEN", "HOST", "TEAM_ROLE", "TEAM_CONF", "JHOME", "CLAUDE_DIR",
         "BASH", "RUNNER", "CALLER_PWD", "LIB", "ENVKEYS")
+LEAD_SEC = 5  # effective_lead asks ps again after this long: a watcher keeps one context for days
 _INT = re.compile(r"-?[0-9]+")
 
 
@@ -102,8 +104,8 @@ def effective_lead(ctx):
     """lead_state.effective_owner for this checkout plus "primary": [agent, model, effort].
     An active owner counts only while the supervisor it records still runs (ps unable to tell
     counts as running): with none, nothing managed runs and jarvis.conf's lead stands again,
-    source "primary" with stale True. Cached per context while lead-owner.json keeps its
-    inode, size and mtime."""
+    source "primary" with stale True. Cached per context for LEAD_SEC while lead-owner.json
+    keeps its inode, size and mtime (a supervisor that died leaves the file as it was)."""
     try:
         st = os.stat(lead_state.owner_path(ctx.state))
         key = (st.st_ino, st.st_size, st.st_mtime_ns)
@@ -111,7 +113,8 @@ def effective_lead(ctx):
         key = None
     primary = primary_lead(ctx.config)
     cached = getattr(ctx, "_lead", None)
-    if cached is not None and cached[0] == key and cached[1] == primary:
+    now = time.monotonic()
+    if cached is not None and cached[0] == key and cached[1] == primary and now - cached[3] < LEAD_SEC:
         return dict(cached[2])
     eff = lead_state.effective_owner(ctx.state, primary)
     if eff["source"] == "runtime" and eff["phase"] == "active" and not _supervisor_runs(ctx):
@@ -119,7 +122,7 @@ def effective_lead(ctx):
         eff.update(source="primary", agent=a, model=m, effort=e, generation=None, deliver=True, stale=True,
                    reason="no live supervisor: the managed owner's state is stale")
     eff["primary"] = list(primary)
-    ctx._lead = (key, primary, eff)
+    ctx._lead = (key, primary, eff, now)
     return dict(eff)
 
 

@@ -2336,6 +2336,21 @@ class StaleOwnerTest(CliTemp):
             self.assertEqual(caps.lead_agent(self.ctx(JARVIS_LEAD_AGENT="claude")), "agy", "ps can't tell: still the owner")
         self.stale_starting_and_failed_keep_their_answers()
 
+    def test_a_context_sees_the_supervisor_die(self):
+        """jarvis watch keeps one context: the supervisor's death shows there too, though it leaves the file as it was."""
+        lead_state.create(self.state, live_owner("agy"))
+        c, clock = self.ctx(JARVIS_LEAD_AGENT="claude"), [1000.0]
+        with unittest.mock.patch.object(time, "monotonic", lambda: clock[0]), \
+                unittest.mock.patch.object(lead_supervisor.procs, "same_proc", return_value=True) as ps:
+            for _ in range(5):
+                self.assertEqual(context.effective_lead(c)["agent"], "agy")
+            self.assertEqual(ps.call_count, 1, "one ps for calls close together")
+            ps.return_value = False
+            clock[0] += 60  # the watcher's next tick
+            eff = context.effective_lead(c)
+            self.assertEqual((eff["source"], eff["agent"], eff.get("stale")), ("primary", "claude", True))
+            self.assertFalse(watch.Lead(c).managed)
+
     def stale_starting_and_failed_keep_their_answers(self):
         from jarvis_core import caps
         os.unlink(self.owner_file())
