@@ -521,7 +521,7 @@ def ignore(ctx, args):
 
 def status_line(ctx):
     """One line when a refresh found something; start a refresh at most every JARVIS_MODELS_REFRESH_H hours."""
-    h = ctx.config.raw("JARVIS_MODELS_REFRESH_H", "") or "24"
+    h = "0" if os.environ.get("JARVIS_NO_REFRESH") else ctx.config.raw("JARVIS_MODELS_REFRESH_H", "") or "24"
     if os.path.isfile(seen_path(ctx)):
         try:
             rows = read_seen(ctx)

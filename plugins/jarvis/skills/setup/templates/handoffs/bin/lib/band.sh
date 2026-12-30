@@ -109,6 +109,7 @@ provider_agy_refresh() { # `agy usage --json`, else `agy -p /quota`, into $JHOME
 # running worker) or a reading already exists. Never waits.
 provider_agy_refresh_bg() {
   local m=${JARVIS_AGY_QUOTA_REFRESH_MIN-15} t
+  [ -z "${JARVIS_NO_REFRESH:-}" ] || return 0   # install.sh's own status: jarvis.conf can't turn this back on
   case "$m" in ''|*[!0-9]*) m=x ;; esac
   if [ "$m" = x ] || [ "${#m}" -gt 4 ] || [ "$((10#$m))" -gt 1440 ]; then
     echo "jarvis: JARVIS_AGY_QUOTA_REFRESH_MIN must be integer minutes 0–1440; using 15" >&2
