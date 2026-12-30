@@ -185,20 +185,11 @@ again in a few minutes" turns. `jarvis watch` runs in its own plain terminal
 and wakes you with a `[jarvis watch]` message when a handoff lands, a
 worker hits a usage limit, a worker sits at a trust or approval prompt, or a
 worker's screen stays frozen with no handoff after its one stall nudge.
-The watcher reads each worker's hook events first (an end without a
-handoff, a permission prompt, a finished turn) and falls back to the screen
-(`references/lifecycle.md`, "Worker events").
-`JARVIS_FASTPATH="trust edit nudge"` handles Codex folder trust, Claude's
-single-edit Yes within the brief's scope (excluding protected paths/settings),
-and one stall nudge per run without waking you. The nudge comes after
-`JARVIS_STALL_MIN`; another frozen interval wakes you. Every action goes to
-`watch.log` and `audit.log`, outside the event batch. Remove a word to disable
-it, or set `""` to wake on prompts/stalls as before.
+The watcher also reads each worker's hook events and answers safe prompts
+itself (`JARVIS_FASTPATH`; see `references/lifecycle.md`).
 Events within `JARVIS_BATCH_SEC` (60 s) of the first come as one
 message. If you've been idle past `JARVIS_IDLE_MIN`, it `/clear`s you first.
-`jarvis spawn` also marks the checkout as trusted in Codex's config before a
-Codex worker starts, so Codex's first-run "Trust this folder?" prompt doesn't
-hold it. So when there's nothing to decide, update `OPEN.md` and
+So when there's nothing to decide, update `OPEN.md` and
 stop.
 With `JARVIS_PR_POLL_MIN` set, it also wakes you for GitHub PR activity: on a
 `PR …` alert, follow `references/pr-watching.md`. When the user says
@@ -300,8 +291,7 @@ list is the contract.
    left running: browsers, servers and
    jobs whose command line names that worker's scratch folder. Anything the
    handoff lists under **Processes left running** is kept. Tell the user
-   when it stopped something. The security-guidance plugin reviews that
-   commit once, in the background.
+   when it stopped something.
 5. If the job has another phase, spawn its brief with `--after` the handoff
    you just merged. Add any other follow-up to **To-do**.
 6. End the batch with the verification list from `JARVIS.md`: what the user

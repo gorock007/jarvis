@@ -1,24 +1,5 @@
 # Lifecycle and locks — how workers end, how long they run, and how heavy checks share the machine
 
-Three problems, one file. A worker that finished can stay alive: its agent CLI
-sits at a prompt in a terminal nobody closes, and it no longer counts toward
-the Claude cap. And workers can't see each other's heavy commands: three of
-them once ran the same Docker test suite at once, and the machine stalled.
-And a worker that has gone wrong keeps spending: 67% of worker spend once
-happened past 150k of context, and one brief was respawned again and again
-without anyone changing it.
-
-The fixes:
-
-- **Lifecycle.** Every spawn leaves a run record. Merge and close end the
-  worker and check that it's gone. `jarvis doctor` explains everything still
-  alive.
-- **Budgets.** Each worker has limits on working time, estimated cost,
-  context, failed tests and attempts. Past one, it is asked for a partial
-  handoff, and a brief that blew its budget isn't respawned unchanged.
-- **Locks.** A heavy command runs only while it holds a lease for its class.
-  The lease is shared by every process on the machine.
-
 ```bash
 handoffs/bin/jarvis close <terminal>                # cancel a worker: close, verify, record
 handoffs/bin/jarvis doctor [--apply | --quiet]     # what's alive in this checkout, and why
@@ -67,8 +48,7 @@ from `ps`, Claude Code's session records and the host's terminal list at the
 moment of asking. A stored copy of that would only go stale.
 
 Spawn also writes the terminal into the brief's `started:` line. It inserts
-the line when the brief has none. A brief without that line used to leave
-its worker with no record, and merge then had nothing to close.
+the line when the brief has none.
 
 If the brief already has a `running` run, spawn warns. Merge closes every
 worker of a brief, so it names the `jarvis close <id>` for the old one.
@@ -255,13 +235,6 @@ still reads the screen, for an ended worker too.
   nudge (text typed into a busy agent only queues). Logged `source stall:busy`.
 - **No events, or another agent**: the frozen-screen check, as before.
 
-Each raised or auto-handled event also writes a line to `watch.log` naming
-what raised it: `<UTC time>`, a tab, `source`, a tab, `<kind>:<event|screen>`,
-a tab, `1`. The tags are `ended:event`, `prompt:event`, `prompt:screen`,
-`stall:event`, `stall:screen`, `nudge:event`, `nudge:screen`, `edit:event`,
-`edit:screen`, `trust:event` and `trust:screen`. `jarvis usage` doesn't
-count these lines.
-
 **Limits**
 
 - On Superset and Ultron a worker's first `working` event can fire before
@@ -274,9 +247,6 @@ count these lines.
   keeps the screen path. With `OPENCODE_CONFIG_CONTENT` already set, so
   does OpenCode. With the built-in line Codex never asks for approval, so
   `permission` is not expected from it.
-- A tmux worker spawned before its `jarvis` was upgraded has no
-  `JARVIS_RUN`, so its lines have an empty `run` and count for nothing until
-  it is respawned.
 - An OpenCode `stop` has no detail, and a crash of its whole window writes no
   `ended`.
 - Claude's `Notification` payload was never captured from a live permission
@@ -336,9 +306,7 @@ the partial handoff, send a nudge, or raise a limit with `jarvis budget
 <terminal> usd=30` when the work is on track. That merges the values into
 the run's limits, re-arms the ask and the pause, and writes a `budget-raise`
 line. `attempts=` isn't settable there, since it is per brief. With no values
-it prints the budget line. Workers already running when budgets arrive start
-counting minutes at zero, but their cost and context are read from the
-whole transcript, so one can be asked on the first tick.
+it prints the budget line.
 
 **The respawn gate.** `jarvis spawn` refuses a brief when any of its runs
 reached a budget, or when it already has `attempts` runs. The refusal names
@@ -514,9 +482,7 @@ doctor: 1 finished terminal open — handoffs/bin/jarvis doctor
 Then run `--apply` if it lists only finished and lost things. A busy finished
 worker is a question: is it really done?
 
-Doctor finds Jarvis by the prompt hook's records. In a repo still on an older
-`bin/jarvis`, Jarvis shows as `not a worker` until the repo is upgraded,
-unless doctor runs from Jarvis's own terminal. It's never acted on either way.
+Doctor finds Jarvis by the prompt hook's records, and never acts on it.
 
 ## Heavy checks: who runs what
 
@@ -621,11 +587,9 @@ It needs perl, which macOS ships (macOS has no `flock(1)`).
   without the lease, and says so. A CI runner has no other agents to queue
   behind.
 - **No perl, anywhere else:** exit 2. The command isn't run.
-- **`bin/jarvis-lock.pl` missing:** exit 2, "re-run jarvis:setup". This
-  happens when a repo was upgraded by copying only `bin/jarvis`. Copying only
-  `bin/jarvis` without `lib/` is worse: every command, `lock` and `hook
-  prompt` included, exits 1 with "re-run jarvis:setup". Only `hook event` and
-  `hook pretool` (when it has nothing to deny) still exit 0, silently.
+- **`bin/jarvis-lock.pl` missing:** exit 2, "re-run jarvis:setup". Without
+  `lib/`, every command exits 1 saying the same, except `hook event` and a
+  `hook pretool` with nothing to deny.
 
 `lock` needs no OPEN.md, no host and no `jarvis.conf`. It works from any
 directory, and runs the command in the directory it was called from.
@@ -830,45 +794,14 @@ choice.
   terminal. Only one bound to the current generation can make a handover an
   emergency. While the owner state is unavailable or invalid, the watcher
   doesn't read the lead's screen for limits.
-- **Automatic requests.** Each tick, the watcher reads both agents' cached
-  quota in a bounded background job (2 s). While agy leads or is the target,
-  it also refreshes agy's quota in a second job (10 s), at most every
-  `JARVIS_AGY_QUOTA_REFRESH_MIN`. When a request is due but must wait (the
-  target is low, unknown, red or limited, the cooldown is running, or the
-  episode's attempt is used), the reason goes in
-  `handoffs/.jarvis/handover.hold`. `jarvis status` shows it as `automatic
-  handover held since HH:MM: <why>`, and `watch.log` gets `handover-hold`
-  each time the kind of reason changes.
-
-**Idle clear.** The watcher never idle-clears an agy lead unless
-`JARVIS_AGY_IDLE_CLEAR=1`. The default is `0`: agy's window is 1M tokens.
-Claude, Codex and OpenCode leads are cleared past `JARVIS_IDLE_MIN` as
-before.
+- **Automatic requests.** Each tick reads cached quota in a background job
+  (2 s; agy's refresh is a second one, 10 s), and `watch.log` gets
+  `handover-hold` each time the kind of hold reason changes (`hosts.md`,
+  "Lead handover").
 
 ## Settings
 
-All in `handoffs/jarvis.conf`:
-
-| Setting | Default | What it does |
-| --- | --- | --- |
-| `JARVIS_BUDGET_MIN` | `90` | Working minutes before the ask |
-| `JARVIS_BUDGET_USD` | `15` | Estimated dollars (API-equivalent) |
-| `JARVIS_BUDGET_CTX` | `600000` | Context tokens of the last turn |
-| `JARVIS_BUDGET_TESTS` | `6` | Failed test runs |
-| `JARVIS_BUDGET_ATTEMPTS` | `2` | Runs per brief. A brief's `budget:` line overrides all five. |
-| `JARVIS_BUDGET_SEC` | `300` | How often the watcher reads a worker's transcript |
-| `JARVIS_BUDGET_GRACE_MIN` | `10` | Minutes between the ask and Escape |
-| `JARVIS_REAP` | `1` | Merge and close stop a closed worker's surviving agent and its leftovers. `0`: they only name them. |
-| `JARVIS_LOAD_WARN` | `1.0` | Status and the watcher warn when the 5-minute load passes this times the core count. `0` = off. |
-| `JARVIS_STOP_GRACE` | `10` | Seconds merge and close wait for a closed terminal and its agent to go |
-| `JARVIS_LOCK_<class>` | `docker="host 1"`, `suite="host 1"` | A lock class: `"<host\|checkout> <capacity>"` |
-| `JARVIS_LOCK_WAIT` | `3600` | Seconds a waiter queues before exit 75. `--wait` overrides it. |
-| `JARVIS_LOCK_DIR` | `~/.jarvis/locks` | Where the leases live. Per user, so two users don't share leases. |
-| `JARVIS_REUSE_MAX_AGE` | `7200` | How old a stored pass may be and still be reused |
-| `JARVIS_REUSE_ENV` | empty | Variables whose values count toward "identical", e.g. `"NODE_ENV"` |
-| `JARVIS_VERIFY_MAX_SEC` | `7200` | The largest `timeout=` a `bash verify` block may ask for |
-| `JARVIS_OVERLAP` | `warn` | Spawn's scope check: `warn` and spawn, or `refuse` |
-| `JARVIS_SPAWN_WAIT` | `120` | Seconds a spawn waits for another spawn's lease |
+All in `handoffs/jarvis.conf`, each documented beside its key.
 
 The two `JARVIS_REUSE_*` settings apply to `jarvis lock --reuse` and `merge
 --verify --reuse` alike. `verify` and `spawn` are reserved lock class names:
@@ -896,21 +829,3 @@ set them.
   Doctor uses them when present and never depends on them.
 - A lease is per user (`$HOME`). Two users on one machine don't queue for
   each other.
-
-## Not built, on purpose
-
-- **No database or heartbeats.** Process state is read from the OS when it's
-  needed. A heartbeat is a second, staler copy of what the OS already knows,
-  and it needs a writer loop to keep it alive.
-- **No large state machine.** Four run states cover every action doctor
-  takes.
-- **No global reaper.** Doctor acts only when asked (`--apply`), and only on
-  what Jarvis owns.
-- **No command parsing or PreToolUse hook for heavy commands.** A hook would
-  work only for Claude and would have to guess from shell text. Wrapping the
-  script where it's declared catches every caller.
-- **No stale-lease reclaim, owner check or PID-reuse handling for locks.**
-  The kernel releases a flock when its holder dies, so none of these can go
-  wrong.
-- **No CPU or thermal monitor, scheduler, or Docker container cleanup.**
-  What a repo's suite leaves behind is the repo's to clean up.

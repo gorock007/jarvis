@@ -137,15 +137,8 @@ brief is merged or closed.
 ## Overrides and conflicts
 
 If the user overrides a recalled rule, cite that message in a proposal with
-the original id:
-
-```bash
-handoffs/bin/jarvis vision propose --from-feedback <feedback-id> \
-  --statement "<the user's replacement rule>" \
-  --applies-when "<when it applies>" --concepts "<domain nouns and synonyms>" \
-  --quote "<verbatim excerpt>" --kind judgment \
-  --authority explicit_instruction --contradicts <rule-id>
-```
+`--contradicts <original rule id>` and the user's replacement rule as the
+statement.
 
 Put the candidate through project approval. Tell the user that, if kept,
 `vision review` will ask: “Exception for this project, or change the rule?”

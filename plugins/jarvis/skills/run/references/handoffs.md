@@ -81,21 +81,8 @@ npm ci && npm test 2>&1 | tail -40
 
 ## Handoff — worker → Jarvis
 
-`handoffs/YYYY-MM-DD-HHMM-<slug>.md`, from `handoffs/TEMPLATE.md`.
-
-```markdown
-# <one-line task title>
-status: done | blocked | partial
-agent: claude <model> | codex <model>
-brief: handoffs/briefs/<file>.md
-## What the user asked
-## What changed
-## Files
-- path — created | modified | deleted
-## Checks run
-## Questions for the user
-## Notes for Jarvis
-```
+`handoffs/YYYY-MM-DD-HHMM-<slug>.md`, in the format under
+"When you finish a task" in `AGENTS.md`.
 
 - `blocked` means: questions in **Questions for the user**, nothing built yet.
   Jarvis batches them; the worker keeps its terminal open and waits for
@@ -137,10 +124,6 @@ One file, four lists: **Questions for the user**, **Running workers**,
 id (`jarvis start`) and the usage band (`jarvis status`). `jarvis spawn`
 and `jarvis merge` maintain **Running workers**. Jarvis can be `/clear`ed
 between batches, so this file must always hold what a fresh session needs. Every state change above is a one-line edit here.
-It holds only what's open: finished notes, session logs and "landed" records
-go to `jarvis log "<text>"` (`handoffs/log/YYYY-MM.md`, committed by merge,
-read by nothing at start). `jarvis status` prints its size and flags it over
-`JARVIS_OPEN_MAX_KB` (16), an extra `## ` section, to-do lines over 300
-characters, and lines naming a brief or handoff already merged. Jarvis never
+Jarvis never
 reconstructs state by scanning folders or terminals; if `OPEN.md` is wrong,
 fix `OPEN.md`.
