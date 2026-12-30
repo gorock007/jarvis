@@ -16,7 +16,8 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd)
 tpl="$here/../plugins/jarvis/skills/setup/templates"
 tmp=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/jarvis-fgate.XXXXXX")" && pwd -P)
-trap 'for p in $(cat "$tmp"/pty/*/*.pid 2>/dev/null); do kill -9 "$p" 2>/dev/null; done; chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
+# a pty helper that left its .rc has ended: its PID may be another process's by now
+trap 'for p in "$tmp"/pty/*/*.pid; do [ -f "${p%.pid}.rc" ] || kill -9 "$(cat "$p" 2>/dev/null)" 2>/dev/null; done; chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
 case "$tmp" in *[Ff][Aa][Bb][Ll][Ee]*) echo "fabletest: TMPDIR names fable, which would hide the hook cases: set TMPDIR elsewhere" >&2; exit 2 ;; esac
 . "$here/check.sh" || exit 1
 command -v jq >/dev/null 2>&1 || { echo "fabletest: skipped (jq not installed)"; echo "fabletest: all passed"; exit 0; }

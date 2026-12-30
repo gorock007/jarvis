@@ -60,7 +60,7 @@ EOT
   [ "$jobs" -gt 1 ] && [ "$(printf '%s\n' "$names" | wc -l)" -gt 1 ] || return 0
 
   groups_tmp=$(mktemp -d "${TMPDIR:-/tmp}/jarvis-groups.XXXXXX") || exit 1
-  groups_pids=
+  groups_pids=' '   # the children still running, a space on each side of each
   trap groups_stop EXIT; trap 'exit 130' INT; trap 'exit 143' TERM HUP
   local pids=() left=() total=0
   while IFS= read -r name; do left[$total]=$name; pids[$total]=; total=$((total + 1)); done <<EOT
@@ -70,13 +70,14 @@ EOT
   while [ "$i" -lt "$total" ]; do
     while [ "$next" -lt "$total" ] && [ "$running" -lt "$jobs" ]; do
       GROUPS_CHILD=1 GROUPS_ONLY=${left[$next]} "$BASH" "$self" </dev/null > "$groups_tmp/$next" 2>&1 &
-      pids[$next]=$!; groups_pids="$groups_pids $!"; next=$((next + 1)); running=$((running + 1))
+      pids[$next]=$!; groups_pids="$groups_pids$! "; next=$((next + 1)); running=$((running + 1))
     done
     sleep 0.1
     n=$i
     while [ "$n" -lt "$next" ]; do  # bash 3.2 has no wait -n: a child that ended fails kill -0, and wait still has its status
       if [ -n "${pids[$n]}" ] && ! kill -0 "${pids[$n]}" 2>/dev/null; then
         rc=0; wait "${pids[$n]}" || rc=$?
+        groups_pids=${groups_pids/ ${pids[$n]} / }   # its PID can be another process's from here on
         echo "$rc" > "$groups_tmp/$n.rc"; pids[$n]=; running=$((running - 1))
       fi
       n=$((n + 1))

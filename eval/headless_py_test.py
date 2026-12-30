@@ -52,13 +52,18 @@ def after(flag):
     a = sys.argv[1:]
     return a[a.index(flag) + 1] if flag in a else None
 child = None
+def lstart(pid):  # as jarvis records it
+    raw = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], stdout=subprocess.PIPE,
+                         env=dict(os.environ, TZ="UTC", LC_ALL="C")).stdout
+    return "_".join(raw.decode().split())
 def spawn_child(ignore_term=False):
     global child
     code = "import signal,time\n" + ("signal.signal(signal.SIGTERM, signal.SIG_IGN)\n" if ignore_term else "") \
         + "time.sleep(60)\n"
     child = subprocess.Popen([sys.executable, "-I", "-c", code])
+    start = lstart(child.pid)
     with open(os.path.join(d, "child-%d" % child.pid), "w") as f:
-        f.write(str(child.pid))
+        f.write(start)
 def on_int(s, fr):
     if child:
         child.terminate(); child.wait()
@@ -491,11 +496,9 @@ class Live(unittest.TestCase):
             except (OSError, ValueError, KeyError):
                 pass
         for pid in self.children():
-            procs.append((pid, None))
+            procs.append((pid, (self.fake / ("child-%d" % pid)).read_text()))
         for pid, start in procs:
-            if start is None or hl.lstart_of(pid) == start:
-                if start is None and pid not in self.children():
-                    continue
+            if start and hl.lstart_of(pid) == start:
                 try:
                     os.kill(int(pid), signal.SIGKILL)
                 except (ProcessLookupError, PermissionError):
