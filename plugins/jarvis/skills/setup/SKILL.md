@@ -24,8 +24,8 @@ Reference files next to this skill. Read them when you need the detail:
   and why each piece exists (what each helper needs, the seven things
   `settings.json` does, the allowed commands). Read it before you write or
   merge a file you aren't sure of.
-- `references/upgrading.md`: the version-by-version upgrade recipes (0.2 to
-  1.3), for the by-hand route and the "do by hand" items `install.sh --upgrade`
+- `references/upgrading.md`: the version-by-version upgrade recipes,
+  for the by-hand route and the "do by hand" items `install.sh --upgrade`
   leaves.
 
 Why each piece exists, with the measured numbers, is in the `jarvis:run`
@@ -166,12 +166,7 @@ empty):
 | `{{MAX_CLAUDE}}`, `{{AMBER}}`, `{{RED}}` | jarvis.conf | `unlimited` or a whole number; numbers (defaults `unlimited`, 50, 75) |
 
 The other `jarvis.conf` keys stay as the template has them, commented at
-their defaults: `JARVIS_MAX_CLAUDE_GLOBAL`, `JARVIS_MAX_OPUS`,
-`JARVIS_AMBER_GLOBAL`/`_OPUS`, `JARVIS_RED_GLOBAL`/`_OPUS`,
-`JARVIS_ACTIVE_MIN`, `JARVIS_PENDING_SEC`, `JARVIS_STALE_MIN`,
-`JARVIS_BURN_MIN`, `JARVIS_BURN_AMBER`, the `JARVIS_BUDGET_*` limits,
-`JARVIS_FABLE_TTL_MIN`, `JARVIS_FABLE_SUPERSET_AGENT`, `JARVIS_SPAWN_WAIT`,
-`JARVIS_OVERLAP` and `JARVIS_VERIFY_MAX_SEC`. When upgrading an existing
+their defaults and documented beside each. When upgrading an existing
 `jarvis.conf`, append the ones it lacks.
 
 Set `JARVIS_PLUGIN_VERSION=<"version" in .claude-plugin/plugin.json>`
@@ -181,13 +176,9 @@ Set `JARVIS_PLUGIN_VERSION=<"version" in .claude-plugin/plugin.json>`
 Then:
 
 - Copy `templates/handoffs/` to `<repo>/handoffs/`, keeping the `.gitkeep`s
-  (this includes `handoffs/bin/lib/`, which `bin/jarvis` sources and which
-  needs no `chmod`, and `handoffs/bin/jarvis-verify.py`,
-  `handoffs/bin/jarvis-scope.py`, `handoffs/bin/jarvis-telemetry.py`,
-  `handoffs/bin/jarvis-provider.py` and `handoffs/bin/jarvis-usage.py`,
-  which run through `python3 -I -B` and need no `chmod`, and so do `jarvis-lessons.py` and `lessons-prompt.txt`), and `chmod +x handoffs/bin/jarvis handoffs/bin/jarvis-lock.pl handoffs/bin/jarvis-headless.py handoffs/bin/jev.sh`.
-  Skip `jev.sh` if the user said no to Jev. This also brings
-  `handoffs/bin/lead-opencode.mjs`, the OpenCode lead's plugin.
+  (this includes `handoffs/bin/lib/`, which `bin/jarvis` sources), and
+  `chmod +x handoffs/bin/jarvis handoffs/bin/jarvis-lock.pl handoffs/bin/jarvis-headless.py handoffs/bin/jev.sh`.
+  Skip `jev.sh` if the user said no to Jev.
 - Copy this plugin's `skills/run/SKILL.md` and `skills/run/references/` to
   `<repo>/handoffs/skills/jarvis-run/` (tracked). A Codex or OpenCode Jarvis
   reads its instructions there, and `jarvis lead` refuses without them.
@@ -292,7 +283,7 @@ version. Then run section 4's checks.
 - **Without Claude Code**, a clone of this repo can set up a repo with
   `plugins/jarvis/install.sh` (the plugin's `docs/install.md`), which fills
   the same templates, and upgrade a set-up one with `install.sh --upgrade`
-  (section 5; `references/upgrading.md`, sections 11 to 13).
+  (section 5; `references/upgrading.md`).
 - One checkout, many terminals. Workers share it, which is why the git
   rules in `AGENTS.md` are absolute. If the user wants isolated
   worktrees per worker instead, that is Superset's built-in
