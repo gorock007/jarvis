@@ -570,7 +570,7 @@ _PROVIDER = {}
 
 
 def provider_module(ctx):
-    """jarvis-provider.py, loaded once from beside bin/jarvis (pr_watch.provider_module's pattern)."""
+    """jarvis-provider.py, loaded once from beside bin/jarvis."""
     if "mod" not in _PROVIDER:
         _PROVIDER["mod"] = None
         try:

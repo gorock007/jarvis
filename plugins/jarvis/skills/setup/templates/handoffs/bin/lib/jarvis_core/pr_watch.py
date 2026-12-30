@@ -1,7 +1,7 @@
 """The watcher's opt-in GitHub PR poller (JARVIS_PR_POLL_MIN > 0): model-free, read-only,
 cached `gh api` requests. Nothing here runs a model, fetches git objects or writes to GitHub.
 
-  PrConfig / discover_repo     the seven settings and the repo they watch (local only)
+  PrConfig / discover_repo     the settings and the repo they watch (local only)
   run_gh / parse_http          one bounded gh child: argv, no shell, capped output, reaped
   poll_checks                  whether the open PRs' checks finished, with what is left of the slice
   poll_slice                   one slice of a scan, on a copy of the state: <= 20 requests, <= 8 s
@@ -24,7 +24,7 @@ import subprocess
 import time
 from email.utils import parsedate_to_datetime
 
-from jarvis_core import fsutil, logs, textio
+from jarvis_core import fsutil, lead_quota, logs, textio
 
 STATE_FILE = "pr-state.json"
 LOCK_FILE = "pr-poll.lock"
@@ -188,17 +188,14 @@ def parse_remote(url):
     return _repo(host, owner, name)
 
 
-def discover_repo(ctx, conf, git=None):
+def discover_repo(ctx, conf):
     """(Repo, "") or (None, why): JARVIS_PR_REPO, else origin's URL read locally (no gh, no fetch)."""
     if conf.repo:
         return parse_repo_override(conf.repo), ""
     try:
-        if git is not None:
-            url = git()
-        else:
-            p = subprocess.run(["git", "remote", "get-url", "origin"], cwd=ctx.root, stdin=subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
-            url = textio.decode(p.stdout) if p.returncode == 0 else ""
+        p = subprocess.run(["git", "remote", "get-url", "origin"], cwd=ctx.root, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
+        url = textio.decode(p.stdout) if p.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         url = ""
     if not url.strip():
@@ -209,19 +206,19 @@ def discover_repo(ctx, conf, git=None):
 
 # ---------------------------------------------------------------- one gh request
 
-def gh_env(env=None):
-    e = dict(os.environ if env is None else env)
+def gh_env():
+    e = dict(os.environ)
     for k in ("GH_DEBUG", "DEBUG", "GH_FORCE_TTY", "CLICOLOR_FORCE"):
         e.pop(k, None)
     e.update(GH_PROMPT_DISABLED="1", GH_PAGER="cat", PAGER="cat", NO_COLOR="1", GH_NO_UPDATE_NOTIFIER="1")
     return e
 
 
-def run_gh(argv, cwd, timeout, env=None):
+def run_gh(argv, cwd, timeout):
     """(rc, stdout bytes, error code or None). Reads both pipes with a hard cap; on timeout or
     overflow the gh child this call started is killed and reaped, nothing else."""
     try:
-        p = subprocess.Popen(argv, cwd=cwd, env=gh_env(env), stdin=subprocess.DEVNULL,
+        p = subprocess.Popen(argv, cwd=cwd, env=gh_env(), stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError as e:
         return None, b"", "missing-gh" if e.errno in (errno.ENOENT, errno.EACCES, errno.ENOTDIR) else "gh-failed"
@@ -296,8 +293,6 @@ def parse_http(raw):
                 headers[name] = headers[name] + ", " + val if name in headers and name == "link" else val
         last = (int(m.group(1)), headers, nxt)
         pos = nxt
-        if not _STATUS.match(raw, pos):
-            break
     if last is None:
         return None
     status, headers, at = last
@@ -494,7 +489,7 @@ def valid_state(s):
     for k in ("next_poll_at", "failures", "next_seq", "last_success_at"):
         if type(s.get(k)) is not int:
             return False
-    for k in ("retry_at", "last_error_at"):  # older 2A files lack them; load_state defaults them
+    for k in ("retry_at", "last_error_at"):  # older state files lack them; load_state defaults them
         if k in s and type(s[k]) is not int:
             return False
     if type(s.get("catch_up", False)) is not bool:  # newer than schema-1's first files
@@ -618,11 +613,9 @@ def detail_endpoint(repo, family, n):
 class Slice:
     """One bounded pass: serial requests, each given what is left of the slice's time."""
 
-    def __init__(self, st, conf, repo, now, root, runner=None, clock=time.monotonic):
+    def __init__(self, st, conf, repo, now, root):
         self.st, self.conf, self.repo, self.now, self.root = st, conf, repo, now, root
-        self.runner = runner or run_gh
-        self.clock = clock
-        self.t0 = clock()
+        self.t0 = time.monotonic()
         self.n = 0
         self.hint = 0
         self.items = []
@@ -633,7 +626,7 @@ class Slice:
 
     def get(self, endpoint, kind, number=0, key=None):
         """(objects, next endpoint) for one page, from a 200 or from the cache a 304 confirms."""
-        left = SLICE_SEC - (self.clock() - self.t0)
+        left = SLICE_SEC - (time.monotonic() - self.t0)
         if self.n >= SLICE_REQUESTS or left <= 0.2:
             raise Stop()
         self.n += 1
@@ -643,7 +636,7 @@ class Slice:
                 "--header", "Accept:" + ACCEPT, "--header", "X-GitHub-Api-Version:" + API_VERSION, endpoint]
         if cached and cached.get("etag") and "objects" in cached:
             argv += ["--header", "If-None-Match: " + cached["etag"]]
-        rc, raw, code = self.runner(argv, self.root, left)
+        rc, raw, code = run_gh(argv, self.root, left)
         if code:
             raise Stop(code)
         resp = parse_http(raw)
@@ -658,7 +651,7 @@ class Slice:
                 self.st["pages"].pop(key, None)
                 raise Stop("stale-cache")
             nxt = next_link(headers.get("link"), self.repo, endpoint) if "link" in headers else cached.get("next")
-            cached.update(next=nxt, fetched_at=self.now)
+            cached.update(next=nxt)
             return cached["objects"], nxt
         if status == 200:
             try:
@@ -676,8 +669,7 @@ class Slice:
             etag = headers.get("etag", "")
             if "\r" in etag or "\n" in etag or len(etag) > 512:
                 etag = ""
-            self.st["pages"][key] = {"etag": etag, "next": nxt, "objects": objs, "fetched_at": self.now,
-                                     "number": number}
+            self.st["pages"][key] = {"etag": etag, "next": nxt, "objects": objs, "number": number}
             return objs, nxt
         raise self.http_error(status, headers, body)
 
@@ -745,15 +737,13 @@ def _finish_detail(sl, cur):
     reopened = prev is not None and not prev.get("open", True)
     episode = (prev or {}).get("episode", 0) + (1 if prev is None or reopened else 0)
     new = {"updated_at": obs["updated_at"], "head_sha": obs["head_sha"], "material_hash": obs["material_hash"],
-           "draft": obs["draft"], "open": True, "seeded": True, "last_seen_at": sl.now, "episode": episode,
-           "closed_at": 0}
+           "draft": obs["draft"], "open": True, "episode": episode, "closed_at": 0}
     for fam in FAMILIES:
         new[fam] = {}
         for o in part.get(fam, []):
-            e = {"updated_at": o["updated_at"], "fingerprint": o["fingerprint"], "author_id": o["author_id"],
-                 "ignored": _ignored(o, st, conf, fam)}
+            e = {"fingerprint": o["fingerprint"], "ignored": _ignored(o, st, conf, fam)}
             if fam == "reviews":
-                e.update(state=o["state"], submitted_at=o["submitted_at"], commit_id=o["commit_id"])
+                e.update(state=o["state"], submitted_at=o["submitted_at"])
             new[fam][str(o["id"])] = e
     if prev is not None and prev.get("checks") and prev["checks"]["head"] == obs["head_sha"] and not reopened:
         new["checks"] = prev["checks"]
@@ -897,10 +887,10 @@ def _list_done(sl, scan):
     scan["phase"], scan["list_next"] = "detail", None
 
 
-def poll_slice(st, conf, repo, now, root, runner=None, clock=time.monotonic):
+def poll_slice(st, conf, repo, now, root):
     """One due slice on st (the caller's copy): (st, new outbox items, Stop or None). Budget
     exhaustion is progress, not an error; a failed resource keeps its place for the next slice."""
-    sl = Slice(st, conf, repo, now, root, runner, clock)
+    sl = Slice(st, conf, repo, now, root)
     err = None
     try:
         actor = st.get("actor")
@@ -909,7 +899,6 @@ def poll_slice(st, conf, repo, now, root, runner=None, clock=time.monotonic):
             who = objs[0]
             if actor and actor.get("id") != who["id"]:
                 keep = new_state(st["repo"], st, catch_up=st.get("catch_up", False))
-                keep["revision"] = st["revision"]
                 st.clear()
                 st.update(keep)
             st["actor"] = {"login": who["login"], "id": who["id"], "checked_at": now}
@@ -1100,26 +1089,6 @@ class PollLock:
             self.fd = None
 
 
-_PROVIDER = {}
-
-
-def provider_module(ctx):
-    """jarvis-provider.py, loaded once from beside bin/jarvis (as runs.telemetry_module loads its helper)."""
-    if "mod" not in _PROVIDER:
-        _PROVIDER["mod"] = None
-        try:
-            import importlib.util
-            import sys
-            sys.dont_write_bytecode = True
-            spec = importlib.util.spec_from_file_location("jarvis_provider", os.path.join(ctx.lib, os.pardir, "jarvis-provider.py"))
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            _PROVIDER["mod"] = mod
-        except Exception:  # noqa: BLE001 (no reading is amber, never an error)
-            pass
-    return _PROVIDER["mod"]
-
-
 def _worse(a, b):
     order = {"green": 0, "amber": 1, "red": 2}
     return a if order.get(a, 1) >= order.get(b, 1) else b
@@ -1128,22 +1097,16 @@ def _worse(a, b):
 def agy_band(ctx, now):
     """Gemini's cached 5h/7d reading as a band: red when either window is fresh and red; amber
     when it is missing, stale, malformed or covers one window only. Never runs agy."""
-    mod = provider_module(ctx)
+    mod = lead_quota.provider_module(ctx)
     if mod is None:
         return "amber"
     try:
         q = mod.read_agy_quota(ctx.jhome, int(now * 1000))
-        limits = {}
-        for k, v in mod.AGY_LIMITS.items():
-            s = ctx.config.raw("JARVIS_AGY_QUOTA_" + k.upper(), str(v)) or str(v)
-            limits[k] = int(s) if re.fullmatch(r"[0-9]{1,3}", s) and int(s) <= 100 else v
-        qb = mod.quota_band(q, limits)
+        qb = mod.quota_band(q, lead_quota.agy_limits(ctx, mod))
     except Exception:  # noqa: BLE001
         return "amber"
     if qb is None:
         return "amber"
-    if qb[0] == "red":
-        return "red"
     if qb[0] == "green" and not (q.get("five_hour") and q.get("weekly")):
         return "amber"
     return qb[0]

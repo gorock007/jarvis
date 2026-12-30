@@ -1354,9 +1354,9 @@ class Handover:
     repo shares), at most every JARVIS_AGY_QUOTA_REFRESH_MIN; the new agy-quota.json's stamp
     then invalidates the cached snapshot."""
 
-    def __init__(self, ctx, sync=False, argv=None, clock=time.monotonic, refresh_argv=None):
-        self.ctx, self.sync, self.argv, self.refresh_argv, self.clock = ctx, sync, argv, refresh_argv, clock
-        self.cache = lead_quota.Cache(clock=clock)
+    def __init__(self, ctx, sync=False, argv=None, refresh_argv=None):
+        self.ctx, self.sync, self.argv, self.refresh_argv = ctx, sync, argv, refresh_argv
+        self.cache = lead_quota.Cache()
         self.job = self.job_key = None
         self.refresh_job = self.refresh_at = None
 
@@ -1418,7 +1418,7 @@ class Handover:
         target, _ = settings.target_for(src)
         if "agy" not in (src, target and target["agent"]):
             return
-        if self.refresh_at is not None and self.clock() - self.refresh_at < REFRESH_RETRY_SEC:
+        if self.refresh_at is not None and time.monotonic() - self.refresh_at < REFRESH_RETRY_SEC:
             return
         mins = refresh_min(ctx)
         if not mins or shutil.which(ctx.config.raw("JARVIS_AGY_BIN") or "agy") is None:
@@ -1433,7 +1433,7 @@ class Handover:
             return
         argv = self.refresh_argv or [sys.executable, "-I", "-B", os.path.join(ctx.lib, os.pardir, "jarvis-provider.py"),
                                      "--refresh-agy-quota", "--home", ctx.jhome]
-        self.refresh_at = self.clock()
+        self.refresh_at = time.monotonic()
         self.refresh_job = lead_quota.BoundedJob(argv, timeout=REFRESH_SEC, env=lead_quota.job_env(ctx), cwd=ctx.root).start()
         if self.sync:
             self.refresh_job.wait()  # watch --once: the snapshot below reads what it wrote
@@ -1923,10 +1923,9 @@ class PrLoop:
     result merged on the watcher's thread under watch.pending.lock (collect). A tick never waits
     on a slice; watch --once (sync) runs one inline, after the local events had their chance."""
 
-    def __init__(self, ctx, conf, sync=False, runner=None, git=None, clock=None):
-        self.ctx, self.conf, self.sync, self.runner = ctx, conf, sync, runner
-        self.clock = clock or caps.now
-        self.repo, self.why = pr_watch.discover_repo(ctx, conf, git) if conf.enabled else (None, conf.error)
+    def __init__(self, ctx, conf, sync=False):
+        self.ctx, self.conf, self.sync = ctx, conf, sync
+        self.repo, self.why = pr_watch.discover_repo(ctx, conf) if conf.enabled else (None, conf.error)
         self.pool = self.future = None
 
     @property
@@ -1976,7 +1975,7 @@ class PrLoop:
                                             "%s (next try %s)" % (code, time.strftime("%H:%M", time.localtime(merged["next_poll_at"])))))
                 st, changed = merged, True
         if changed:
-            pr_watch.prune(st, self.clock(), {i["number"] for i in st["outbox"]} | {i["number"] for i in queued})
+            pr_watch.prune(st, caps.now(), {i["number"] for i in st["outbox"]} | {i["number"] for i in queued})
             try:
                 pr_watch.save_state(state, st)
             except OSError:
@@ -1994,7 +1993,7 @@ class PrLoop:
             return False
         try:
             st = pr_watch.load_state(state, log=self._say_state)
-            now = self.clock()
+            now = caps.now()
             if st is None or st["repo"] != self.repo.canon or not pr_watch.due(st, self.conf, now):
                 return False
             if pr_watch.full(st):
@@ -2025,7 +2024,7 @@ class PrLoop:
             return None
         try:
             st = copy.deepcopy(snap)
-            st, items, err = pr_watch.poll_slice(st, self.conf, self.repo, now, self.ctx.root, self.runner)
+            st, items, err = pr_watch.poll_slice(st, self.conf, self.repo, now, self.ctx.root)
             return snap, st, items, err
         finally:
             lock.release()
