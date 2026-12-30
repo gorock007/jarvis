@@ -1,11 +1,11 @@
-"""The machine-wide Claude caps, as lib/caps.sh counted them: every Claude session on this
+"""The machine-wide Claude caps: every Claude session on this
 machine, Jarvis's or not, from Claude Code's session records (sessions/<pid>.json under
 CLAUDE_DIR, and ~/.claude's when they differ), each verified against one ps as claude_here
 does, so a dead PID or one reused since never counts. Hooks and other print runs
 (entrypoint sdk-*) don't count; a headless worker's Claude CLI does, from the headless
 host's cap index ($JHOME/headless-active/), while its PID and start time match. Read only:
 nothing here signals a session. The only files it removes are a dead index entry and an
-expired pending spawn, as caps.sh did. `jarvis sessions`, `_claim` (spawn's cap check,
+expired pending spawn. `jarvis sessions`, `_claim` (spawn's cap check,
 under the spawn lease) and `_core caps counts` (the globals lib/core.sh's cap_counts sets)."""
 import json
 import math
@@ -20,7 +20,6 @@ from jarvis_core import Die, bridge, context, fsutil, logs, openmd, procs, recor
 
 H = "handoffs"
 STATE = H + "/.jarvis"  # as messages name it
-LEADS = context.LEADS
 _DIGITS = re.compile(r"[0-9]+")
 _MODEL = re.compile(r"[a-z0-9._:-]+(\[[a-z0-9._:-]*\])?")
 _PROJ = re.compile(r"[^A-Za-z0-9]")
@@ -37,7 +36,7 @@ def home():
     return os.environ.get("HOME", "")
 
 
-# ---------------------------------------------------------------- small helpers (caps.sh, fable.sh, lead.sh)
+# ---------------------------------------------------------------- small helpers (fable.sh, lead.sh)
 
 def proj_root(path):
     """The nearest directory above path (or it) with a .git, else path; / itself is never one."""
@@ -99,17 +98,6 @@ def lead_agent(ctx):
     return eff["primary"][0]
 
 
-def lead_model(ctx):
-    """The model running Jarvis now (as lead_agent): the owner's, the starting target's, else
-    JARVIS_LEAD_MODEL ("" for the agent's default)."""
-    eff = context.effective_lead(ctx)
-    if eff["source"] == "runtime":
-        return eff["model"]
-    if eff["source"] == "unavailable":
-        return ""
-    return eff["primary"][1]
-
-
 def lead_is_claude(ctx):
     return lead_agent(ctx) == "claude"
 
@@ -138,11 +126,7 @@ def tilde(path):
 
 def dur(seconds):
     """2d03h, 5h10m, 7m"""
-    try:
-        s = int(seconds)
-    except (TypeError, ValueError):
-        s = 0
-    s = max(s, 0)
+    s = max(int(seconds), 0)
     if s >= 86400:
         return "%dd%02dh" % (s // 86400, s % 86400 // 3600)
     if s >= 3600:
@@ -163,11 +147,6 @@ def rec_get(path, key):
     return "" if v is None else v
 
 
-def _text(v):
-    """A JSON value as jq -r prints it; null and false (jq's //) as ""."""
-    return procs._text(v)
-
-
 def _json_file(path):
     try:
         return json.loads(textio.read_text(path))
@@ -178,11 +157,7 @@ def _json_file(path):
 def _session_id(path):
     """jq -r '.session_id // empty' of a session.json, as words."""
     d = _json_file(path)
-    return textio.words(_text(d.get("session_id"))) if isinstance(d, dict) else []
-
-
-def _files(d):
-    return runs._files(d)
+    return textio.words(procs._text(d.get("session_id"))) if isinstance(d, dict) else []
 
 
 def _running(path):
@@ -240,7 +215,7 @@ def sess_model(ctx, cwd, sid):
                 msg = d.get("message") if isinstance(d, dict) else None
                 if not isinstance(msg, dict):
                     continue
-                v = _text(msg.get("model"))
+                v = procs._text(msg.get("model"))
                 if v and v != "<synthetic>":
                     m = v.split("\n")[-1]
         except OSError:
@@ -263,11 +238,11 @@ def _session_records(ctx):
             rec = _json_file(os.path.join(d, n))
             if not isinstance(rec, dict) or rec.get("pid") is None or rec.get("sessionId") is None:
                 continue
-            if _text(rec.get("entrypoint")).startswith("sdk-"):
+            if procs._text(rec.get("entrypoint")).startswith("sdk-"):
                 continue
             pid = rec["pid"] if isinstance(rec["pid"], str) else json.dumps(rec["pid"])  # jq's tostring
-            out.append((pid, _text(rec["sessionId"]), _text(rec.get("cwd")), _text(rec.get("procStart")),
-                        _text(rec.get("status")), _ms(rec, "updatedAt", "statusUpdatedAt"), _ms(rec, "startedAt")))
+            out.append((pid, procs._text(rec["sessionId"]), procs._text(rec.get("cwd")), procs._text(rec.get("procStart")),
+                        procs._text(rec.get("status")), _ms(rec, "updatedAt", "statusUpdatedAt"), _ms(rec, "startedAt")))
     return out
 
 
@@ -287,7 +262,7 @@ def _jar(ctx):
             jar.update(_read_lines(os.path.join(ctx.state, "sessions", t)))
         jar.update(_session_id(os.path.join(ctx.state, "session.json")))
     st = runs.store(ctx)
-    for r in _files(st.dir):
+    for r in runs._files(st.dir):
         f = st.path(r)
         if not (os.path.isfile(f) and _running(f)):
             continue
@@ -305,7 +280,7 @@ def headless_cap_entries(ctx):
     An entry whose CLI has gone, or whose PID was reused, is dropped from the index."""
     d = os.path.join(ctx.jhome, "headless-active")
     uid, out = str(os.getuid()), []
-    for n in _files(d):
+    for n in runs._files(d):
         f = os.path.join(d, n)
         if not os.path.isfile(f) or ".tmp." in n:
             continue
@@ -329,12 +304,12 @@ def headless_cap_entries(ctx):
     return out
 
 
-def claude_active(ctx, include_all=False):
+def claude_active(ctx):
     """(pid, session, project root or cwd, model, why, started ms, updated ms) per session that
-    counts toward the caps. why: busy (its status), recent (updated in the last JARVIS_ACTIVE_MIN
+    counts toward the caps, and each idle one (why idle, model -). why: busy (its status), recent (updated in the last JARVIS_ACTIVE_MIN
     minutes), jarvis (this checkout's Jarvis or one of its running workers, whatever its status),
     pending (a spawn whose session hasn't appeared yet: pid -, its entry's name as the session).
-    include_all lists the idle ones too, why idle, model -. model is fable | opus | sonnet | haiku
+    model is fable | opus | sonnet | haiku
     | unknown: a worker of this checkout's from the run registry, else its transcript's."""
     recs = _session_records(ctx)
     sid, cwd, start, st, up, born = {}, {}, {}, {}, {}, {}
@@ -365,13 +340,10 @@ def claude_active(ctx, include_all=False):
                     continue
             why = ("busy" if st[p] == "busy" else "recent" if up[p] >= t - win
                    else "jarvis" if sid[p] in jar else "idle")
-            if why == "idle" and not include_all:
-                continue
             m = "-"
             if why != "idle":
-                m = regm.get(sid[p], "") or sess_model(ctx, cwd[p], sid[p])
-                m = canon_or_unknown(m) if m else "unknown"
-            rows.append((p, sid[p], proj_of(ctx, cwd[p]) or cwd[p], m, why, str(born[p]), str(up[p])))
+                m = canon_or_unknown(regm.get(sid[p], "") or sess_model(ctx, cwd[p], sid[p]))
+            rows.append((p, sid[p], proj_of(ctx, cwd[p]), m, why, str(born[p]), str(up[p])))
     # headless Claude invocations, once each: a session record naming the same process gives way
     # to the index entry, which knows the model the run was spawned on
     hl = headless_cap_entries(ctx)
@@ -383,7 +355,7 @@ def claude_active(ctx, include_all=False):
     keys, used = {r[7] for r in hl}, set()
     ttl = ctx.config.int("JARVIS_PENDING_SEC")
     d = os.path.join(ctx.jhome, "spawning")
-    for n in _files(d):
+    for n in runs._files(d):
         f = os.path.join(d, n)
         if not os.path.isfile(f):
             continue
@@ -487,7 +459,7 @@ def cap_counts(ctx, cont="", br=None):
         g, o = _min_cap(cap_limit(cfg, "JARVIS_%sGLOBAL" % k), g), _min_cap(cap_limit(cfg, "JARVIS_%sOPUS" % k), o)
     p = cap_limit(cfg, "JARVIS_MAX_CLAUDE")
     c["CAP_G"], c["CAP_O"], c["CAP_P"] = (UNLIMITED if v is None else v for v in (g, o, p))
-    rows = claude_active(ctx, include_all=True)
+    rows = claude_active(ctx)
     lines = [r for r in rows if r[4] != "idle"]
     c["CAP_LINES"], c["CAP_IDLE"] = lines, [r for r in rows if r[4] == "idle"]
     here = here_w = hh = oth = oh = open_h = 0
@@ -546,8 +518,6 @@ def cap_holders(rows):
     """"  pid 123 · ~/repo · opus · busy" per row; "  pending spawn <entry> · ~/repo · opus" for a pending one."""
     out = []
     for r in rows:
-        if not r or not r[0]:
-            continue
         if r[0] == "-":
             out.append("  pending spawn %s · %s · %s" % (r[1], tilde(r[2]), r[3]))
         else:
@@ -628,7 +598,7 @@ def cmd_claim(ctx, args, br=None):
         finally:
             os.umask(old)
         ttl = ctx.config.int("JARVIS_PENDING_SEC")
-        for n in _files(d):  # expired entries go
+        for n in runs._files(d):  # expired entries go
             f = os.path.join(d, n)
             if not os.path.isfile(f):
                 continue

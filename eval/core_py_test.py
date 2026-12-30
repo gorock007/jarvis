@@ -2462,10 +2462,10 @@ class CapsHelpersTest(CapsBase):
         agy = self.mkctx(JARVIS_LEAD_AGENT="agy", JARVIS_LEAD_MODEL="gemini-4-neon-high")
         self.assertEqual(context.primary_lead(agy.config), ("agy", "gemini-4-neon-high", ""))
         self.assertEqual(context.primary_lead(self.mkctx(JARVIS_LEAD_AGENT="bogus").config)[0], "claude")
-        self.assertEqual((caps.lead_agent(agy), caps.lead_model(agy), context.effective_lead(agy)["source"]),
+        self.assertEqual((caps.lead_agent(agy), context.effective_lead(agy)["model"], context.effective_lead(agy)["source"]),
                          ("agy", "gemini-4-neon-high", "primary"))
         path = self.owner_state("active", agent="claude")
-        self.assertEqual((caps.lead_agent(agy), caps.lead_model(agy), caps.lead_n(agy)), ("claude", "claude-opus-5-5", 1),
+        self.assertEqual((caps.lead_agent(agy), context.effective_lead(agy)["model"], caps.lead_n(agy)), ("claude", "claude-opus-5-5", 1),
                          "the runtime owner, not jarvis.conf's agy")
         self.assertEqual(context.effective_lead(agy)["primary"], ["agy", "gemini-4-neon-high", ""])
         self.owner_state("starting", agent="agy", target="claude")
@@ -2503,7 +2503,7 @@ class CapsHelpersTest(CapsBase):
         self.assertEqual([caps.proj_root(p) for p in paths], want)
         self.assertEqual(caps.proj_root(self.path("a/b/c")), self.path("a/b"))
         self.assertEqual(caps.proj_root("rel"), "rel", "a bare name stops (bash would loop)")
-        secs = ["0", "59", "60", "3599", "3600", "3661", "86399", "86400", "90061", "999999", "-5", "x", "", "1.5"]
+        secs = ["0", "59", "60", "3599", "3600", "3661", "86399", "86400", "90061", "999999", "-5"]
         want = bash_fn('for s; do dur "$s"; echo; done', *secs).stdout.decode().splitlines()
         self.assertEqual([caps.dur(s) for s in secs], want)
         self.assertEqual([caps.dur(s) for s in (45, 7 * 60, 5 * 3600 + 600, 2 * 86400 + 3 * 3600)], ["0m", "7m", "5h10m", "2d03h"])

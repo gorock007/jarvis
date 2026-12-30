@@ -253,13 +253,6 @@ def watch_pending_ack(ctx, tok):
     return 0
 
 
-def _json_text(v):
-    """jq -r '.x // empty'"""
-    if v is None or v is False:
-        return ""
-    return v if isinstance(v, str) else json.dumps(v)
-
-
 def read_watch_pid(state):
     """watch.pid as (pid, lstart): "<pid> <lstart>" since the Python watcher, a bare "<pid>"
     (lstart "") from a bash one; None when it's missing or empty."""
@@ -288,8 +281,8 @@ def watch_running(ctx):
     except (OSError, ValueError):
         owner = None
     if isinstance(owner, dict):
-        p = _json_text(owner.get("pid"))
-        if p and procs._pid(p) is not None and procs.same_proc(p, _json_text(owner.get("start"))):
+        p = procs._text(owner.get("pid"))
+        if p and procs._pid(p) is not None and procs.same_proc(p, procs._text(owner.get("start"))):
             return int(p)
     w = read_watch_pid(ctx.state)
     if w is None or procs._pid(w[0]) is None:
@@ -329,10 +322,6 @@ _TERM = re.compile(r".*term ([^ ]*)")  # sed's greedy s/.*term \([^ ]*\).*/\1/
 _LINE_BRIEF = re.compile(r"handoffs/briefs/[^ ]*\.md")
 _STAMP = re.compile(r"([^ \t]*)[ \t]*(.*)")  # read -r t k
 ERRLOG = "core-errors.log"
-
-
-def _now():
-    return int(time.time())
 
 
 def _hm():
@@ -504,7 +493,7 @@ def watch_stall(t, run, src, key, text):
     wake once another JARVIS_STALL_MIN has passed."""
     ctx, rs = t.ctx, t.rs
     if fastpath_on(ctx, "nudge") and rs.get(run, "state") == "running":
-        nudged, now = rs.get(run, "nudged"), _now()
+        nudged, now = rs.get(run, "nudged"), caps.now()
         if not nudged:
             if t.br.host("send", run, NUDGE)[0] == 0:
                 runs._set(ctx, run, "nudged", str(now))
@@ -761,7 +750,7 @@ def watch_headless(t, run):
         out = hl_val(d, "last_output")
         if not _DIGITS.fullmatch(out) or int(out) < int(st):
             out = st
-        idle = _div(_now() - int(out), 60)
+        idle = _div(caps.now() - int(out), 60)
         if idle >= t.cfg.busy_min and not handoff_since(ctx, brief, st):
             watch_once(t, "stall %s busy %s %s" % (run, inv, out), "stall",
                        "worker %s has run %d min with no output and no handoff — read its log" % (who, idle))
@@ -787,11 +776,11 @@ def watch_headless(t, run):
         return
     if rs.get(run, "budget") + rs.get(run, "paused") + rs.get(run, "pause_failed"):
         return
-    if not _DIGITS.fullmatch(en) or _now() - int(en) < t.cfg.stall_min * 60:
+    if not _DIGITS.fullmatch(en) or caps.now() - int(en) < t.cfg.stall_min * 60:
         return
     rc, out, err = t.br.host("send", run, NUDGE)
     if rc == 0:
-        runs._set(ctx, run, "nudged", str(_now()), "nudged_inv", inv)
+        runs._set(ctx, run, "nudged", str(caps.now()), "nudged_inv", inv)
         t.log("source", "nudge:headless")
         t.log("auto", "nudge")
         logs.audit(ctx.state, "auto-nudge", run, brief, "prompt=exit resume", "sent")
@@ -878,7 +867,7 @@ def watch_worker(t, line, active):
             pe = "1"
     sum_ = str(cksum.crc(tail))
     scr = os.path.join(ctx.state, "screen-" + run)
-    now = _now()
+    now = caps.now()
     if tail and grep(pat.limit, tail):
         t.done.add(run)
         key = "limit %s %s" % (run, time.strftime("%Y%m%d%H"))
@@ -957,7 +946,7 @@ def jarvis_idle_min(ctx):
     last stop, from its hooks' lead.stamp, mid-turn 0, and unknown for no stamp, an interrupt,
     the watcher's clear until a real turn follows it, one from the future, or a lead.launch from
     another terminal. Claude: since its transcript last changed."""
-    now = _now()
+    now = caps.now()
     if not caps.lead_is_claude(ctx):
         if lead_launch_stale(ctx):
             return ""
@@ -980,7 +969,7 @@ def jarvis_idle_min(ctx):
         tp = json.loads(textio.read_text(os.path.join(ctx.state, "session.json"))).get("transcript_path")
     except (OSError, ValueError, AttributeError):
         return ""
-    tp = _json_text(tp)
+    tp = procs._text(tp)
     if not tp or not os.path.isfile(os.path.join(ctx.root, tp)):
         return ""
     return str(_div(now - _mtime(os.path.join(ctx.root, tp)), 60))
@@ -1259,7 +1248,7 @@ class Lead:
         if self.generation is None:
             return
         if rc in (0, HOST_UNKNOWN):
-            _write_json(os.path.join(self.run, SEND), {"generation": self.generation, "at": _now(),
+            _write_json(os.path.join(self.run, SEND), {"generation": self.generation, "at": caps.now(),
                                                        "sha256": hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest(),
                                                        "outcome": "sent" if rc == 0 else "unknown"}, self.ctx.state)
         if rc == 0:
@@ -1267,7 +1256,7 @@ class Lead:
             if old:
                 rid = old.get("request_id")
                 _write_json(os.path.join(lead_state.archive_dir(self.ctx.state), rid, SEND),
-                            dict(old, told_generation=self.generation, told_at=_now()), self.ctx.state)
+                            dict(old, told_generation=self.generation, told_at=caps.now()), self.ctx.state)
         elif rc in _RC_SAY:
             if rc == HOST_UNKNOWN:
                 t.log("wake-unknown", str(self.generation))
@@ -1314,7 +1303,7 @@ class Lead:
         rid = act.get("request_id") or req.get("id")
         d = os.path.join(lead_state.archive_dir(self.ctx.state), rid) if rid else self.run
         _write_json(os.path.join(d, "stale-clear.%d.json" % int(time.time() * 1000)),
-                    dict(what, current_generation=self.generation, archived_at=_now()), self.ctx.state)
+                    dict(what, current_generation=self.generation, archived_at=caps.now()), self.ctx.state)
         t.log("clear-archived", what["generation"] or "-")
         _say("%s an earlier clear of Jarvis (generation %s) was for another lead: archived, its prompt not sent to this one"
              % (_hm(), what["generation"] or "unknown"))
@@ -1439,7 +1428,7 @@ class Handover:
                 tried = fh.readline().strip()
         except (OSError, ValueError):
             tried = ""
-        now = _now()
+        now = caps.now()
         if _DIGITS.fullmatch(tried) and int(tried) <= now and now - int(tried) < mins * 60:
             return
         argv = self.refresh_argv or [sys.executable, "-I", "-B", os.path.join(ctx.lib, os.pardir, "jarvis-provider.py"),
@@ -1576,7 +1565,7 @@ class Handover:
         old = _scr_get(path).split(" ", 1)[1:]
         if old and old[0].split(":", 1)[0] == kind:
             return
-        _scr_put(path, "%d %s" % (_now(), _CTRL.sub(" ", reason)[:300]))
+        _scr_put(path, "%d %s" % (caps.now(), _CTRL.sub(" ", reason)[:300]))
         t.log("handover-hold", kind)
         _say("%s automatic handover held: %s" % (_hm(), reason))
 
@@ -1594,7 +1583,7 @@ def _drop_pending(state, events, kinds):
     try:
         now_events, now_kinds = pending_get(state, "events"), pending_get(state, "kinds")
         if lk and now_events != events and now_events.startswith(events):
-            pending_put(state, str(_now()), now_kinds[len(kinds):], now_events[len(events):], "", "", _pending_meta(state))
+            pending_put(state, str(caps.now()), now_kinds[len(kinds):], now_events[len(events):], "", "", _pending_meta(state))
             return
         with contextlib.suppress(OSError):
             os.unlink(pending_path(state))
@@ -1698,7 +1687,7 @@ def _settle(t, new, new_kinds, pr=None, send=True):
             if os.path.isfile(pending_path(state)) and not _DIGITS.fullmatch(opened):
                 opened = "0"  # unreadable: send what's there now
             if new:
-                opened = opened or str(_now())
+                opened = opened or str(caps.now())
                 pending_put(state, opened, pending_get(state, "kinds") + new_kinds, pending_get(state, "events") + new,
                             pending_get(state, "nojarvis"), pending_get(state, "told"))
     finally:
@@ -1717,7 +1706,7 @@ def _settle(t, new, new_kinds, pr=None, send=True):
         return False
     if lead_held(t, new):
         return False
-    now = _now()
+    now = caps.now()
     if now - int(opened) < t.cfg.batch_sec:
         if new:
             _say("%s holding for the batch (due in %ds):%s" % (_hm(), int(opened) + t.cfg.batch_sec - now, new))
@@ -1781,11 +1770,11 @@ def _pr_merge(t, new, new_kinds, p, items):
     state = t.ctx.state
     if p is not None and p.bad:  # unreadable PR metadata: held for an ack; worker events stay visible
         if new:
-            pending_put(state, p.opened or str(_now()), p.kinds + new_kinds, p.events + new, p.nojarvis, p.told, p.raw)
+            pending_put(state, p.opened or str(caps.now()), p.kinds + new_kinds, p.events + new, p.nojarvis, p.told, p.raw)
         return
     meta = copy.deepcopy(p.meta) if p is not None and p.meta else watch_pending.new_meta(p)
     before = copy.deepcopy(meta)
-    watch_pending.add(meta, new_kinds, new, items, _now())
+    watch_pending.add(meta, new_kinds, new, items, caps.now())
     if meta != before or p is None or p.meta is None:
         watch_pending.write(state, p, meta)
     for it in items:
@@ -1842,7 +1831,7 @@ def _pr_deliver(t, new, pr):
         return False
     if lead_held(t, new):  # before the PR rules: their hold and due time stay as they were
         return False
-    now, conf = _now(), cfg.pr
+    now, conf = caps.now(), cfg.pr
     polling = conf.enabled and (pr is None or pr.enabled)
     memo = {}
 
@@ -1923,7 +1912,7 @@ def _pr_retire(t, urgent, ids):
         if p is None or p.meta is None:
             return
         meta = copy.deepcopy(p.meta)
-        watch_pending.retire(meta, urgent, ids, _now())
+        watch_pending.retire(meta, urgent, ids, caps.now())
         watch_pending.write(state, p, meta)
     finally:
         lk.release()
@@ -1936,7 +1925,7 @@ class PrLoop:
 
     def __init__(self, ctx, conf, sync=False, runner=None, git=None, clock=None):
         self.ctx, self.conf, self.sync, self.runner = ctx, conf, sync, runner
-        self.clock = clock or _now
+        self.clock = clock or caps.now
         self.repo, self.why = pr_watch.discover_repo(ctx, conf, git) if conf.enabled else (None, conf.error)
         self.pool = self.future = None
 
@@ -2093,9 +2082,9 @@ def pr_status(ctx):
         err = st.get("last_error")
         nxt = max(st.get("next_poll_at", 0), st.get("retry_at", 0))
         print("PR polling: every %d min · %s · %s · last success %s · next poll %s%s"
-              % (conf.poll_min, st["repo"], phase, hm(st.get("last_success_at")), hm(nxt) if nxt > _now() else "due",
+              % (conf.poll_min, st["repo"], phase, hm(st.get("last_success_at")), hm(nxt) if nxt > caps.now() else "due",
                  " · error: %s since %s" % (err, hm(st.get("last_error_at"))) if err else ""))
-        if conf.checks and st.get("checks_off", 0) > _now():
+        if conf.checks and st.get("checks_off", 0) > caps.now():
             print("PR checks: gh's login can't read this repo's checks; next try %s"
                   % time.strftime("%Y-%m-%d %H:%M", time.localtime(st["checks_off"])))
     if conf.warning:
@@ -2136,7 +2125,7 @@ def watch_start_headless(ctx):
     except OSError:
         a = None
         with contextlib.suppress(OSError):
-            a = _now() - int(os.stat(lock).st_mtime)
+            a = caps.now() - int(os.stat(lock).st_mtime)
         try:
             if a is None or a < 60:
                 raise OSError()
@@ -2182,13 +2171,13 @@ def watch_stop_headless(ctx):
     if owner is None:
         print("no background watcher recorded here")
         return 0
-    job, gen = _json_text(owner.get("job")), _json_text(owner.get("generation"))
+    job, gen = procs._text(owner.get("job")), procs._text(owner.get("generation"))
     rc, d = runs.hl(ctx, "job-stop", "--job=" + job, "--grace=" + ctx.config.raw("JARVIS_STOP_GRACE", ""),
                     "--reap=" + ctx.config.raw("JARVIS_REAP", ""))
     if rc != 0:
         raise Die("watcher job %s: %s" % (job, hl_msg(d)))
     now = _owner(ctx.state)
-    if now is not None and _json_text(now.get("generation")) == gen:  # its files go only if they still name the job just stopped
+    if now is not None and procs._text(now.get("generation")) == gen:  # its files go only if they still name the job just stopped
         for f in ("watch.owner.json", "watch.pid"):
             with contextlib.suppress(OSError):
                 os.unlink(os.path.join(ctx.state, f))
