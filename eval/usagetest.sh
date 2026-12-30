@@ -400,6 +400,21 @@ check "jarvis usage starts no agent CLI and imports no network module" $?
 [ -z "$(find "$repo/handoffs/bin" "$empty_repo/handoffs/bin" \( -name __pycache__ -o -name '*.pyc' \) -print)" ]
 check "no bytecode left beside the helpers" $?
 
+python3 -I -B - "$audit" "$tmp/reload.jsonl" <<'PY'
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("a", sys.argv[1])
+a = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(a)
+with open(sys.argv[2], "w") as f:
+    for n, (hour, written) in enumerate(((10, 10**7), (11, 10**7), (15, 10**7), (15, 0))):
+        f.write(json.dumps({"type": "assistant", "requestId": str(n), "timestamp": "2026-01-01T%02d:00:%02dZ" % (hour, n),
+                            "message": {"model": "m", "usage": {"cache_creation_input_tokens": written}}}) + "\n")
+a.CACHE_TTL_MIN = 120
+_, rs = a.load_file(sys.argv[2], a.ts("2026-01-01"), {})
+assert [r["reload"] for r in rs] == [None, "other", "after idle", None]
+PY
+check "cc_usage_audit: reloads are told apart by the gap, and a date-only time is UTC" $?
+
 # The reducer's acceptance cases, offline, on fixture ledgers (and one written by the helper).
 cat > "$tmp/unified.py" <<'PY'
 import importlib.util, json, os, subprocess, sys, traceback, uuid

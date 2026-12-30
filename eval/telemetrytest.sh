@@ -305,7 +305,7 @@ class Telemetry(unittest.TestCase):
         self.assertEqual(len(turns), 2)
         self.assertEqual(turns[0]['observed_at_ms'], 2000)
         reduced = t.reduce_runs(rows + rows, 10000)[run]
-        self.assertEqual(reduced['hook_turn_sec'], 2)
+        self.assertEqual(reduced['active_sec'], 2)
         self.emit('turn.start', 5000, native_run='worker-a')
         self.emit('turn.pause', 6000, native_run='worker-a')
         self.emit('turn.start', 7000, native_run='worker-a')
@@ -334,7 +334,7 @@ class Telemetry(unittest.TestCase):
         self.emit('usage.observed', 12000, native_run='worker-a', timing_basis='cli_lifetime', active_sec=2)
         reduced = t.reduce_runs(self.events(), 15000)[run]
         self.assertEqual(reduced['working_intervals'], [[2000, 8000]])
-        self.assertEqual(reduced['hook_turn_sec'], 6)
+        self.assertEqual(reduced['active_sec'], 6)
         self.assertEqual(reduced['cli_lifetime_sec'], 10)
         self.assertEqual(reduced['wall_sec'], 14)
         self.assertTrue(reduced['open'])  # invocation exit is not run end
@@ -658,7 +658,6 @@ class Telemetry(unittest.TestCase):
             return t.reduce_runs(base + rows, 20000)[run]
         orphan = reduce([dict(event='turn.end', observed_at_ms=3000)])
         self.assertIsNone(orphan['active_sec'])
-        self.assertIsNone(orphan['hook_turn_sec'])
         self.assertIn('missing_turn_start', orphan['coverage'])
         regression = reduce([dict(event='turn.start', observed_at_ms=2000, started_at_ms=4000),
                              dict(event='turn.end', observed_at_ms=5000, ended_at_ms=3000)])

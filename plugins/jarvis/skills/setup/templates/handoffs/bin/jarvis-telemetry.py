@@ -364,9 +364,9 @@ def safe_path(path, create=False):
     return True
 
 
-def open_file(path, flags, mode=0o600):
+def open_file(path, flags):
     safe_path(Path(path).parent)
-    fd = os.open(str(path), flags | os.O_NOFOLLOW | os.O_NONBLOCK, mode)
+    fd = os.open(str(path), flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
         raise ValueError("expected regular telemetry file")
@@ -466,10 +466,10 @@ def ledger_path(root, scope="local", jarvis_home=None):
     return anchor(jarvis_home or os.environ.get("JARVIS_HOME") or str(Path.home() / ".jarvis")) / "telemetry"
 
 
-def read_rows(data, machine, coverage, errors, seen, first=1):
+def read_rows(data, machine, coverage, errors, seen):
     """The valid, first-seen rows of whole lines of a ledger; what is wrong with the others goes in coverage and errors."""
     events = []
-    for n, line in enumerate(data.split(b"\n")[:-1], first):
+    for n, line in enumerate(data.split(b"\n")[:-1], 1):
         try:
             raw = loads(line)
             if isinstance(raw, dict) and raw.get("v") != 1:
@@ -944,7 +944,6 @@ class Ledger:
                 if turns["current"] == native:
                     turns["current"] = None
                 turns["stopped"] = True
-            e["timing_basis"] = "hook_turn"
         return [e]
 
     def replay(self):
@@ -1152,7 +1151,7 @@ def union_intervals(intervals):
 def reduce_runs(events, cutoff_ms=None):
     """Pure reduction. Unknown measurements stay None; zero means measured zero.
 
-    `active_sec`/`hook_turn_sec` are the union of observed working intervals,
+    `active_sec` is the union of observed working intervals,
     possibly a lower bound (see coverage). CLI lifetime is always separate.
     Open intervals stop at their last positive evidence, never at report time.
     A pause with no explicit resume makes subsequent work unknown.
@@ -1281,7 +1280,7 @@ def reduce_runs(events, cutoff_ms=None):
         result[run_id] = {"run_id": run_id, "checkout_id": base["checkout_id"], "role": base["role"], "agent": base["agent"], "provider": base["provider"], "brief": base["brief"],
                           "started_at_ms": start, "ended_at_ms": end, "open": end is None,
                           "wall_sec": max(0, min(cutoff, end if end is not None else cutoff) - start) / 1000.0 if start is not None else None,
-                          "working_intervals": merged, "active_sec": active, "hook_turn_sec": active,
+                          "working_intervals": merged, "active_sec": active,
                           "cli_lifetime_sec": sum(cli.values()) if cli else None,
                           "cli_lifetime_by_invocation": cli, "model_switches": models, "limits": limits, "handoffs": handoffs,
                           "coverage": sorted(flags)}
@@ -1294,17 +1293,16 @@ def main(argv=None):
     parser.add_argument("--root", required=True)
     parser.add_argument("--home")
     parser.add_argument("--hook", action="store_true")
-    parser.add_argument("--now-ms", type=int)
     parser.add_argument("--scope", choices=("local", "machine"), default="local")
     parser.add_argument("--since-ms", type=int)
     parser.add_argument("--until-ms", type=int)
     parser.add_argument("--event", choices=ENUMS["event"])
     args = parser.parse_args(argv)
     try:
-        for value in (args.now_ms, args.since_ms, args.until_ms):
+        for value in (args.since_ms, args.until_ms):
             if value is not None and value < 0:
                 raise ValueError("negative timestamp")
-        ledger = Ledger(args.root, args.home, args.now_ms, args.hook)
+        ledger = Ledger(args.root, args.home, hook=args.hook)
         if args.command == "emit":
             # Metadata is bounded as well; no unbounded stdin in hook workers.
             data = sys.stdin.buffer.read(MAX_EVENT * 2 + 1)

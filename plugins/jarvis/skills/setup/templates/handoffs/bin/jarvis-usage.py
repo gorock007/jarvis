@@ -161,15 +161,13 @@ def archive_merges(root):
 
 
 class Report:
-    def __init__(self, root, since_ms, until_ms, now_ms, claude=None, all_projects=False, lead_agent=None,
-                 jarvis_home=None):
+    def __init__(self, root, since_ms, until_ms, now_ms, claude=None, all_projects=False, lead_agent=None):
         self.root = os.path.abspath(root) if root else ""
         self.since, self.until = since_ms, until_ms
         self.cutoff = min(until_ms, now_ms)
         self.claude = claude
         self.all_projects = all_projects
         self.lead_agent = lead_agent
-        self.home = jarvis_home
         self.rows = {}
         self.cov = {"boundary_unattributable": 0, "unreconciled_summaries": 0, "summaries_replaced": 0,
                     "duplicate_units": 0, "unpriced_requests": 0, "incomplete_units": 0}
@@ -217,14 +215,13 @@ class Report:
 
     # ------------------------------------------------------------------ sources
     def load(self):
-        self.tm = None
         self.read = {"ok": True, "events": [], "coverage": {"missing": True}, "errors": []}
         try:
             self.tm = telemetry_module()
         except Exception:  # noqa: BLE001 (an unloadable helper is reported, never fatal)
             self.tm = None
         if self.tm and self.root:
-            self.read = self.tm.read_events(self.root, jarvis_home=self.home)
+            self.read = self.tm.read_events(self.root)
         self.events = sorted(self.read["events"], key=lambda e: (e["observed_at_ms"], e["recorded_at_ms"]))
         self.reduced = {}
         if self.tm and self.events:
@@ -744,10 +741,10 @@ class Report:
                 "budget": {"runs": len(budget), "paused": sum(1 for r in budget if r["paused"]), "scope": "this-checkout"}}
 
 
-def build(root, since_ms, until_ms, now_ms=None, claude=None, all_projects=False, lead_agent=None, jarvis_home=None):
+def build(root, since_ms, until_ms, now_ms=None, claude=None, all_projects=False, lead_agent=None):
     """The unified report's additive fields. `claude` is {"status", "requests": [...]}, as cc_usage_audit gives it."""
     now_ms = int(time.time() * 1000) if now_ms is None else now_ms
-    return Report(root, since_ms, until_ms, now_ms, claude, all_projects, lead_agent, jarvis_home).build()
+    return Report(root, since_ms, until_ms, now_ms, claude, all_projects, lead_agent).build()
 
 
 # ---------------------------------------------------------------------- text
@@ -762,11 +759,11 @@ def age(sec):
     return "%dm" % m if m < 60 else "%dh%dm" % (m // 60, m % 60)
 
 
-def ratio_text(r, unit=""):
+def ratio_text(r):
     if r["benchmark_status"] == "n/a":
         return "n/a"
     value = "n/a" if r.get("ratio", r.get("value")) is None else "%.2f" % r.get("ratio", r.get("value"))
-    return value + unit + ("" if r["benchmark_status"] == "measured" else " (%s)" % r["benchmark_status"])
+    return value + ("" if r["benchmark_status"] == "measured" else " (%s)" % r["benchmark_status"])
 
 
 def render(R):
@@ -814,16 +811,13 @@ def render(R):
     t, u, h = rat.get("coord_build_active_time", {}), rat.get("coord_build_api_usd", {}), rat.get("merged_per_worker_active_hour", {})
     out.append("")
     out.append("  Ratios:")
-    if t:
-        out.append("    coord/build active time (agent-time): hook turns %s · CLI lifetime %s" % (
-            ratio_text(t["hook_turn"]), ratio_text(t["cli_lifetime"])))
-    if u:
-        out.append("    coord/build API-equivalent USD (Claude observed subset): %s%s" % (
-            "unmeasurable (Jarvis's own cost is unpriced)" if u["benchmark_status"] == "unmeasurable"
-            else ratio_text(u), "   (target ≤ %g)" % u["target"] if u["benchmark_status"] == "measured" else ""))
-    if h:
-        out.append("    merged handoffs per worker active hour: hook turns %s · CLI lifetime %s" % (
-            ratio_text(h["hook_turn"]), ratio_text(h["cli_lifetime"])))
+    out.append("    coord/build active time (agent-time): hook turns %s · CLI lifetime %s" % (
+        ratio_text(t["hook_turn"]), ratio_text(t["cli_lifetime"])))
+    out.append("    coord/build API-equivalent USD (Claude observed subset): %s%s" % (
+        "unmeasurable (Jarvis's own cost is unpriced)" if u["benchmark_status"] == "unmeasurable"
+        else ratio_text(u), "   (target ≤ %g)" % u["target"] if u["benchmark_status"] == "measured" else ""))
+    out.append("    merged handoffs per worker active hour: hook turns %s · CLI lifetime %s" % (
+        ratio_text(h["hook_turn"]), ratio_text(h["cli_lifetime"])))
     lim = R.get("limits") or {}
     out.append("    limits (this checkout): 429 episodes %d · other limit episodes %d" % (
         lim.get("episodes_429", 0), lim.get("episodes_other", 0)))
@@ -851,7 +845,6 @@ def main(argv=None):
     rp.add_argument("--claude", help="JSON file of {status, requests} (default: no transcripts read)")
     rp.add_argument("--all-projects", action="store_true")
     rp.add_argument("--lead-agent")
-    rp.add_argument("--jarvis-home")
     sub.add_parser("render", help="read a report's JSON on stdin, print the unified text sections")
     a = ap.parse_args(argv)
     if a.command == "render":
@@ -869,7 +862,7 @@ def main(argv=None):
     if a.claude:
         with open(a.claude) as fh:
             claude = json.load(fh)
-    print(json.dumps(build(a.repo_root, since, until, now, claude, a.all_projects, a.lead_agent, a.jarvis_home), indent=2))
+    print(json.dumps(build(a.repo_root, since, until, now, claude, a.all_projects, a.lead_agent), indent=2))
     return 0
 
 

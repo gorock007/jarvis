@@ -83,7 +83,8 @@ def model_price(model, prices):
     return m, None
 
 def ts(s):
-    return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    t = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
 
 def first_prompt(rec):
     c = rec.get("message", {}).get("content")
@@ -99,7 +100,7 @@ def load_file(path, since, prices):
     """Return (meta, requests) for one transcript. Requests are deduped by requestId (last record wins:
     streamed messages repeat the same usage block per content chunk)."""
     reqs = {}
-    meta = {"path": path, "entrypoint": None, "prompt": "", "tool_text": [], "cwd": "",
+    meta = {"entrypoint": None, "prompt": "", "tool_text": [], "cwd": "",
             "tool_uses": {}, "tool_results": {}, "bash_calls": [], "first_t": None, "last_t": None}
     try:
         fh = open(path, errors="ignore")
@@ -165,15 +166,10 @@ def load_file(path, since, prices):
                           for k, v in meta["tool_uses"].items() if v["name"] == "Bash"]
     # mark reloads before filtering by date so the gap before the first in-range request is known
     prev = None
-    for i, r in enumerate(out):
-        gap = (r["t"] - prev).total_seconds() / 60 if prev else None
-        r["gap_min"] = gap
-        if i == 0:
-            r["reload"] = None
-        elif r["write_tokens"] >= RELOAD_TOKENS:
-            r["reload"] = "after idle" if gap is not None and gap > CACHE_TTL_MIN else "other"
-        else:
-            r["reload"] = None
+    for r in out:
+        r["reload"] = None
+        if prev and r["write_tokens"] >= RELOAD_TOKENS:
+            r["reload"] = "after idle" if (r["t"] - prev).total_seconds() / 60 > CACHE_TTL_MIN else "other"
         prev = r["t"]
     out = [r for r in out if r["t"] >= since]
     return meta, out
@@ -436,14 +432,8 @@ def main():
         now = ts(a.now) if a.now else dt.datetime.now(dt.timezone.utc)
     except ValueError:
         sys.exit("--now takes an ISO date/time")
-    if now.tzinfo is None:
-        now = now.replace(tzinfo=dt.timezone.utc)
     since = ts(a.since) if a.since else now - dt.timedelta(days=a.days)
-    if since.tzinfo is None:
-        since = since.replace(tzinfo=dt.timezone.utc)
     until = ts(a.until) if a.until else now
-    if until.tzinfo is None:
-        until = until.replace(tzinfo=dt.timezone.utc)
     roles = parse_kv(a.role, "--role")
     role_tools = parse_kv(a.role_tool, "--role-tool")
     bash_extra = parse_kv(a.bash_category, "--bash-category")
@@ -861,8 +851,6 @@ def report(R, reqs, sessions, a):
     if R["peak_window"]:
         print(f"  worst {WINDOW_H}-hour window: {fmt_usd(R['peak_window_usd'])} ({loc(R['peak_window'][0])} → {loc(R['peak_window'][1])})")
     print(f"  most sessions active in one 10-minute slot: {R['peak_concurrent_sessions_10min']}")
-    if R.get("machine_peak_concurrent_sessions_10min") is not None:
-        print(f"  machine-wide peak across all projects: {R['machine_peak_concurrent_sessions_10min']}")
     if R["median_startup_ctx"]:
         print(f"  median context before the first reply (system prompt, tools, skills, CLAUDE.md): {R['median_startup_ctx'] / 1000:.0f}k tokens")
 
