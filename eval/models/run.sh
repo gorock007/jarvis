@@ -338,10 +338,6 @@ while IFS="$(printf '\t')" read -r name m <&3; do
   e=null delivery=inline
   if [ "$m_cli" = claude ]; then
     e=$(est_usd "$m_model" "$((tok + 800))" "$(jq -r .output_tokens_est "$t")")
-    if gt "$e" "$max_usd"; then
-      echo "stopping before $name × $m: estimated \$$e passes the \$$max_usd per-call cap (--max-usd)" >&2
-      exit 4
-    fi
   fi
   printf '[%d/%d] %s × %s … ' "$seq" "$ncalls" "$name" "$m"
   started=$(date +%s)
