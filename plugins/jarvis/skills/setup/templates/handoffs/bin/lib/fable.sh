@@ -327,7 +327,7 @@ EOF
 }
 
 fable_backstop() {
-  local apply=0 f tmp bak mode
+  local apply=0 f to tmp bak mode
   case "${1:-}" in "") ;; --apply) apply=1 ;; *) die "usage: jarvis fable backstop [--apply]" ;; esac
   have jq || die "jq is needed to read and write settings.json"
   while IFS= read -r f; do
@@ -339,21 +339,23 @@ fable_backstop() {
       echo "  apply: handoffs/bin/jarvis fable backstop --apply (it lists $FABLE_ALLOWED; Claude Code then runs the default model instead of Fable)"
       continue
     fi
+    to=$f   # the file itself, when settings.json is a symlink (a dotfiles repo): the link stays
+    [ ! -L "$f" ] || to=$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$f") || die "can't follow the symlink $f"
     if [ -f "$f" ]; then
       jq empty "$f" 2>/dev/null || die "$f isn't valid JSON: left as it is"
       bak="$f.bak-jarvis-$(date +%Y%m%d%H%M%S)"
       cp -p "$f" "$bak" || die "can't back $f up to $bak: left as it is"
     else
-      mkdir -p "$(dirname "$f")" || die "can't create $(dirname "$f")"
+      mkdir -p "$(dirname "$to")" || die "can't create $(dirname "$to")"
       bak=""
     fi
-    tmp=$(mktemp "$f.jarvis.XXXXXX") || die "can't write beside $f"
+    tmp=$(mktemp "$to.jarvis.XXXXXX") || die "can't write beside $to"
     # keep a list the user already narrowed, minus Fable; else the default list
     { if [ -f "$f" ]; then cat "$f"; else echo '{}'; fi; } | jq --argjson a "$FABLE_ALLOWED" '
       ((.availableModels // []) | if type == "array" then map(select(tostring | ascii_downcase | test("fable") | not)) else [] end) as $k
       | .availableModels = (if ($k | length) > 0 then $k else $a end)' > "$tmp" || { rm -f "$tmp"; die "jq failed: $f left as it is"; }
-    if [ -f "$f" ]; then mode=$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f" 2>/dev/null); [ -n "$mode" ] && chmod "$mode" "$tmp"; fi
-    mv "$tmp" "$f" || { rm -f "$tmp"; die "can't replace $f"; }
+    if [ -f "$f" ]; then mode=$(stat -c %a "$to" 2>/dev/null || stat -f %Lp "$to" 2>/dev/null); [ -n "$mode" ] && chmod "$mode" "$tmp"; fi
+    mv "$tmp" "$to" || { rm -f "$tmp"; die "can't replace $to"; }
     fable_log backstop - - - "applied to $f"
     echo "applied: $f availableModels $(jq -c .availableModels "$f")${bak:+ (backup: $bak)}"
   done <<EOF

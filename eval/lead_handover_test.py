@@ -1470,6 +1470,27 @@ class HandoverRunTest(SupTemp):
         self.assertEqual((doc["active"]["generation"], doc["active"]["request_id"]), (2, rid2))
         self.assertEqual(self.launches(), ["1", "2"])
 
+    def test_a_handover_after_a_failed_one_reads_the_row_again(self):
+        """A first handover fails after it read OPEN's row; the retried lead's jarvis start then rewrites the
+        row: the next handover goes by the new one, or it stops the lead and can't start another."""
+        self.behave(gen1="detached", gen2="accept", gen3="accept")
+        self.start_sup()
+        det = until(lambda: self.pid_of(1, "detached"), what="the detached tool")
+        rid = self.request(emergency=True)
+        self.wait_state(lambda d: d["phase"] == "failed", "failed", 30)
+        os.kill(det, signal.SIGKILL)
+        until(lambda: not alive(det), what="the leftover gone")
+        rid2 = lead_state.update(self.state, lambda d: lead_state.retry(d, rid, time.time(), 120)[0])["request"]["id"]
+        self.rpc("handover", request_id=rid2)
+        self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2", 30)
+        with open(self.open, "w") as f:  # as jarvis start does
+            f.write(OPEN_TEXT.replace("jt-1 · agy/gemini-4-neon-high", "jt-1 · claude/claude-opus-5-5 · started 10:00"))
+        self.request(emergency=True, target={"agent": "agy", "model": "gemini-4-neon-high", "effort": ""})
+        doc = self.wait_state(lambda d: d["phase"] == "failed" or (d["phase"] == "active" and d["active"]["generation"] == 3),
+                              "generation 3", 30)
+        self.assertEqual((doc["phase"], (doc["request"] or {}).get("error")), ("active", None))
+        self.only_cli(3)
+
     def test_target_no_longer_eligible(self):
         self.behave(eligible=False, reason="target red now")
         self.start_sup()
@@ -2314,6 +2335,21 @@ class StaleOwnerTest(CliTemp):
         with unittest.mock.patch.object(lead_supervisor.procs, "same_proc", side_effect=lead_supervisor.procs.Unknown("ps")):
             self.assertEqual(caps.lead_agent(self.ctx(JARVIS_LEAD_AGENT="claude")), "agy", "ps can't tell: still the owner")
         self.stale_starting_and_failed_keep_their_answers()
+
+    def test_a_context_sees_the_supervisor_die(self):
+        """jarvis watch keeps one context: the supervisor's death shows there too, though it leaves the file as it was."""
+        lead_state.create(self.state, live_owner("agy"))
+        c, clock = self.ctx(JARVIS_LEAD_AGENT="claude"), [1000.0]
+        with unittest.mock.patch.object(time, "monotonic", lambda: clock[0]), \
+                unittest.mock.patch.object(lead_supervisor.procs, "same_proc", return_value=True) as ps:
+            for _ in range(5):
+                self.assertEqual(context.effective_lead(c)["agent"], "agy")
+            self.assertEqual(ps.call_count, 1, "one ps for calls close together")
+            ps.return_value = False
+            clock[0] += 60  # the watcher's next tick
+            eff = context.effective_lead(c)
+            self.assertEqual((eff["source"], eff["agent"], eff.get("stale")), ("primary", "claude", True))
+            self.assertFalse(watch.Lead(c).managed)
 
     def stale_starting_and_failed_keep_their_answers(self):
         from jarvis_core import caps

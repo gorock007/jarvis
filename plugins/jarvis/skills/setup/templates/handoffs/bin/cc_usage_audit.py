@@ -119,10 +119,7 @@ def load_file(path, since, prices):
             if t == "user":
                 for c in (d.get("message") or {}).get("content") or []:
                     if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("tool_use_id"):
-                        result = c.get("content", "")
-                        meta["tool_results"][c["tool_use_id"]] = bool(c.get("is_error")) or bool(
-                            re.search(r"(?:exit(?:ed)?(?: with)?(?: code)?\s*[1-9]\d*|command failed)",
-                                      str(result), re.I))
+                        meta["tool_results"][c["tool_use_id"]] = bool(c.get("is_error"))
             if t != "assistant":
                 continue
             m = d.get("message") or {}
@@ -313,7 +310,6 @@ def table(rows, headers, right=()):
     for r in rows:
         print("  " + line(r))
 
-FAIL_RE = re.compile(r"(?:exit(?:ed)?(?: with)?(?: code)?\s*[1-9]\d*|command failed)", re.I)
 BUDGET_KEEP_RIDS = 64   # a streamed request's records are adjacent; this many recent ones are plenty
 
 def budget_read(path, st, prices, test_re):
@@ -346,7 +342,7 @@ def budget_read(path, st, prices, test_re):
             for c in (d.get("message") or {}).get("content") or []:
                 if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("tool_use_id") in tests:
                     tests.discard(c["tool_use_id"])
-                    if c.get("is_error") or FAIL_RE.search(str(c.get("content", ""))):
+                    if c.get("is_error"):  # not what it printed: a passing run's output may well say "exit 1"
                         st["fails"] += 1
         if t != "assistant":
             continue

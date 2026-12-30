@@ -1291,6 +1291,29 @@ class MergeBinTest(Temp):
         self.assertEqual(git(r, "show", "HEAD:old.txt"), "a new file where the old one was\n")
         self.assertEqual(git(r, "status", "--porcelain", "--", ".", ":!handoffs/.jarvis"), "?? bystander.txt\n")
 
+    def test_git_rm_and_a_name_that_is_no_file(self):
+        """Neither is on disk or in the index, which git add refuses: the merge still commits the rest."""
+        r = self.repo
+        write(os.path.join(r, "dir/x.txt"))
+        git(r, "add", "dir")
+        git(r, "commit", "-q", "-m", "dir")
+        git(r, "rm", "-q", "-r", "old.txt", "dir")
+        write(os.path.join(r, "a.txt"))
+        ho = self.handoff("hr.md", ["old.txt", "dir/x.txt", "a.txt"])
+        rc, out, e = self.jarvis("merge", ho, "--no-push")
+        self.assertEqual((rc, e), (0, ""), out)
+        self.assertEqual(git(r, "show", "--no-renames", "--name-status", "--format=", "HEAD"),
+                         "A\ta.txt\nD\tdir/x.txt\nA\thandoffs/merged/hr.md\nD\told.txt\n")
+        write(os.path.join(r, "b.txt"))
+        ho = self.handoff("ht.md", ["b.txt", "typo.txt"])
+        rc, out, e = self.jarvis("merge", ho, "--no-push")
+        self.assertEqual((rc, os.path.isfile(os.path.join(r, ho))), (1, True), "refused without --force, the handoff where it was")
+        rc, out, e = self.jarvis("merge", ho, "--no-push", "--force")
+        self.assertEqual((rc, e), (0, ""), out)
+        self.assertIn("merge: not committed (no such file): typo.txt\n", out)
+        self.assertEqual(git(r, "show", "--no-renames", "--name-status", "--format=", "HEAD"), "A\tb.txt\nA\thandoffs/merged/ht.md\n")
+        self.assertEqual(git(r, "status", "--porcelain", "--", ".", ":!handoffs/.jarvis"), "")
+
     def test_ignored_handoffs_and_only_a_git_mv_source(self):
         r = self.repo
         git(r, "rm", "-r", "-q", "--cached", "handoffs")
@@ -1593,6 +1616,15 @@ class RunsTest(RunsBase):
         with self.assertRaises(Die) as e:
             runs.run_resolve(self.ctx, "term-a")
         self.assertEqual(e.exception.msg, "term-a starts 3 runs: term-ab term-abc1 term-abc2; give more of the id")
+
+    def test_brief_of_session_takes_the_whole_terminal_id(self):
+        """After /clear only sessions/<terminal> ties a session to its brief: tmux's %1 isn't %12."""
+        self.put("handoffs/.jarvis/sessions/%1", "sid-1\n")
+        self.put("handoffs/briefs/a.md", "# a\nstarted: 2026-10-19 10:00 · terminal: %12\n")
+        self.assertEqual(runs.brief_of_session(self.ctx, "sid-1"), "", "no brief was started in %1")
+        for end in ("", "\n", " \n", "\t(respawn)\n"):
+            self.put("handoffs/briefs/b.md", "# b\nstarted: 2026-10-19 10:00 · terminal: %1" + end)
+            self.assertEqual(runs.brief_of_session(self.ctx, "sid-1"), "handoffs/briefs/b.md", repr(end))
 
     def test_runs_of(self):
         self.rec("a", "brief: B\nstate: running\nspawned: 300\n")
@@ -4901,6 +4933,40 @@ class BudgetTest(WatchBase):
         write(os.path.join(self.root, self.BRIEF), "# w\n## Goal\nbudget: min=5\n")
         self.assertEqual(L(self.ctx, self.BRIEF)["min"], "90", "only the header counts")
         self.assertEqual(L(self.ctx, "handoffs/briefs/none.md")["min"], "90")
+
+    def test_settings(self):
+        """jarvis.conf's own values: unlimited is no limit, 600k is read as a brief's is, and one that can't be
+        read stops the next spawn, never a running worker."""
+        self.bs.update(self.RUN, [("work", "60000"), ("usd", "99"), ("ctx", "590000"), ("tests", "50"), ("read", str(self.now))])
+        U = lambda: budget.usage(self.ctx, self.RUN)  # noqa: E731
+        self.assertEqual(budget.reached(*U()), "min: 1000m/90m")
+        for none in ("unlimited", "", " off ", "Unlimited"):
+            with self.subTest(none=none):
+                self.config(**{"JARVIS_BUDGET_" + k: none for k in ("MIN", "USD", "CTX", "TESTS", "ATTEMPTS")})
+                use, lims = U()
+                self.assertEqual(set(lims.values()), {""})
+                self.assertIsNone(budget.reached(use, lims))
+                self.assertEqual([budget.fmt(k, use, lims) for k in budget.KEYS],
+                                 ["1000m/unlimited", "$99.0/unlimited", "590k/unlimited", "50/unlimited"])
+                self.assertEqual(self.tick(), "", "never asked to stop")
+                self.assertEqual(self.br.sends(self.RUN), [])
+                for i in range(3):
+                    self.record("old%d" % i, brief="handoffs/briefs/o.md", state="merged", spawned="1")
+                budget.budget_gate(self.ctx, "handoffs/briefs/o.md")  # no attempts limit either
+        self.config(JARVIS_BUDGET_CTX="600k")
+        self.assertIsNone(budget.reached(*U()))
+        self.bs.update(self.RUN, [("ctx", "600000")])
+        self.assertEqual(budget.reached(*U()), "ctx: 600k/600k")
+        for k, bad, want in (("MIN", "90m", "a whole number or unlimited"), ("USD", "15usd", "a number or unlimited"),
+                             ("CTX", "1M", "a whole number (600k works too) or unlimited"), ("TESTS", "-1", "a whole number or"),
+                             ("ATTEMPTS", "two", "a whole number or")):
+            with self.subTest(bad=bad):
+                self.config(**dict(self.CFG, **{"JARVIS_BUDGET_" + x: "unlimited" for x in ("MIN", "USD", "CTX", "TESTS")}))
+                self.config(**{"JARVIS_BUDGET_" + k: bad})
+                self.assertIsNone(budget.reached(*U()), "a typo never stops a worker")
+                with self.assertRaises(Die) as e:
+                    budget.budget_gate(self.ctx, "handoffs/briefs/new.md")
+                self.assertIn("JARVIS_BUDGET_%s=%s: give %s" % (k, bad, want), e.exception.msg)
 
     # -- working time
 

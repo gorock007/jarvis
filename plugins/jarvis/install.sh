@@ -92,6 +92,10 @@ if [ $UPGRADE = 0 ]; then
   done
   [ -f CLAUDE.md ] && grep -qE 'handoffs/bin/jarvis|Jarvis workflow' CLAUDE.md \
     && die "already set up; upgrade with jarvis:setup (CLAUDE.md names the Jarvis workflow: an older Jarvis)"
+  # each gets its own part, the lead's and the workers': through a link, one file would get both
+  for f in CLAUDE.md AGENTS.md; do
+    [ ! -L "$f" ] || die "$f is a symlink ($(readlink "$f")), and Jarvis gives CLAUDE.md and AGENTS.md different instructions: make it a file of its own (cp $f $f.new && mv $f.new $f), then run this again"
+  done
 fi
 # handoffs/bin/jarvis runs part of itself in python3 (lib/jarvis_core/): 3.9 or newer, run, not
 # just found (a Mac without the Command Line Tools has a /usr/bin/python3 that only offers to install them)

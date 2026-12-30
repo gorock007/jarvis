@@ -741,7 +741,7 @@ def _finish_detail(sl, cur):
     key = str(n)
     prev = st["prs"].get(key)
     scan = st.get("scan") or {}
-    emit = st["seeded"] or n not in (scan.get("baseline_numbers") or [])
+    emit = prev is not None or n not in (scan.get("baseline_numbers") or [])  # a baseline PR is learned quietly, once
     reopened = prev is not None and not prev.get("open", True)
     episode = (prev or {}).get("episode", 0) + (1 if prev is None or reopened else 0)
     new = {"updated_at": obs["updated_at"], "head_sha": obs["head_sha"], "material_hash": obs["material_hash"],
@@ -865,13 +865,14 @@ def poll_checks(sl):
 
 def _catch_up(sl, baseline):
     """The first scan of a repo polling was just turned on for: one alert per PR that was open when it
-    began (less any seen closed since), all queued together so they arrive as one line."""
+    began (less any seen closed since), all queued together so they arrive as one line. A PR whose
+    detail failed (still in the next scan's baseline) gets its alert once it is learned."""
     st = sl.st
-    for n in baseline or []:
+    for n in baseline:
         p = st["prs"].get(str(n))
         if p and p.get("open"):
             _add_item(sl, n, "pr-waiting", n, _h("waiting", p["head_sha"])[:16], p["head_sha"])
-    st["catch_up"] = False
+    st["catch_up"] = bool((st["scan"] or {}).get("baseline_numbers"))
 
 
 def _list_done(sl, scan):
@@ -954,19 +955,17 @@ def poll_slice(st, conf, repo, now, root, runner=None, clock=time.monotonic):
                 continue
             _finish_detail(sl, cur)
             scan["current_detail"] = None
-        if failed:
-            st["scan"] = {"phase": "list", "list_next": list_endpoint(repo), "list_numbers": {},
-                          "baseline_numbers": scan.get("baseline_numbers") if not st["seeded"] else None,
-                          "detail_queue": failed, "current_detail": None}
-        else:
-            st["scan"] = None
-            st["seeded"] = True
-            if st.get("catch_up"):
-                _catch_up(sl, scan.get("baseline_numbers"))
-            if err is None:
-                st["failures"], st["last_error"], st["last_success_at"] = 0, None, now
-                if conf.checks:
-                    poll_checks(sl)
+        baseline, late = scan.get("baseline_numbers") or [], {q["number"] for q in failed}
+        st["scan"] = {"phase": "list", "list_next": list_endpoint(repo), "list_numbers": {},
+                      "baseline_numbers": [n for n in baseline if n in late] or None,
+                      "detail_queue": failed, "current_detail": None} if failed else None
+        st["seeded"] = True  # a PR that keeps failing holds back only itself
+        if st.get("catch_up"):
+            _catch_up(sl, [n for n in baseline if n not in late])
+        if err is None and not failed:
+            st["failures"], st["last_error"], st["last_success_at"] = 0, None, now
+        if conf.checks:
+            poll_checks(sl)
     except Stop as e:
         if e.code is not None:
             err = e

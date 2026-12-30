@@ -517,6 +517,37 @@ class SliceTest(SliceBase):
         self.assertEqual([x for x in got if x[1] != "pr-waiting"], [(4, "pr-opened")], "a later one is new, not waiting")
         self.assertFalse(self.st["catch_up"])
 
+    def test_first_scan_with_a_pr_that_keeps_failing(self):
+        """#2's comments can't be read: #1's alerts and checks go on, and #2 is announced once it is learned."""
+        conf = pr_watch.PrConfig(poll_min=5, gh=self.gh.path, checks=True)
+        self.st = pr_watch.new_state(CANON, catch_up=True)
+        at = lambda i: "2026-12-0%dT00:00:00Z" % i  # noqa: E731
+
+        def poll(i, prs=(1, 2), broken=True):
+            self.gh.repo([pull(n, updated=at(i) if n == 1 else T0) for n in prs], comments={1: [comment(j) for j in range(1, i)]})
+            self.gh.set(R + "/commits/%s/check-suites?per_page=100&page=1" % sha(1), suites("success" if i > 2 else None))
+            self.gh.set(R + "/commits/%s/status?per_page=1" % sha(1), {"state": "pending", "total_count": 0, "statuses": []})
+            if broken:
+                self.gh.set(ic(2), {}, status=500)
+            self.st["next_poll_at"] = 0
+            items, err = self.slice(conf=conf)
+            self.assertEqual(err and err.code, "server" if broken else None)
+            return self.kinds(items)
+
+        self.assertEqual(poll(1), [(1, "pr-waiting")])
+        self.assertEqual((self.st["seeded"], self.st["scan"]["baseline_numbers"]), (True, [2]))
+        self.assertEqual(poll(2), [(1, "pr-comment")])
+        self.assertEqual(poll(3), [(1, "pr-comment"), (1, "pr-checks")])
+        self.assertEqual(self.st["last_error"], "server", "status still says so")
+        saved = copy.deepcopy(self.st)
+        self.assertEqual(poll(3, broken=False), [(2, "pr-waiting")], "learned: already open, not opened")
+        self.assertEqual((self.st["catch_up"], self.st["scan"], self.st["last_error"]), (False, None, None))
+        self.st = copy.deepcopy(saved)
+        self.assertEqual(poll(3, prs=(1,), broken=False), [], "or it closed, never read")
+        self.assertEqual((self.st["catch_up"], self.st["scan"]), (False, None))
+        self.st = dict(saved, catch_up=False)  # a quiet reseed stays quiet for a late one too
+        self.assertEqual(poll(3, broken=False), [])
+
     def test_catch_up_is_for_a_new_repo_only(self):
         self.assertTrue(pr_watch.load_state(self.state)["catch_up"], "no state yet: polling was just turned on")
         write(pr_watch.state_path(self.state), "{garbage")

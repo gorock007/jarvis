@@ -345,7 +345,7 @@ def brief_of_session(ctx, sid):
     if not b:
         t = _sessions_naming(ctx, sid)
         if t:
-            pat = re.compile(r"^started:.*terminal:%s*%s" % (_SPACE, re.escape(t[0])), re.M)
+            pat = re.compile(r"^started:.*terminal:%s*%s(?:%s|$)" % (_SPACE, re.escape(t[0]), _SPACE), re.M)  # %1 isn't %12
             for n in _files(os.path.join(ctx.handoffs, "briefs")):
                 if not n.endswith(".md"):
                     continue

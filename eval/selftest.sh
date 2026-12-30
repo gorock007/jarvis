@@ -350,6 +350,12 @@ EOT
   out=$(api_triage '"system(\"touch '"$tmp"'/api/ran\")+1"')
   [ ! -e "$tmp/api/ran" ]; check "a confidence that is code is never run" $?
   [ "$(printf '%s\n' "$out" | wc -l)" -gt 1 ]; check "…and shows the screen, as no confidence" $?
+  mkdir -p "$tmp/api/log" && printf '%s\n' \
+    '{"kind":"brief","brief":"a.md","jarvis":{"model":"gemini-4-neon-high","tier":null},"jev_tier":"light","lint":{"files":1,"pattern":1,"done":1,"fence":1}}' \
+    '{"kind":"brief","brief":"b.md","jarvis":{"model":"opus","tier":"workhorse"},"jev_tier":"light","lint":{"files":1,"pattern":1,"done":1,"fence":1}}' \
+    '{"kind":"outcome","brief":"a.md","outcome":"escalated"}' > "$tmp/api/log/log.jsonl"
+  out=$(JEV_LOG_DIR="$tmp/api/log" "$BASH" "$jev" report 2>&1)
+  [ $? = 0 ] && printf '%s' "$out" | grep -q '^Jev vs Jarvis tier: .*unknown: 1' && printf '%s' "$out" | grep -q 'jev lower: 1'; check "report: a brief whose model has no known tier counts as unknown" $?
 elif picked "API call"; then
   echo "API call: skipped (jq not installed)"
 fi

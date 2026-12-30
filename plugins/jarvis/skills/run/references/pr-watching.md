@@ -102,7 +102,9 @@ Starting over later (an unreadable state file, or gh logged in as someone
 else) is silent. Turning polling off and on again keeps the old record, so
 only what changed since is alerted. Anything that
 arrives while that first scan is still going can be learned the same way.
-`jarvis status` shows `seeding` until it's done.
+`jarvis status` shows `seeding` until it's done. A PR whose comments or
+reviews can't be read holds back only itself: it is tried again each poll, and
+gets its "already open" line once it has been read.
 
 **Detection is best effort.** The watcher compares snapshots. It looks at a
 PR's comments and reviews only when the PR's `updated_at` or head moved.

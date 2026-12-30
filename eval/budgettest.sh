@@ -90,7 +90,7 @@ bashcall() { # <file> <tool id> <command> <failed 0|1>: a Bash tool call and its
   if [ "$4" = 1 ]; then
     printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"%s","is_error":true,"content":"Exit code 1"}]}}\n' "$2" >> "$1"
   else
-    printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"%s","content":"all passed"}]}}\n' "$2" >> "$1"
+    printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"%s","content":"ok  a missing brief is refused (exit 1)\\nall passed"}]}}\n' "$2" >> "$1"
   fi
 }
 worker() { # $1 brief name, $2 run, $3 session id: the prompt hook's record and a transcript opening with the spawn prompt
@@ -295,6 +295,13 @@ check "…logged in audit.log" $?
 mk a2 claude claude-opus-5-5 "attempts=3"
 J spawn handoffs/briefs/a2.md >/dev/null 2>&1; J spawn handoffs/briefs/a2.md >/dev/null 2>&1
 J spawn handoffs/briefs/a2.md >/dev/null 2>&1; check "a brief's attempts=3 allows a third run" $?
+cp handoffs/jarvis.conf "$tmp/conf.keep"
+echo 'JARVIS_BUDGET_MIN=2h' >> handoffs/jarvis.conf; mk a3 claude claude-opus-5-5
+out=$(J spawn handoffs/briefs/a3.md 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'JARVIS_BUDGET_MIN=2h: give a whole number or unlimited'
+check "a budget setting it can't read is refused by name" $?
+echo 'JARVIS_BUDGET_MIN=unlimited' >> handoffs/jarvis.conf
+J spawn handoffs/briefs/a3.md >/dev/null 2>&1 && J status 2>/dev/null | grep -q '0m/unlimited working'; check "…and unlimited is no limit" $?
+mv "$tmp/conf.keep" handoffs/jarvis.conf
 
 echo "jarvis usage"
 out=$(J usage --days 1 2>/dev/null)

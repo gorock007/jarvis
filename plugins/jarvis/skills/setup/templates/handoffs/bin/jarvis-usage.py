@@ -271,10 +271,11 @@ class Report:
             if not match["models"] and rec["model"]:
                 match["models"] = [{"at_ms": match["start"] or 0, "model": rec["model"]}]
         self.parent = {k: v for k, v in parent.items() if v in runs}
+        self.runs = runs
+        self.name_aliases()
         for run in runs.values():
             distinct = {m["model"] for m in run["models"]}
             run["label"] = distinct.pop() if len(distinct) == 1 else ("mixed" if distinct else None)
-        self.runs = runs
         # A native child (parent_run_id) inherits its owner's role and is part of the owner's run:
         # its working intervals join the owner's union, its usage stays separate units.
         for run in runs.values():
@@ -285,6 +286,27 @@ class Report:
             if run["child"] and run["intervals"]:
                 top["intervals"] = self.tm.union_intervals(top["intervals"] + run["intervals"])
                 run["intervals"] = []
+
+    def name_aliases(self):
+        """A brief may name a Claude model by alias (sonnet, opus[1m]); transcripts and hooks give its full id. Each
+        alias becomes the first full id its run is seen with, so that the run and its cost share a row."""
+        ids = collections.defaultdict(list)
+        for run in self.runs.values():
+            ids[run["id"]] += [m["model"] for m in run["models"]]
+        sessions = collections.defaultdict(list)
+        for r in (self.claude or {}).get("requests", []):
+            sessions[r["session"]].append(r)
+        for sid, reqs in sessions.items():
+            run, _ = self.join_session(sid, reqs)
+            if run:
+                ids[run["id"]] += [r["model"] for r in sorted(reqs, key=lambda r: (bool(r.get("agent_id")), r["t_ms"]))]
+        for run in self.runs.values():
+            if run["agent"] == "claude":
+                for m in run["models"]:
+                    alias = m["model"].split("[")[0].lower()
+                    if not alias.startswith("claude-"):
+                        full = next((i for i in ids[run["id"]] if i and i.startswith("claude-") and alias in i.split("-")), None)
+                        m["model"] = full or m["model"]
 
     def owner(self, rid):
         seen = set()
