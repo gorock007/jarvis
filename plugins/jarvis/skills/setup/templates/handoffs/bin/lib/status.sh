@@ -126,7 +126,7 @@ cmd_status() {
 
   # every active Claude session on the machine, from Claude Code's session records
   cap_counts
-  printf 'claude sessions: %s\n' "$(cap_summary)"
+  printf 'claude sessions: %s\n' "${CAP_SUMMARY:-}"
   lead_status
   status_jarvis_terminal
   fable_status

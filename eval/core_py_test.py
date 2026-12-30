@@ -2408,6 +2408,13 @@ class CapsBase(ProcTemp):
         return bash_fn(CAPS_PRELUDE + OLD_CAPS + script, self.root, *args, env=env)
 
 
+OLD_FIELDS = caps.FIELDS + ("N_OPEN", "CAP_LINES", "CAP_IDLE", "CAP_JARVIS")
+
+
+def tsv(rows):
+    return "\n".join("\t".join(r[:7]) for r in rows)
+
+
 def norm_rows(text):
     """CAP_LINES with a headless row's "now" field blanked: it is read when the row is made."""
     out = []
@@ -2678,7 +2685,7 @@ class CapsCountTest(CapsBase):
 
     def py(self, band="green", cont="", rc=0, **conf):
         c = caps.cap_counts(self.mkctx(**conf), cont, FakeBand(band, rc))
-        return {k: norm_rows(caps._lines(v)) if isinstance(v, list) else str(v) for k, v in c.items()}, c
+        return {k: norm_rows(tsv(v)) if isinstance(v, list) else str(v) for k, v in c.items()}, c
 
     def test_counts_match_the_bash(self):
         self.need_jq()
@@ -2686,11 +2693,11 @@ class CapsCountTest(CapsBase):
         for band, cont, conf in (("green", "", {}), ("amber", "", {"JARVIS_AMBER_GLOBAL": "50"}), ("red", HL_HERE, {}),
                                  ("green", "", {"JARVIS_LEAD_AGENT": "codex"}), ("amber", "r1", {"JARVIS_ACTIVE_MIN": "0"})):
             got, _ = self.py(band, cont, **conf)
-            out = self.old('cap_counts "$@"; for v in %s; do printf "%%s\\0" "${!v}"; done' % " ".join(caps.FIELDS),
+            out = self.old('cap_counts "$@"; for v in %s; do printf "%%s\\0" "${!v}"; done' % " ".join(OLD_FIELDS),
                            *([cont] if cont else []), band=band, conf=conf).stdout.decode().split("\0")[:-1]
-            want = dict(zip(caps.FIELDS, out))
+            want = dict(zip(OLD_FIELDS, out))
             want["CAP_LINES"], want["CAP_IDLE"] = norm_rows(want["CAP_LINES"]), norm_rows(want["CAP_IDLE"])
-            for k in caps.FIELDS:
+            for k in OLD_FIELDS:
                 if k == "CAP_JARVIS":
                     self.assertEqual(sorted(got[k].split()), sorted(want[k].split()), (band, cont, conf))
                 else:
@@ -2890,7 +2897,7 @@ class CapsUnlimitedTest(CapsBase):
         with self.assertRaises(Die):
             caps.cmd_claim(ctx, ["sonnet", "1", self.BRIEF, entry], br=FakeBand())  # --force doesn't skip it
 
-    def test_summary_parity(self):
+    def test_summary(self):
         n = {"N_ALL": 1, "N_HERE": 0, "N_OPUS": 1}
         U = "unlimited"
         cases = [
@@ -2908,8 +2915,6 @@ class CapsUnlimitedTest(CapsBase):
         for (g, p, o), band, want in cases:
             c = dict(n, CAP_G=g, CAP_P=p, CAP_O=o, CAP_BAND=band)
             self.assertEqual(caps.cap_summary(c), want, (g, p, o, band))
-            sh = bash_fn("N_ALL=1 N_HERE=0 N_OPUS=1 CAP_G=%s CAP_P=%s CAP_O=%s CAP_BAND=%s; cap_summary" % (g, p, o, band))
-            self.assertEqual(sh.stdout.decode(), want + "\n", (g, p, o, band))
 
     def test_bin_sessions_uncapped(self):
         shutil.rmtree(os.path.join(self.root, "handoffs"))
@@ -3056,21 +3061,16 @@ class CapsBinTest(CapsBase):
         weird = self.path("home", "it's \"q\" $x `y` \\ b")
         self.sess(weird, "busy", 5, "claude-opus-5-5")
         self.sess(self.root, "busy", 5, "claude-sonnet-5-5", born_ago=3600)  # older than any spawn below
-        rc, js, err = self.jarvis("_core", "caps", "counts")
-        self.assertEqual((rc, err), (0, ""))
-        want = json.loads(js)
+        names = caps.FIELDS + ("CAP_SUMMARY",)
         p = subprocess.run([BASH, "-c", 's=$("$0" handoffs/bin/jarvis _core caps counts --shell) || exit 9; eval "$s"; '
-                            'for v in %s; do printf "%%s\\0" "${!v}"; done' % " ".join(caps.FIELDS), BASH],
+                            'for v in %s; do printf "%%s\\0" "${!v}"; done' % " ".join(names), BASH],
                            cwd=self.root, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual(p.returncode, 0, p.stderr)
-        got = dict(zip(caps.FIELDS, p.stdout.decode().split("\0")))
-        for k in caps.FIELDS:
-            v = want[k]
-            self.assertEqual(got[k], "\n".join("\t".join(r) for r in v) if isinstance(v, list) else str(v), k)
-        self.assertIn(weird, got["CAP_LINES"])
-        self.assertEqual((got["N_ALL"], got["N_OPUS"], got["N_HERE"]), ("2", "1", "2"))
+        self.assertEqual(dict(zip(names, p.stdout.decode().split("\0"))),
+                         {"CAP_BAND": "amber", "CAP_G": "3", "CAP_P": "3", "CAP_O": "2", "N_ALL": "2", "N_HERE": "2", "N_OPUS": "1",
+                          "CAP_SUMMARY": "2 of 3 machine-wide (2 of 3 here · opus 1 of 2) — band amber caps"})
         sh = self.jarvis("_core", "caps", "counts", "--shell")[1]
-        self.assertEqual([line.split("=", 1)[0] for line in sh.splitlines() if re.match(r"[A-Z_]+=", line)], list(caps.FIELDS))
+        self.assertEqual([line.split("=", 1)[0] for line in sh.splitlines()], list(names))
         self.assertEqual(self.jarvis("_core", "caps", "nope")[0], 2)
         self.assertEqual(self.jarvis("_core", "caps", "counts", "a", "b")[0], 2)
         # _claim through bin/jarvis (jarvis-lock.pl runs it so under the spawn lease)
@@ -3080,30 +3080,22 @@ class CapsBinTest(CapsBase):
         rc, out, err = self.jarvis("_claim", "sonnet", "0", "handoffs/briefs/x.md", entry + "b")
         self.assertEqual((rc, err.splitlines()[:1]), (1, ["jarvis: Claude cap reached: machine-wide, 3 of 3 (band amber: caps lowered)"]))
         self.assertIn("  pending spawn x.1 · %s · sonnet" % self.root, err.splitlines())
+        self.assertIn(" · ~/%s · opus · busy\n" % os.path.basename(weird), err, "an awkward folder name as it is")
         self.assertFalse(os.path.exists(entry + "b"))
         self.assertEqual(self.jarvis("_claim")[0], 2)
         self.assertEqual(self.jarvis("_bridge", "band")[1], "amber\tunknown band, treated as amber: no statusline reading yet — check `/usage`\n")
 
     def test_core_sh_wrappers(self):
-        c = {"CAP_BAND": "amber", "CAP_G": 3, "CAP_P": 3, "CAP_O": 2, "N_ALL": 1, "N_HERE": 2, "N_OPUS": 0, "N_OPEN": 2,
-             "CAP_LINES": [("12", "s1", "/a/it's $x \"q\"\\", "opus", "busy", "1", "2"), ("-", "p.1", "/b", "sonnet", "pending", "3", "3")],
-             "CAP_IDLE": [], "CAP_JARVIS": " s1 s2 "}
-        sh = "\n".join(caps.shell_lines(c))
+        c = {"CAP_BAND": "it's $x `y` \\", "CAP_G": 3, "CAP_P": 3, "CAP_O": 2, "N_ALL": 1, "N_HERE": 2, "N_OPUS": 0}
+        names = caps.FIELDS + ("CAP_SUMMARY",)
         script = ('core_py() { printf "%s|" "$@" > "$ARGS"; [ "$1 $2 $3" = "caps counts --shell" ] || return 9; printf "%s\\n" "$SH"; }\n'
-                  'CAP_IDLE=stale; cap_counts hl-x; printf "rc=%s\\0" "$?"; for v in ' + " ".join(caps.FIELDS) +
-                  '; do printf "%s\\0" "${!v}"; done; cap_summary')
+                  'cap_counts; printf "rc=%s\\0" "$?"; for v in ' + " ".join(names) + '; do printf "%s\\0" "${!v}"; done')
         args = self.path("args")
-        out = bash_fn(script, env=dict(os.environ, SH=sh, ARGS=args)).stdout.decode().split("\0")
+        out = bash_fn(script, env=dict(os.environ, SH="\n".join(caps.shell_lines(c)), ARGS=args)).stdout.decode().split("\0")
         with open(args) as fh:
-            self.assertEqual(fh.read(), "caps|counts|--shell|hl-x|")
-        self.assertEqual(out[0], "rc=0")
-        self.assertEqual(dict(zip(caps.FIELDS, out[1:12])),
-                         {k: caps._lines(v) if isinstance(v, list) else str(v) for k, v in c.items()})
-        self.assertEqual(out[12], caps.cap_summary(c) + "\n")
-        self.assertEqual(out[12], "1 of 3 machine-wide (2 of 3 here · opus 0 of 2) — band amber caps\n")
-        green = dict(c, CAP_BAND="green")
-        self.assertEqual(bash_fn('N_ALL=1 CAP_G=3 N_HERE=2 CAP_P=3 N_OPUS=0 CAP_O=2 CAP_BAND=green; cap_summary').stdout.decode(),
-                         caps.cap_summary(green) + "\n")
+            self.assertEqual(fh.read(), "caps|counts|--shell|")
+        self.assertEqual(out[:-1], ["rc=0"] + [str(c[k]) for k in caps.FIELDS] +
+                         ["1 of 3 machine-wide (2 of 3 here · opus 0 of 2) — band it's $x `y` \\ caps"])
         # a failed count leaves the globals alone and returns its code
         out = bash_fn('core_py() { return 3; }; CAP_G=keep; cap_counts; echo "rc=$? $CAP_G"').stdout.decode()
         self.assertEqual(out, "rc=3 keep\n")
@@ -4604,8 +4596,8 @@ class WatchTickTest(TickBase):
         if shutil.which("jq"):
             env = dict(os.environ)
             env.pop("JARVIS_LEAD_AGENT", None)
-            p = bash_fn(WATCH_PRELUDE + "jarvis_idle_min", self.root, self.ctx.root, self.ctx.rootp, env=env)
-            self.assertEqual(p.stdout.decode().strip(), "70")
+            p = bash_fn(WATCH_PRELUDE + "jarvis_idle_min", self.root, self.ctx.root, self.ctx.rootp, env=env, check=False)
+            self.assertEqual(p.stdout, b"", "bash answers for a non-Claude Jarvis only, so nothing clears on it")
         write(os.path.join(self.state, "session.json"), '{"transcript_path": null}')
         self.assertEqual(watch.jarvis_idle_min(self.ctx), "")
         write(os.path.join(self.state, "session.json"), '{"transcript_path": "/nonexistent/x"}')
