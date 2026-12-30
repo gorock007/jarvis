@@ -42,8 +42,8 @@ def write(path, text):
         fh.write(text)
 
 
-def ps_line(pid, ppid, etime, cmd, uid=UID, stat="S", start=START):
-    return "%d %d %d %s %s %s %s" % (pid, ppid, uid, stat, etime, start, cmd)
+def ps_line(pid, ppid, etime, cmd, uid=UID, stat="S"):
+    return "%d %d %d %s %s %s %s" % (pid, ppid, uid, stat, etime, START, cmd)
 
 
 def make_ctx(root, **config):
@@ -74,9 +74,9 @@ class Fakes:
     def ps(self, *lines):
         write(os.path.join(self.dir, "ps.out"), "".join(l + "\n" for l in lines))
 
-    def tmux(self, sock, out, rc=0):
+    def tmux(self, sock, out):
         write(os.path.join(self.dir, "tmux.d", sock + ".out"), out)
-        write(os.path.join(self.dir, "tmux.d", sock + ".rc"), str(rc))
+        write(os.path.join(self.dir, "tmux.d", sock + ".rc"), "0")
 
     def lsof(self, cwds):
         write(os.path.join(self.dir, "lsof.out"), "".join("p%d\nfcwd\nn%s\n" % (p, c) for p, c in cwds.items()))

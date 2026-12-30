@@ -42,10 +42,9 @@ def _worker(tests, turns, out):
         if len(b) < 2:
             break
         i = int.from_bytes(b, "big")
-        start = time.monotonic()
         unittest.TestSuite([tests[i]]).run(result)
         result._previousTestClass = None  # its class was torn down with it: the next test sets its own up again
-        done.append((i, time.monotonic() - start))
+        done.append(i)
     bad = [(kind, str(t), t.shortDescription() or "", text)
            for kind, rows in (("ERROR", result.errors), ("FAIL", result.failures)) for t, text in rows]
     bad += [("UNEXPECTED SUCCESS", str(t), "", "") for t in result.unexpectedSuccesses]
@@ -91,7 +90,7 @@ def run(tests, jobs):
                     died.append("process %d of %d ended (status %d) before it reported" % (k + 1, len(pids), st))
                     continue
                 done, bad, skipped = done + a, bad + b, skipped + c
-    ran = {i for i, _ in done}
+    ran = set(done)
     lost = [str(t) for i, t in enumerate(tests) if i not in ran]
     for kind, name, desc, text in bad:
         print("=" * 70 + "\n%s: %s%s\n" % (kind, name, "\n" + desc if desc else "") + "-" * 70 + "\n" + text)
@@ -105,9 +104,6 @@ def run(tests, jobs):
         print("OK" if not skipped else "OK (skipped=%d)" % skipped)
     else:
         print("FAILED (failures=%d, no result=%d)" % (len(bad), len(lost)))
-    if os.environ.get("PARTEST_SLOWEST"):
-        for i, s in sorted(done, key=lambda x: -x[1])[:int(os.environ["PARTEST_SLOWEST"])]:
-            print("%7.2fs %s" % (s, tests[i].id()))
     sys.stdout.flush()
     return ok
 
