@@ -7,8 +7,7 @@
 #   eval/installtest.sh && /bin/bash eval/installtest.sh
 # shellcheck disable=SC2012,SC2013,SC2016,SC2086,SC2319 # ls -l for a mode, keys are words; literal backticks; $ALL splits on purpose; the check "…" $? idiom
 set -u
-# One brace group ending in exit, so bash reads the whole file before running any of it
-# (another worker's mid-run edit can't replay part of it).
+# One brace group ending in exit, read whole before it runs (why: eval/selftest.sh).
 {
 here=$(cd "$(dirname "$0")" && pwd -P)
 . "$here/groups.sh"; groups_main "$0" "$@"

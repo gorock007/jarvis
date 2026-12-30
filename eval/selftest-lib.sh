@@ -35,7 +35,7 @@ wait_until() {
   while [ "$n" -gt 0 ]; do "$@" && return 0; sleep 0.1; n=$((n - 1)); done
   "$@"
 }
-# need <tool…>: a suite whose tools aren't installed says so and passes, as eval/selftest.sh did inline
+# need <tool…>: a suite whose tools aren't installed says so and passes
 need() {
   local t
   for t in "$@"; do
@@ -89,9 +89,8 @@ EOT
   ln -s "$BASH" "$tmp/fake/bash"
 }
 
-# sb_env: the env eval/selftest.sh's bin/jarvis block gave the cases split out of it — the
-# fake superset first on PATH, Jarvis on terminal jarvis-t, the band at 55% (amber), J, and
-# the helpers they share. Each case cds into a throwaway checkout of its own.
+# sb_env: the fake superset first on PATH, Jarvis on terminal jarvis-t, the band at 55%
+# (amber), J, and the helpers these suites share. Each case cds into its own throwaway checkout.
 # shellcheck disable=SC2034 # J is read by the suites that source this
 sb_env() {
   local now

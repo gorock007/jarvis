@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
 # The Ultron host, on a daemon of its own (its own ULTRON_HOME and socket) with a stand-in
-# `claude` first on its PATH. A running Ultron is never touched. Needs an `ultron` binary:
-# on PATH, or ULTRON_BIN=<path>; without one it says so and passes.
+# `claude` first on its PATH. A running Ultron is never touched. The live part needs an
+# `ultron` binary (on PATH, or ULTRON_BIN=<path>); without one only the fake send tests run.
 #
 #   eval/selftest-ultron.sh   (eval/selftest.sh runs it as "ultron host (eval/selftest-ultron.sh)")
 # `[ … ]; check "…" $?` reads the test's own status, and the single-quoted scripts
 # expand in the shell they're written for, not this one.
 # shellcheck disable=SC2016,SC2034,SC2030,SC2031
 set -u
-# One brace group ending in exit, so bash reads the whole file before running any of it:
-# it reads a script as it goes, and an edit made mid-run (another worker's, in a shared
-# checkout) resumes it at a stale offset, in the caller's directory, outside every `cd`.
+# One brace group ending in exit, read whole before it runs (why: eval/selftest.sh).
 {
 . "$(cd "$(dirname "$0")" && pwd)/selftest-lib.sh"
 # A long send on a terminal session, against a fake `ultron` that logs each term send

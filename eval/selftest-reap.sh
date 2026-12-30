@@ -9,16 +9,14 @@
 # expand in the shell they're written for, not this one.
 # shellcheck disable=SC2016,SC2034,SC2030,SC2031
 set -u
-# One brace group ending in exit, so bash reads the whole file before running any of it:
-# it reads a script as it goes, and an edit made mid-run (another worker's, in a shared
-# checkout) resumes it at a stale offset, in the caller's directory, outside every `cd`.
+# One brace group ending in exit, read whole before it runs (why: eval/selftest.sh).
 {
 . "$(cd "$(dirname "$0")" && pwd)/selftest-lib.sh"
 need jq python3
 sb_env
 sb="$tmp/sb"; mkdir -p "$sb"
-# The checkout the bin/jarvis core flow leaves these cases in: the template's handoffs/,
-# Jarvis started on jarvis-t, the conf the watcher cases ended with and no remote.
+# The cases' checkout: the template's handoffs/, Jarvis started on jarvis-t, a conf that
+# sends on every tick with no fast path and no stall alert, and no remote.
   (
     cd "$sb" || exit 1
     git init -q

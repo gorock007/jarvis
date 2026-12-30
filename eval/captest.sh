@@ -14,9 +14,7 @@
 # `[ … ]; check "…" $?` reads the test's own status.
 # shellcheck disable=SC2319,SC2012,SC2013
 set -u
-# One brace group ending in exit, so bash reads the whole file before running any of it:
-# it reads a script as it goes, and an edit made mid-run (another worker's, in a shared
-# checkout) resumes it at a stale offset, in the caller's directory, outside every `cd`.
+# One brace group ending in exit, read whole before it runs (why: eval/selftest.sh).
 {
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/groups.sh"; groups_main "$0" "$@"

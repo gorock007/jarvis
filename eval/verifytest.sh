@@ -11,9 +11,7 @@
 # word done as a status; the unquoted $(grep -l …) and ls | grep read this test's own names.
 # shellcheck disable=SC2016,SC2154,SC2319,SC1010,SC2046,SC2010
 set -u
-# One brace group ending in exit, so bash reads the whole file before running any of it:
-# it reads a script as it goes, and an edit made mid-run (another worker's, in a shared
-# checkout) resumes it at a stale offset, in the caller's directory, outside every `cd`.
+# One brace group ending in exit, read whole before it runs (why: eval/selftest.sh).
 {
 here=$(cd "$(dirname "$0")" && pwd)
 tpl="$here/../plugins/jarvis/skills/setup/templates"
