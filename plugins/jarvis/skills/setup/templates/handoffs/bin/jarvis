@@ -286,6 +286,10 @@ case "$cmd" in
     JARVIS_M=$(vision_bin) || {
       echo "jarvis: no vision CLI (JARVIS_VISION_BIN, vision on PATH or ~/.local/bin/vision)" >&2
       [ "${JARVIS_VISION:-0}" = 1 ] && exit 127; exit 0; }
+    if [ "${1:-}" = recall ]; then
+      [ "${JARVIS_VISION_RECALL:-1}" != 0 ] || { echo "jarvis: recall is off here (JARVIS_VISION_RECALL=0)" >&2; exit 0; }
+      case " $* " in *" --max-tokens "*|*" --max-tokens="*) ;; *) shift; set -- recall --max-tokens "${JARVIS_VISION_RECALL_TOKENS:-350}" "$@" ;; esac
+    fi
     exec "$JARVIS_M" --repo-root "$ROOT" "$@" ;;
   _core) core_exec "$@" ;; # the Python core (lib/jarvis_core/) by its own command name: _core selfcheck
   _bridge) # the Python core's calls back into bash (lib/jarvis_core/bridge.py)

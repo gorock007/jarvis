@@ -95,6 +95,13 @@ VLINE='Vision: this message was queued as feedback — if it states a reusable j
   (cd handoffs && ../$J vision --json status </dev/null) && [ "$(last_args)" = "--repo-root $root --json status" ]; check "passes its arguments through, --repo-root the checkout's top (run from a subfolder)" $?
   printf 'piped' | $J vision feedback queue --session-id x && last_in_is piped; check "…and its stdin" $?
   VISION_STUB_RC=3 $J vision pending </dev/null; [ $? = 3 ]; check "…and its exit status" $?
+  $J vision recall --task x </dev/null && [ "$(last_args)" = "--repo-root $root recall --max-tokens 350 --task x" ]; check "recall takes at most 350 tokens" $?
+  vconf "JARVIS_VISION=1" "JARVIS_VISION_BIN=$st/vision-ok" "JARVIS_VISION_RECALL_TOKENS=800"
+  $J vision recall --task x </dev/null && [ "$(last_args)" = "--repo-root $root recall --max-tokens 800 --task x" ]; check "…or JARVIS_VISION_RECALL_TOKENS" $?
+  $J vision recall --task x --max-tokens=90 </dev/null && [ "$(last_args)" = "--repo-root $root recall --task x --max-tokens=90" ]; check "…or the caller's --max-tokens" $?
+  n=$(calls); vconf "JARVIS_VISION=1" "JARVIS_VISION_BIN=$st/vision-ok" "JARVIS_VISION_RECALL=0"
+  out=$($J vision recall --task x 2>&1 </dev/null); [ $? = 0 ] && [ "$out" = "jarvis: recall is off here (JARVIS_VISION_RECALL=0)" ] && [ "$(calls)" = "$n" ]; check "JARVIS_VISION_RECALL=0: recall says so and runs nothing" $?
+  vconf "JARVIS_VISION=0" "JARVIS_VISION_BIN=$st/vision-ok"
   rm -f "$tmp"/calls/*
 
   echo "capture from a Claude Jarvis (acceptance test 3)"

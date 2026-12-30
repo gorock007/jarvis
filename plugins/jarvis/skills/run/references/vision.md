@@ -110,8 +110,11 @@ typo, version bump, status poll, or worker output.
 
 ```bash
 handoffs/bin/jarvis vision recall --task "<plain description of the task>" \
-  --brief handoffs/briefs/<brief-name>.md --max-tokens 350
+  --brief handoffs/briefs/<brief-name>.md
 ```
+
+`JARVIS_VISION_RECALL_TOKENS` (350) caps what it recalls, unless you pass
+`--max-tokens`; with `JARVIS_VISION_RECALL=0` it says so and recalls nothing.
 
 The command writes rule text to the git-ignored
 `handoffs/.jarvis/vision/<brief-name>.md` sidecar and prints ids. Read the
