@@ -144,7 +144,7 @@ def scope_of(brief, root):
     heads = [m.start() for m in re.finditer(r"(?m)^## Scope[ \t]*$", content)]
     if len(heads) != 1:
         raise Unknown("no '## Scope' section" if not heads else "%d '## Scope' sections" % len(heads))
-    m = re.search(r"(?ms)^## Scope[ \t]*\n(.*?)(?=^## |\Z)", content)
+    m = re.search(r"(?ms)^## Scope[ \t]*(?:\n|\Z)(.*?)(?=^## |\Z)", content)
     rows = list(re.finditer(r"(?m)^- May touch:(.*)$", m.group(1)))
     if len(rows) != 1:
         raise Unknown("no '- May touch:' row under ## Scope" if not rows

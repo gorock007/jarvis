@@ -1045,6 +1045,17 @@ def verify_module():
     return mod
 
 
+class ScopeUnitTest(Temp):
+    def test_a_scope_heading_that_ends_the_brief(self):
+        spec = importlib.util.spec_from_file_location("jarvis_scope", str(TPL / "handoffs/bin/jarvis-scope.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        b = self.path("b.md")
+        write(b, "# x\n\n## Scope")
+        with self.assertRaisesRegex(mod.Unknown, "no '- May touch:' row"):
+            mod.scope_of(b, self.tmp)
+
+
 class VerifyUnitTest(Temp):
     def test_the_timeout_message_leaves_out_the_lease_wait(self):
         mod = verify_module()

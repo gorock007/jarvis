@@ -522,7 +522,9 @@ class Lessons:
                 sources[ident], records[ident] = clean(item["source"]), clean(item["record"])
             included.append(ident)
         manifest = {"schema": 1, "observed_at": stamp(), "retired_ids": self.state["retired_ids"],
-                    "baseline_skipped": clean([{**h, "reason": "baseline-skipped"} for h in skipped]),
+                    # the newest of them: hundreds would fill the bundle, and the first pass could never run
+                    "baseline_skipped": clean([{**h, "reason": "baseline-skipped"} for h in skipped[-PATHS_CAP:]]),
+                    "baseline_skipped_total": len(skipped),
                     "missing_evidence": missing, "security_evidence": "recorded" if any(records[i]["kind"] == "security" for i in log_ids) else "not-recorded",
                     "records": [], "warnings": warnings}
         bundle = {"as_of": self.as_of, "next_id": "L%06d" % self.state["next_id"], "manifest": manifest,

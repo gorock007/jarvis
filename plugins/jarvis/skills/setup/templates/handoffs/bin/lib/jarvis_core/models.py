@@ -476,6 +476,9 @@ def accept(ctx, args):
             "handoffs/bin/jarvis fable allow <brief>" % m)
         return 1
     ts = textio.words(tiers.replace(",", " "))
+    if not ts:
+        err("jarvis models: --tier names no tier (one of: %s)" % " ".join(TIERS))
+        return 2
     for t in ts:
         if t not in TIERS:
             err("jarvis models: unknown tier '%s' (one of: %s)" % (t, " ".join(TIERS)))

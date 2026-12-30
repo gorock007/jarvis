@@ -821,7 +821,7 @@ class Ledger:
         return record, extra + [e]
 
     def resolve(self, e, b, state):
-        candidates = []
+        candidates, ended = [], []
         for r in state["runs"].values():
             if e["run_id"] and r["run_id"] != e["run_id"]:
                 continue
@@ -842,8 +842,12 @@ class Ledger:
             if r["spawn_ms"] > e["observed_at_ms"] + 2000:
                 continue
             if r["ended_ms"] is not None and e["observed_at_ms"] > r["ended_ms"] + 2000:
+                if e["event"] == "run.end":  # merged, then closed: bind_event drops the second end
+                    ended.append(r)
                 continue
             candidates.append(r)
+        if not candidates and len(ended) == 1:
+            candidates = ended
         if len(candidates) != 1:
             return None, "ambiguous_binding" if candidates else "unbound"
         r = candidates[0]

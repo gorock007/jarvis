@@ -254,6 +254,13 @@ class Telemetry(unittest.TestCase):
         self.start(native='too-early', spawned=4, at=4000)
         self.assertFalse(any(e['event'] == 'turn.start' and e['native_run'] == 'too-early' for e in self.events()))
 
+    def test_08b_closing_a_merged_run_adds_nothing(self):
+        self.start()
+        self.emit('run.end', 3000, native_run='worker-a', outcome='merged')
+        self.emit('run.end', 60000, native_run='worker-a', outcome='closed')
+        self.ledger(400000).replay()
+        self.assertEqual([(e['event'], e['outcome']) for e in self.events()], [('run.start', None), ('run.end', 'merged')])
+
     def test_09_leads_clear_supersession_worker_rejection(self):
         worker = self.start()
         self.emit('run.start', 1500, native_run='worker-a', agent='codex', role='lead', source='registry',

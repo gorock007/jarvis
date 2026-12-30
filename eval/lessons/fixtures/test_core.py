@@ -97,6 +97,15 @@ class CoreTests(unittest.TestCase):
         self.run_cli("show", ident)
         self.run_cli("show")
 
+    def test_first_pass_over_a_long_history(self):
+        for n in range(1, 901):
+            self.handoff(n)
+        self.accept()
+        manifest = self.bundle()["manifest"]
+        self.assertEqual((len(manifest["baseline_skipped"]), manifest["baseline_skipped_total"]), (12, 890))
+        self.assertEqual(manifest["baseline_skipped"][-1]["path"], "handoffs/merged/890-task.md")
+        self.assertEqual(len(json.loads((self.base / "state.json").read_text())["processed"]), 900)
+
     def test_whole_group_cap_and_no_empty_model_call(self):
         self.handoff(1, "a" * 85000)
         self.handoff(2, "b" * 85000)

@@ -100,7 +100,7 @@ def load_file(path, since, prices):
     streamed messages repeat the same usage block per content chunk)."""
     reqs = {}
     meta = {"path": path, "entrypoint": None, "prompt": "", "tool_text": [], "cwd": "",
-            "tool_uses": {}, "tool_results": {}, "first_t": None, "last_t": None}
+            "tool_uses": {}, "tool_results": {}, "bash_calls": [], "first_t": None, "last_t": None}
     try:
         fh = open(path, errors="ignore")
     except OSError:

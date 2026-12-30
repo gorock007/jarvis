@@ -207,7 +207,7 @@ cmd_brief() {
     .lint as $l
     | [$l | to_entries[] | select(.value < 0.5)] as $miss
     | if ($miss | length) == 0 then "jev: brief ok (5/5)"
-      else "jev: brief lint — \($miss | length) of 5 missing; sharpen the brief, or if these can'"'"'t be written it'"'"'s a fable/split case",
+      else "jev: brief lint — \($miss | length) of 5 missing; sharpen the brief, or if these can'"'"'t be written it'"'"'s a Codex or split case",
            ($miss[] | "  ✗ \(.key)\t\(why[.key]) (\(.value * 100 | round / 100))") end'
   # `prior` is advice only: a fresh task has no earlier handoff to link.
   printf '%s' "$row" | jq -e '[.lint.files, .lint.pattern, .lint.done, .lint.fence] | all(. >= 0.5)' >/dev/null || exit 1
