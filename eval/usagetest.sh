@@ -80,7 +80,7 @@ def result(tool_id, when, failed=True):
     return {"type": "user", "timestamp": when,
             "message": {"content": [{"type": "tool_result", "tool_use_id": tool_id,
                                       "is_error": failed,
-                                      "content": "Exit code 1\nfailed" if failed else "ok"}]}}
+                                      "content": "Exit code 1\nfailed" if failed else "ok  no brief: command failed (exit 1), as it should"}]}}
 
 def write(path, records):
     with open(path, "w") as f:
@@ -101,6 +101,8 @@ for i, (mins, ctx, cmd) in enumerate(((49, 12000, "bash eval/selftest.sh"),
     tid = "tool-a-%s" % i
     records += [assistant("req-a-%s" % i, stamp(minutes=mins), ctx, (tid, cmd)),
                 result(tid, stamp(minutes=mins - 1))]
+records += [assistant("req-a-pass", stamp(minutes=36), 175000, ("tool-a-pass", "bash eval/x_test.sh")),
+            result("tool-a-pass", stamp(minutes=35), failed=False)]  # passed, whatever it printed: not a failed run
 write(os.path.join(pdir, "alpha-one.jsonl"), records)
 
 write(os.path.join(pdir, "alpha-two.jsonl"), [

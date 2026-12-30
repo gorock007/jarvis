@@ -90,7 +90,7 @@ bashcall() { # <file> <tool id> <command> <failed 0|1>: a Bash tool call and its
   if [ "$4" = 1 ]; then
     printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"%s","is_error":true,"content":"Exit code 1"}]}}\n' "$2" >> "$1"
   else
-    printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"%s","content":"all passed"}]}}\n' "$2" >> "$1"
+    printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"%s","content":"ok  a missing brief is refused (exit 1)\\nall passed"}]}}\n' "$2" >> "$1"
   fi
 }
 worker() { # $1 brief name, $2 run, $3 session id: the prompt hook's record and a transcript opening with the spawn prompt
