@@ -1264,6 +1264,16 @@ class Producers(unittest.TestCase):
         for repo in (r, x):
             self.clean(repo, secrets=('SECRET-lead-prompt', 'SECRET-lead-answer'))
 
+    def test_03b_team_mode_named_in_a_conf(self):
+        r = self.repo(conf=['JARVIS_HOST=fake'])
+        (r / 'handoffs/jarvis.local.conf').write_text('JARVIS_OWNER=ana\n')
+        self.claim(r, 'lead-t')
+        (r / 'handoffs/OPEN.md').rename(r / 'handoffs/OPEN.ana.md')
+        self.j(r, 'hook', 'prompt', env={'FAKE_SELF': 'lead-t'}, stdin=json.dumps(
+            {'session_id': 'S1', 'transcript_path': self.transcript(r, 't.jsonl'), 'prompt': 'go', 'prompt_id': 'p1'}))
+        self.hook(r, 'stop', {'session_id': 'S1', 'prompt_id': 'p1'})
+        self.assertIn('turn.end', [e['event'] for e in self.events(r)])
+
     def launched(self, r, agent, gen):
         """What jarvis lead records before its launch script runs (cmd_lead)."""
         (r / 'handoffs/.jarvis').mkdir(exist_ok=True)

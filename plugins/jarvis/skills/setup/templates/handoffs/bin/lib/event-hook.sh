@@ -164,7 +164,13 @@ EOF
       s="$r/handoffs/.jarvis"
       [ "$(jq -r '.session_id // empty' "$s/session.json" 2>/dev/null)" = "$sid" ] || exit 0
       t=$(jq -r '.terminal // empty' "$s/session.json" 2>/dev/null)
-      o=${JARVIS_OPEN:-handoffs/OPEN${JARVIS_OWNER:+.$JARVIS_OWNER}.md}; case "$o" in /*) ;; *) o="$r/$o" ;; esac
+      # team mode names the notes file in a conf (docs/teams.md), which this early hook hasn't read
+      o=$(set +u; cd "$r" || exit
+        [ -n "${JARVIS_OPEN:-}${JARVIS_OWNER:-}" ] || for o in handoffs/jarvis.conf handoffs/jarvis.local.conf handoffs/.jarvis/local.conf; do
+          # shellcheck disable=SC1090
+          [ ! -f "$o" ] || . "./$o"
+        done >/dev/null 2>&1
+        printf '%s' "${JARVIS_OPEN:-handoffs/OPEN${JARVIS_OWNER:+.$JARVIS_OWNER}.md}"); case "$o" in /*) ;; *) o="$r/$o" ;; esac
       [ -n "$t" ] && [ "$(sed -n 's/^Jarvis session:[[:space:]]*//p' "$o" 2>/dev/null | head -n 1 | awk '{print $1}')" = "$t" ] || exit 0
       [ "$t" != external ] || [ "$(jq -r '.session_id // empty' "$s/lead.external.json" 2>/dev/null)" = "$sid" ] || exit 0
       binding="\"native_session\":\"$sid\""

@@ -37,6 +37,7 @@ import tempfile
 import termios
 import threading
 import time
+import types
 import unittest
 import unittest.mock
 
@@ -1470,6 +1471,17 @@ class HandoverRunTest(SupTemp):
         self.assertEqual((doc["active"]["generation"], doc["active"]["request_id"]), (2, rid2))
         self.assertEqual(self.launches(), ["1", "2"])
 
+    def test_closing_a_lead_that_prints_as_it_exits(self):
+        self.behave(gen1="busy")
+        p = self.start_sup()
+        until(lambda: b"working" in self.pump(0.05), what="its output")
+        os.kill(p.pid, signal.SIGTERM)
+        self.assertEqual(self.wait_exit(p, 30), 128 + signal.SIGTERM)
+        self.pump()
+        self.assertNotIn(b"not stopped", bytes(self.out))
+        self.assertEqual(self.live_clis(), [])
+        self.assertIsNone(lead_state.load(self.state)["supervisor"], "released")
+
     def test_a_handover_after_a_failed_one_reads_the_row_again(self):
         """A first handover fails after it read OPEN's row; the retried lead's jarvis start then rewrites the
         row: the next handover goes by the new one, or it stops the lead and can't start another."""
@@ -2012,12 +2024,55 @@ class HandleTest(Temp):
             rep = sup.handle(req(action="cancel", request_id=rid), me)
         self.assertTrue(rep["ok"] and "No space" in rep["archive_error"], rep)
         self.assertEqual((lead_state.load(self.state)["phase"], lead_state.load(self.state)["request"]), ("active", None))
+        for fill in (b'"', b"\xff"):  # each takes more bytes in the reply than on the screen
+            sup.tail[:] = fill * lead_supervisor.READ_MAX + b"the end"
+            rep = sup.handle(req(action="read", bytes=lead_supervisor.READ_MAX), me)
+            self.assertTrue(rep["text"].endswith("the end") and len(rep["text"]) > 10000)
+            self.assertLessEqual(len(json.dumps(rep, separators=(",", ":"), ensure_ascii=False).encode()), lead_supervisor.MSG_MAX)
         a, b = socket.socketpair()
         self.addCleanup(b.close)
         x = lead_supervisor._Conn(a, 0)
         sup.conns.append(x)
         sup._reply(x, {"ok": False, "error": "echoed \ud800"})
         self.assertEqual(json.loads(b.recv(65536))["error"], "echoed \ud800", "an unencodable reply goes escaped")
+
+    def test_a_target_that_never_accepted_and_wasnt_stopped(self):
+        sup = lead_supervisor.Supervisor(self.state, self.root, "/x/OPEN.md", self.jhome, "jt-1", "fakeh",
+                                         ("agy", "m", ""), ["true"])
+        lead_state.create(self.state, owner("agy"))
+        rid = lead_state.new_id()
+        lead_state.update(self.state, lambda d: lead_state.open_request(d, target_claude(), "low-7d", True, {}, NOW, 120, rid=rid))
+        doc = lead_state.update(self.state, lambda d: lead_state.begin_start(d, rid))
+        doc["request"]["launch_attempted"] = True
+        doc["supervisor"] = dict(doc["supervisor"] or {"pid": os.getpid(), "start": "x", "socket": "/x"}, boot_id=sup.boot)
+        lead_state.update(self.state, lambda d: doc)
+        sup.child = types.SimpleNamespace(gen=doc["request"]["launch_generation"], exited=False, poll=lambda: None, status=None,
+                                          master=None)
+        sup.accept_by = 0
+        with unittest.mock.patch.object(sup, "protected", return_value=None):
+            sup.tick()
+        doc = lead_state.load(self.state)
+        self.assertEqual(doc["phase"], "failed")
+        self.assertIn("no --accept within the deadline; not stopped: ", doc["request"]["error"])
+
+    def test_ctrl_c_leaves_when_the_lead_cant_be_stopped(self):
+        """The workers' PIDs can't be listed, so nothing is signalled: input stays held, but Ctrl-C ends the supervisor."""
+        sup = lead_supervisor.Supervisor(self.state, self.root, "/x/OPEN.md", self.jhome, "jt-1", "fakeh",
+                                         ("agy", "m", ""), ["true"])
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+        self.addCleanup(os.close, w)
+        sup.stdin, sup.child, sup.frozen = r, types.SimpleNamespace(exited=False), True
+        os.write(w, b"\x03")
+        sup._from_user()
+        self.assertIsNone(sup.exit_code, "while a stop may still work, input is only held")
+        got = []
+        with unittest.mock.patch.object(sup, "protected", return_value=None):
+            sup._stop_child(got.append)
+        self.assertEqual(got[0][0], "isolation")
+        os.write(w, b"\x03")
+        sup._from_user()
+        self.assertEqual(sup.exit_code, 0)
 
 
 # ---------------------------------------------------------------- the managed lead's command line (2B-2a)
@@ -2486,6 +2541,21 @@ class BindTest(CliTemp):
         lead_cli.sections(text.split("---\n", 2)[2])  # the same format --exec takes
         with open(os.path.join(self.root, os.path.dirname(ho), "draft.md")) as f:
             self.assertEqual(f.read(), "partial draft", "the partial draft kept apart")
+
+    def test_an_emergency_handover_is_always_written(self):
+        """OPEN.md past the size limit in 4-byte letters, and a byte that isn't UTF-8: the lead is gone, so it's cut to fit."""
+        rows = "".join("- %s\n" % ("\U0001d538" * 300) for _ in range(40)).encode()
+        with open(self.open, "wb") as f:
+            f.write(b"# Open\nJarvis session: jt-1 \xc2\xb7 agy/x\n## Questions for the user\n- caf\xe9?\n" + rows
+                    + b"## Running workers\n" + rows + b"## To-do\n- ship it\n" + rows)
+        rid = self.starting()
+        code, out = self.bind(2, "claude", rid)
+        self.assertEqual(code, 0, out)
+        with open(os.path.join(self.root, out.split("\n")[1]), "rb") as f:
+            data = f.read()
+        self.assertLessEqual(len(data), lead_cli.MAX)
+        self.assertIn("- ship it", data.decode("utf-8"))
+        self.assertIn("- caf?", data.decode("utf-8"))
 
     def test_published_handover_must_match(self):
         data = b"published\n"
@@ -3072,6 +3142,10 @@ class LeadHostTest(SupTemp):
         until(lambda: "ready gen 1" in Path(log).read_text(errors="replace"), what="the lead's screen in its log")
         self.assertEqual([n for n in os.listdir(os.path.join(self.state, "launch/lead")) if n.startswith("detach.")], [])
         self.assertEqual(lead_state.load(self.state)["terminal"], jl)
+        os.truncate(log, 0)  # as _bound does once it is too long
+        self.rpc("send", text="SAY after the cut", enter=True)
+        until(lambda: "after the cut" in Path(log).read_text(errors="replace"), what="the log going on")
+        self.assertNotIn("\0", Path(log).read_text(errors="replace"), "from its new end, not after a hole")
         again = subprocess.run(argv, env=self.env("headless"), cwd=self.root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, text=True, timeout=120)
         self.assertNotEqual(again.returncode, 0, again.stdout)
