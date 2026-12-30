@@ -46,7 +46,6 @@ PRUNE_SEC = 30 * 86400     # closed PRs' baselines go after 30 days with nothing
 KINDS = ("pr-waiting", "pr-opened", "pr-updated", "pr-comment", "pr-review-comment", "pr-review", "pr-checks")
 FAMILIES = ("issue_comments", "review_comments", "reviews")
 FAMILY_KIND = {"issue_comments": "pr-comment", "review_comments": "pr-review-comment", "reviews": "pr-review"}
-OWN_KIND = {"issue_comments": "issue_comment", "review_comments": "review_comment", "reviews": "review"}
 CHECKS_NONE_SEC = 1800     # a head with no check at all: looked at for this long, then left alone
 CHECKS_SETTLE_SEC = 900    # a pass is looked at again for this long: a slower check may only start later
 CHECKS_MAX_SEC = 86400     # unfinished or failed (it may be re-run): given up after a day on the same head
@@ -450,12 +449,13 @@ def state_path(state):
 
 def new_state(repo="", keep=None, catch_up=False):
     """catch_up: once its first scan is done, the PRs already open then are alerted (polling was just
-    turned on for this repo). A reseed after a corrupt file or a new login stays quiet."""
+    turned on for this repo). A reseed after a corrupt file or a new login stays quiet.
+    own_ids stays empty: releases up to 2.0.1 require the key, and would reseed on a downgrade."""
     s = {"schema": SCHEMA, "revision": 0, "repo": repo, "actor": None, "seeded": False, "next_poll_at": 0,
          "retry_at": 0, "failures": 0, "last_success_at": 0, "last_error": None, "last_error_at": 0,
          "scan": None, "pages": {}, "prs": {}, "outbox": [], "own_ids": {}, "next_seq": 1, "catch_up": catch_up}
     if keep:  # a new repo or actor reseeds; what is queued, and the sequence, carry over
-        s["outbox"], s["next_seq"], s["own_ids"] = keep.get("outbox", []), keep.get("next_seq", 1), keep.get("own_ids", {})
+        s["outbox"], s["next_seq"] = keep.get("outbox", []), keep.get("next_seq", 1)
         s["revision"] = keep.get("revision", 0)
     return s
 
@@ -472,12 +472,7 @@ def valid_item(it):
         if type(v) is not t:
             return False
     return it["kind"] in KINDS and re.fullmatch(r"[0-9a-f]{64}", it["id"]) is not None \
-        and _repo_canon_ok(it["repo"]) and (it.get("state") is None or _STATE_WORD.fullmatch(str(it.get("state"))) is not None)
-
-
-def _repo_canon_ok(canon):
-    p = canon.split("/")
-    return len(p) == 3 and _HOST.fullmatch(p[0]) is not None and _OWNER.fullmatch(p[1]) is not None and _REPO.fullmatch(p[2]) is not None
+        and parse_repo_override(it["repo"]) is not None and (it.get("state") is None or _STATE_WORD.fullmatch(str(it.get("state"))) is not None)
 
 
 def valid_state(s):
@@ -486,11 +481,8 @@ def valid_state(s):
     for k, t in (("pages", dict), ("prs", dict), ("outbox", list), ("own_ids", dict)):
         if not isinstance(s.get(k), t):
             return False
-    for k in ("next_poll_at", "failures", "next_seq", "last_success_at"):
+    for k in ("next_poll_at", "retry_at", "failures", "next_seq", "last_success_at", "last_error_at"):
         if type(s.get(k)) is not int:
-            return False
-    for k in ("retry_at", "last_error_at"):  # older state files lack them; load_state defaults them
-        if k in s and type(s[k]) is not int:
             return False
     if type(s.get("catch_up", False)) is not bool:  # newer than schema-1's first files
         return False
@@ -564,8 +556,6 @@ def load_state(state, log=None):
     try:
         s = json.loads(data.decode("utf-8"))
         if len(data) <= STATE_MAX and valid_state(s):
-            s.setdefault("retry_at", 0)
-            s.setdefault("last_error_at", 0)
             return s
     except (ValueError, UnicodeDecodeError):
         pass
@@ -703,12 +693,9 @@ class Slice:
         return out
 
 
-def _ignored(o, st, conf, family):
+def _ignored(o, st, conf):
     actor = (st.get("actor") or {}).get("id")
     if actor and o.get("author_id") == actor and o.get("marker"):
-        return True
-    own = st["own_ids"].get("%s/%s/%d" % (st["repo"], OWN_KIND[family], o["id"]))
-    if own is not None:
         return True
     return bool(o.get("login")) and o["login"] in conf.ignore
 
@@ -741,7 +728,7 @@ def _finish_detail(sl, cur):
     for fam in FAMILIES:
         new[fam] = {}
         for o in part.get(fam, []):
-            e = {"fingerprint": o["fingerprint"], "ignored": _ignored(o, st, conf, fam)}
+            e = {"fingerprint": o["fingerprint"], "ignored": _ignored(o, st, conf)}
             if fam == "reviews":
                 e.update(state=o["state"], submitted_at=o["submitted_at"])
             new[fam][str(o["id"])] = e
@@ -1017,8 +1004,6 @@ def prune(st, now, keep_numbers):
             del st["prs"][k]
             for pk in [pk for pk, v in st["pages"].items() if v.get("number") == int(k)]:
                 del st["pages"][pk]
-    for k in [k for k, exp in st["own_ids"].items() if type(exp) is not int or exp < now]:
-        del st["own_ids"][k]
 
 
 def apply_result(fresh, result, exposed):

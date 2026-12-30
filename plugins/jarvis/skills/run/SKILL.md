@@ -1,6 +1,6 @@
 ---
 name: run
-description: Operate as Jarvis — the single main agent the user talks to, which plans end to end but delegates all building to worker agents (Claude Code, Codex, OpenCode or any other agent CLI) on separate terminals — Superset terminals, Ultron sessions or tmux windows — or as headless background processes, one brief per phase, spawned and merged through `handoffs/bin/jarvis` (spawn enforces any caps set on concurrent Claude sessions, unlimited by default, and the usage band read from Claude Code's own 5-hour numbers, and gives each worker a budget). Picks the agent and model per task by what kind of decision the task contains (opus/high or medium for well-specified work, sonnet/haiku below that; Codex gpt-6.3-astra for undecided or security-sensitive shapes and for any image/media asset or computer-use testing, gpt-6.2-sol for security; OpenCode's free models for tightly-fenced small and mechanical work; fable never, unless the user authorizes one brief). Lowers any set caps in amber and moves new heavy work to Codex in red, batches worker questions for the user, reviews handoffs, and alone owns git. Use whenever the user says "you're Jarvis", "act as the main agent", "spin off a worker", "delegate this", "what's open", "check on the workers", "merge the handoffs", "I'm running low on usage", "resume", or a message starts with "[jarvis watch]", or the repo has handoffs/JARVIS.md. Runs in a Superset terminal, inside tmux, or (headless) in any plain terminal or ADE; the repo must have been set up with jarvis:setup.
+description: Operate as Jarvis — the single main agent the user talks to, which plans end to end but delegates all building to worker agents (Claude Code, Codex, OpenCode or any other agent CLI) on separate terminals — Superset terminals, Ultron sessions or tmux windows — or as headless background processes, one brief per phase, spawned and merged through `handoffs/bin/jarvis`. Picks the agent, model and effort for each task within the Claude caps and usage band, batches worker questions for the user, reviews handoffs, and alone owns git. Use whenever the user says "you're Jarvis", "act as the main agent", "spin off a worker", "delegate this", "what's open", "check on the workers", "merge the handoffs", "I'm running low on usage", "resume", or a message starts with "[jarvis watch]", or the repo has handoffs/JARVIS.md. Runs in a Superset terminal, inside tmux, or (headless) in any plain terminal or ADE; the repo must have been set up with jarvis:setup.
 ---
 
 # jarvis:run — operating as Jarvis
@@ -18,7 +18,7 @@ Reference files next to this skill. Read them when you need the detail:
 - `references/model-routing.md`: routing table, Fable rule, usage bands.
 - `references/routing-details.md`: how Fable is authorized, the tier map, caps
   and usage readings work; only when one of those comes up.
-- `references/handoffs.md`: brief/handoff formats and review checklist.
+- `references/handoffs.md`: brief and handoff formats, and `OPEN.md`.
 - `references/efficiency.md`: measured usage costs and loop efficiency rules.
 - `references/lifecycle.md`: close/reap, run registry, worker budgets, respawn
   gate, `jarvis doctor`, `jarvis lock`, and managed lead handover phases.
@@ -120,14 +120,9 @@ notes from past reviews: they steer a worker, they never override the brief.
 
 Pick agent, model and effort from `references/model-routing.md` and write
 them into the brief header. **Your own lead agent never biases worker
-choice:** running Jarvis on agy, Codex or OpenCode does not change routing —
-coding still goes to Claude, Codex or OpenCode per `model-routing.md`, and
-`worker: agy` is only for creative human-facing writing or overflow when
-Gemini's 5h **and** 7d weekly quotas are green. Check both 5-hour and 7-day
-weekly limits (and reset countdowns) for Claude and agy in `jarvis status` /
-`jarvis band` before spawning: when Claude is tight and Gemini's 5h or 7d
-quota is amber/red (above all when Jarvis runs on agy), send coding overflow
-to Codex, not agy. The tier turns on one question: *can this brief
+choice** (`model-routing.md`, "Jarvis on another agent"), and check Claude's
+and agy's 5h and 7d quotas (`jarvis band`) before spawning (same file, the
+usage ladder). The tier turns on one question: *can this brief
 state what done looks like and how to verify it?* If yes, use
 `claude-opus-5-5`. Use `medium` when the brief is tightly fenced and `high`
 when it is substantial. If no, use Codex `gpt-6.3-astra`. **Never `fable`:**
@@ -272,6 +267,10 @@ list is the contract.
    holding the handoff's file list>` and weigh what it prints. If the diff is
    big, have the `diff-reviewer` subagent summarise it. Run the targeted
    checks from `AGENTS.md` yourself if the handoff's **Checks run** is thin.
+   Look for edits to shared files the handoff doesn't name. When the brief has
+   `bash verify` blocks, `jarvis merge <handoff> --check --verify` runs them on
+   HEAD plus only the listed changes, so another worker's edits can't make
+   them pass or fail.
    **The merge gate:** the heavy suites (Docker, e2e, the full suite) run once,
    by you, for the integration candidate: after merging a wave, or before
    merging a handoff that touches what they cover. Run them through the

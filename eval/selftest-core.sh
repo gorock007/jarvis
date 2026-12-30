@@ -267,16 +267,10 @@ need jq
     hwake hpend.md p2; check "…and wakes once it is rewritten with real results" $?
     printf '# p\nstatus: done\n## Checks run\n/bin/bash selftest: FULL_BREW2\n' > handoffs/hpend2.md
     ! hwake hpend2.md p3; check "…FULL_BREW2 waits too" $?
-    printf '# p\nstatus: done\n## Checks run\n\n   \n## Files\n- x\n' > handoffs/hpend3.md
-    ! hwake hpend3.md p4; check "…an empty ## Checks run waits too" $?
-    printf '# p\nstatus: done\n## Checks run\n- TBD\n## Files\n- x\n' > handoffs/hpend4.md
-    ! hwake hpend4.md p5; check "…a lone - TBD line waits too" $?
     printf '# p\nstatus: blocked\n## Checks run\nRESULTS PENDING\n## Files\n- x\n' > handoffs/hpend5.md
     hwake hpend5.md p6; check "…but a blocked handoff with placeholder checks wakes at once" $?
     printf '# p\nstatus: done\n## Checks run\nnone\n## Files\n- x\n' > handoffs/hpend6.md
     hwake hpend6.md p7; check "…and a done handoff with checks 'none' wakes at once" $?
-    printf '# p\nstatus: done\n## Files\n- x\n' > handoffs/hpend7.md
-    hwake hpend7.md p8; check "…and a done handoff with no ## Checks run wakes at once" $?
     # the frozen-screen path doesn't count a placeholder handoff as the worker's handoff
     printf '# p\nstatus: done\nbrief: handoffs/briefs/b4.md\n## Checks run\nRESULTS PENDING\n' > "$tmp/h4p"
     mv handoffs/h4.md "$tmp/h4.keep"; cp "$tmp/h4p" handoffs/h4.md

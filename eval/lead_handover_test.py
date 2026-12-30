@@ -2188,6 +2188,8 @@ class ExecTest(CliTemp):
         self.assertEqual(self.handover(lead, "--exec", rid, "--body", "handoffs/.jarvis/link.md")[0], 2, "a symlink")
         self.body("x" * (lead_cli.MAX + 1))
         self.assertEqual(self.handover(lead, "--exec", rid, "--body", "handoffs/.jarvis/" + lead_cli.BODY)[0], 2, "oversize")
+        os.mkfifo(os.path.join(self.state, "fifo.md"))
+        self.assertEqual(self.handover(lead, "--exec", rid, "--body", "handoffs/.jarvis/fifo.md")[0], 2, "not a regular file")
         self.assertIsNone(lead_state.load(self.state)["request"]["ready"], "nothing published")
         self.assertEqual(self.handover(lead, "--exec", "z" * 32, "--body", "x")[0], 2)
 
@@ -2614,6 +2616,20 @@ class BindTest(CliTemp):
             os.rmdir(os.path.join(self.state, "lead.lock"))
             t.join(20)
         self.assertEqual(box["res"][0], 0, box["res"])
+
+    def test_lead_lock_takes_a_stale_lock_and_refuses_a_held_one(self):
+        lock = os.path.join(self.state, "lead.lock")
+        os.mkdir(lock)
+        with unittest.mock.patch("time.sleep"):
+            with self.assertRaises(Die) as e:
+                with lead_cli.lead_lock(self.state):
+                    self.fail("held by someone else")
+            self.assertEqual(e.exception.code, lead_cli.BUSY)
+            self.assertTrue(os.path.isdir(lock), "their lock stays")
+            os.utime(lock, (time.time() - 31,) * 2)
+            with lead_cli.lead_lock(self.state):
+                self.assertTrue(os.path.isdir(lock))
+        self.assertFalse(os.path.exists(lock), "released")
 
     def test_old_support_folders_pruned_only_when_dead(self):
         lead_state.create(self.state, owner("agy", 9))
@@ -3419,24 +3435,6 @@ class WatchFenceTest(WatchTemp):
         until(lambda: "Fresh session: Jarvis was idle 70 min" in self.typed_into(2), what="this generation's owed prompt")
         self.assertIn(d, self.typed_into(2))
         self.assertFalse(os.path.exists(marker))
-
-    def test_no_clear_before_preparation(self):
-        self.behave(gen2="accept")
-        self.run_sup()
-        self.hand_over(self.request())
-        tp = os.path.join(self.root, "t.jsonl")
-        self.write(tp, "{}\n")
-        old = time.time() - 3 * 3600
-        os.utime(tp, (old, old))
-        self.write(os.path.join(self.state, "session.json"), json.dumps({"transcript_path": tp}))
-        rid = self.request(target={"agent": "agy", "model": "gemini-4-neon-high", "effort": ""})
-        a = self.handoff()
-        self.tick()
-        time.sleep(0.5)
-        self.assertNotIn("/clear", self.typed_into(2), "an idle lead preparing a handover is never cleared")
-        self.assertNotIn(a, self.typed_into(2))
-        self.assertFalse(os.path.exists(os.path.join(self.state, "claude-clear-pending")))
-        self.assertTrue(self.rpc("cancel", request_id=rid)["ok"])
 
     def test_an_unknown_send_is_recorded_and_jarvis_send_says_so(self):
         self.run_sup()

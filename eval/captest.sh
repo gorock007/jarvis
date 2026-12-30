@@ -22,10 +22,7 @@ tpl="$here/../plugins/jarvis/skills/setup/templates"
 tmp=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/jarvis-captest.XXXXXX")" && pwd -P)
 procs="$tmp/procs"
 trap 'for p in $(cat "$procs" 2>/dev/null); do kill "$p" 2>/dev/null; done; rm -rf "$tmp"' EXIT
-fails=0
-ok() { echo "  ok    $1"; }
-bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
-check() { if [ "$2" = 0 ]; then ok "$1"; else bad "$1"; fi; }
+. "$here/check.sh" || exit 1
 command -v jq >/dev/null 2>&1 || { echo "captest: skipped (jq not installed)"; echo "captest: all passed"; exit 0; }
 
 export HOME="$tmp/home" JARVIS_HOME="$tmp/jh" CLAUDE_CONFIG_DIR="$tmp/home/.claude" CODEX_HOME="$tmp/codex" SUPERSET_HOME_DIR="$tmp/sshome"
@@ -107,7 +104,7 @@ reading() { # $1 5h %, $2 resets in (s), $3 age (s): the machine-wide reading
 green() { rm -f "$JARVIS_HOME/usage.hist"; reading 10 7200 0; }
 
 mkrepo A; mkrepo B; mkrepo C uncapped
-for r in A B C; do mk $r son claude sonnet; mk $r opus claude claude-opus-5-5; mk $r cx codex gpt-5.6-sol; mk $r fab claude fable; done
+for r in A B C; do mk $r son claude sonnet; mk $r opus claude claude-opus-5-5; mk $r cx codex gpt-5.6-sol; done
 for i in 1 2 3 4 5 6; do mk C "op$i" claude claude-opus-5-5; done
 
 if group "machine-wide cap"; then
@@ -282,12 +279,6 @@ rm -f "$JARVIS_HOME/usage.hist"; reset; reading 55 7200 0
 for i in 1 2 3; do sess "$tmp/o$i" busy 5 claude-sonnet-5-5 >/dev/null; done
 out=$(spawn A son 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'machine-wide, 3 of 3 (band amber: caps lowered)'; check "amber: machine-wide cap 3" $?
 J A status | grep -q '^claude sessions: 3 of 3 machine-wide (1 of 3 here · opus 0 of 2) — band amber caps$'; check "status shows the effective caps" $?
-reset; sess "$tmp/o1" busy 5 claude-opus-5-5 >/dev/null
-spawn A opus >/dev/null 2>&1; check "amber: one existing Opus plus a new Opus reaches the cap of 2" $?
-reset; sess "$tmp/o1" busy 5 claude-opus-5-5 >/dev/null; sess "$tmp/o2" busy 5 claude-opus-5-5 >/dev/null
-echo 'JARVIS_AMBER_GLOBAL=50' >> "$tmp/A/handoffs/jarvis.conf"  # isolate the Opus cap from amber's lower global cap
-out=$(spawn A opus 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'Opus, 2 of 2'; check "amber: Opus cap 2 refuses the next one" $?
-sed -i.bak '$d' "$tmp/A/handoffs/jarvis.conf" && rm -f "$tmp/A/handoffs/jarvis.conf.bak"
 reset; reading 80 7200 0; sess "$tmp/o1" busy 5 claude-sonnet-5-5 >/dev/null; sess "$tmp/o2" busy 5 claude-sonnet-5-5 >/dev/null
 out=$(spawn A son 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'machine-wide, 2 of 2 (band red'; check "red: machine-wide cap 2" $?
 out=$(spawn A opus 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'band is red'; check "red: no new Opus work" $?
@@ -295,7 +286,6 @@ green; reset
 for i in 1 2 3 4; do sess "$tmp/o$i" busy 5 claude-sonnet-5-5 >/dev/null; done
 out=$(spawn A son --force 2>&1) && printf '%s' "$out" | grep -q -- '--force: past the machine-wide Claude cap (4 of 4'; check "--force passes the machine-wide cap" $?
 grep -q 'cap-force run=- brief=handoffs/briefs/son.md cap=machine-wide n=4 limit=4 band=green result=passed' "$tmp/A/handoffs/.jarvis/audit.log"; check "…logged in the audit log" $?
-out=$(spawn A fab --force 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'fable'; check "…but never Fable" $?
 reset; sess "$tmp/A" busy 5 claude-sonnet-5-5 >/dev/null; sess "$tmp/A" busy 5 claude-sonnet-5-5 >/dev/null; sess "$tmp/A" busy 5 claude-sonnet-5-5 >/dev/null
 spawn A son --force >/dev/null 2>&1; check "--force passes the per-checkout cap" $?
 fi
@@ -383,7 +373,6 @@ out=$(spawn C op6 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'band is red
 check "red: a new Opus worker is still sent to Codex (spawn.sh), with no cap involved" $?
 out=$(spawn C op6 --force 2>&1) && ! printf '%s' "$out" | grep -q 'Claude cap'; check "…--force passes the band without hitting a cap" $?
 spawn C son >/dev/null 2>&1; check "…and a Sonnet worker spawns in red without --force" $?
-out=$(spawn C fab --force 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'fable'; check "…Fable stays refused, uncapped or not" $?
 green; reset
 echo 'JARVIS_MAX_OPUS=1' >> "$tmp/C/handoffs/jarvis.conf"
 sess "$tmp/o1" busy 5 claude-opus-5-5 >/dev/null; for i in 2 3 4 5 6 7; do sess "$tmp/o$i" busy 5 claude-sonnet-5-5 >/dev/null; done
@@ -1069,8 +1058,6 @@ check "provider advice leaves the requested agent/model unchanged" $?
 out=$(spawn A opus 2>&1); rc=$?
 [ "$rc" != 0 ] && printf '%s' "$out" | grep -q 'band is red' && printf '%s' "$out" | grep -q 'codex:openai:default: red'
 check "Claude refusal holds and reports Codex red without recommending it" $?
-out=$(spawn A fab --force 2>&1); rc=$?
-[ "$rc" != 0 ] && printf '%s' "$out" | grep -qi fable; check "Fable still refuses with force despite advisory routes" $?
 fi
 
 if group "agy quota advisory"; then

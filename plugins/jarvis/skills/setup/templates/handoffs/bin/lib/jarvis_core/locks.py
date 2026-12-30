@@ -1,8 +1,8 @@
 """Two lock kinds, honoured exactly per file: an old bash watcher can run beside a new Python
 command during an upgrade.
 
-  MkdirLock  a directory as a lease: watch.pending.lock (30 s stale, checked after 50 tries
-             0.1 s apart), models.lock (stale past 2 minutes, checked on every
+  MkdirLock  a directory as a lease: watch.pending.lock and lead.lock (30 s stale, checked
+             after 50 tries 0.1 s apart), models.lock (stale past 2 minutes, checked on every
              try, 50 tries 0.2 s apart)
   FlockFile  a kernel flock(2) on a lock file: run-locks/<run>.write-lock, the lock perl's
              flock takes in RUN_SET_PL. fcntl.flock, never fcntl.lockf: on Linux POSIX record

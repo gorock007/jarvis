@@ -5,7 +5,7 @@ Reduces this checkout's telemetry ledger (jarvis-telemetry.py), its run registry
 archived handoffs, and the Claude transcript requests cc_usage_audit.py hands over, into
 the report's additive fields: telemetry_schema, by_agent_model_role, ratios, coverage,
 limits, sources, merges and budget. cc_usage_audit.py imports it by file name; the CLI
-below is for tests and for `jarvis usage`'s text rendering.
+below is `jarvis usage`'s text rendering.
 
 Rules (the observability design's "Multi-CLI usage report"):
 - The period is [since, until) in UTC, and new time data ends at min(until, now). Timing
@@ -836,33 +836,9 @@ def render(R):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = ap.add_subparsers(dest="command")
-    rp = sub.add_parser("report", help="print the unified fields as JSON")
-    rp.add_argument("--repo-root", required=True)
-    rp.add_argument("--since", required=True, help="ISO time (UTC unless it carries an offset)")
-    rp.add_argument("--until", required=True)
-    rp.add_argument("--now", help="ISO time standing for now (default: the clock)")
-    rp.add_argument("--claude", help="JSON file of {status, requests} (default: no transcripts read)")
-    rp.add_argument("--all-projects", action="store_true")
-    rp.add_argument("--lead-agent")
-    sub.add_parser("render", help="read a report's JSON on stdin, print the unified text sections")
-    a = ap.parse_args(argv)
-    if a.command == "render":
-        print(render(json.load(sys.stdin)))
-        return 0
-    if a.command != "report":
-        ap.print_help()
-        return 2
-    try:
-        since, until = parse_time(a.since), parse_time(a.until)
-        now = parse_time(a.now) if a.now else None
-    except ValueError:
-        ap.error("--since, --until and --now take ISO 8601 times")
-    claude = {"status": "not-requested", "requests": []}
-    if a.claude:
-        with open(a.claude) as fh:
-            claude = json.load(fh)
-    print(json.dumps(build(a.repo_root, since, until, now, claude, a.all_projects, a.lead_agent), indent=2))
+    ap.add_argument("command", choices=("render",), help="read a report's JSON on stdin, print the unified text sections")
+    ap.parse_args(argv)
+    print(render(json.load(sys.stdin)))
     return 0
 
 

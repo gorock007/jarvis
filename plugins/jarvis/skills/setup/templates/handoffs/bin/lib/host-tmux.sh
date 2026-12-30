@@ -20,24 +20,8 @@ tmux_spawn() {
   # the launch line is written for sh
   mkdir -p "$STATE/launch" || return 1
   launch="$STATE/launch/$name.sh"
-  {
-    echo "# written by jarvis spawn; tmux runs it in the worker's window"
-    echo "unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN JARVIS_GENERATION"
-    echo "cd $(tmux_sq "$ROOT") || exit 1"
-    # a worker's hooks write its events (jarvis hook event) under its brief, signed with
-    # its run: the pane id, which tmux gives the window as $TMUX_PANE and spawn as the id
-    # shellcheck disable=SC2016
-    case "$agent" in claude|codex|opencode|agy) [ -n "${SPAWN_BRIEF:-}" ] \
-      && echo "export JARVIS_ROLE=worker JARVIS_BRIEF='$(printf '%s' "$SPAWN_BRIEF" | sed "s/'/'\\\\''/g")'" \
-      && echo 'export JARVIS_RUN="${TMUX_PANE:-}"' ;; esac
-    tmux_event_lines "$agent"
-    tmux_fable_lines "$model"
-    tmux_launch_line "$agent"
-    echo "$cmd"
-    # shellcheck disable=SC2016
-    echo 's=$?; printf "\n[jarvis] %s exited (%s). Its window stays open until jarvis merge or close.\n" "$JARVIS_AGENT" "$s"'
-    # OpenCode and agy have no session-end event a hook can rely on: their exit is the end
-    case "$agent" in opencode|agy) [ -n "${SPAWN_BRIEF:-}" ] && echo "$(tmux_sq "$ROOT/$BIN/jarvis") hook event ended </dev/null" ;; esac
+  # shellcheck disable=SC2016
+  { tmux_launch_script "$agent" "$model" "$cmd" tmux window '${TMUX_PANE:-}' ""
     echo "exec tail -f /dev/null"
   } > "$launch" || return 1
   id=$(tmux new-window -d -P -F '#{pane_id}' -t "$sess:" -n "$name" -c "$ROOT" \
@@ -45,6 +29,32 @@ tmux_spawn() {
     "sh $(tmux_sq "$ROOT/$launch")") || return 1
   tmux set-option -p -t "$id" @jarvis "$name" 2>/dev/null
   echo "$id"
+}
+
+# The launch script a terminal host writes for a worker (tmux, Rex, Superset's agy), on stdout;
+# tmux and Superset add the line that keeps it up after the agent exits.
+# $1 = agent, $2 = model, $3 = the agent's command line, $4 = what runs the script, $5 = what
+# the worker is in (window, tab, terminal), $6 = the run id as the script's shell spells it,
+# $7 = a line exporting the JARVIS_AGENT variables, empty when the host sets them itself
+tmux_launch_script() {
+  local agent=$1
+  echo "# written by jarvis spawn; $4 runs it in the worker's $5"
+  echo "unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN JARVIS_GENERATION"
+  echo "cd $(tmux_sq "$ROOT") || exit 1"
+  [ -z "$7" ] || printf '%s\n' "$7"
+  # a worker's hooks write its events (jarvis hook event) under its brief, signed with its
+  # run: the id spawn gets back, which the host also gives the script's environment
+  case "$agent" in claude|codex|opencode|agy) [ -n "${SPAWN_BRIEF:-}" ] \
+    && echo "export JARVIS_ROLE=worker JARVIS_BRIEF=$(tmux_sq "$SPAWN_BRIEF")" \
+    && echo "export JARVIS_RUN=\"$6\"" ;; esac
+  tmux_event_lines "$agent"
+  tmux_fable_lines "$2"
+  tmux_launch_line "$agent"
+  printf '%s\n' "$3"
+  printf '%s\n' 's=$?; printf "\n[jarvis] %s exited (%s). Its '"$5"' stays open until jarvis merge or close.\n" "$JARVIS_AGENT" "$s"'
+  # OpenCode and agy have no session-end event a hook can rely on: their exit is the end
+  case "$agent" in opencode|agy) [ -n "${SPAWN_BRIEF:-}" ] && echo "$(tmux_sq "$ROOT/$BIN/jarvis") hook event ended </dev/null" ;; esac
+  return 0
 }
 
 tmux_sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }   # quoted for sh

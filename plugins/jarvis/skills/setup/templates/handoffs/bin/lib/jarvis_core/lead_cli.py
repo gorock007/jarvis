@@ -31,12 +31,11 @@ import os
 import re
 import secrets
 import shutil
-import stat
 import subprocess
 import sys
 import time
 
-from jarvis_core import Die, bridge, caps, context, lead_quota, lead_state, lead_supervisor, procs, textio, watch_pending
+from jarvis_core import Die, bridge, caps, context, lead_quota, lead_state, lead_supervisor, locks, procs, textio, watch_pending
 
 OK, REFUSED, USAGE, BUSY = 0, 1, 2, 75
 HEADINGS = ("Current objective", "User decisions and authorization", "Work completed and evidence",
@@ -117,7 +116,7 @@ def live_info(ctx, doc):
         raise Die("can't tell whether the supervisor runs (%s)" % e, BUSY)
 
 
-def need_lead(c, doc, info, gen, what):
+def need_lead(c, info, gen, what):
     """c is the managed lead of generation gen, under the running supervisor."""
     if not c.lead:
         raise Die("%s is the managed lead's own (no JARVIS_LEAD_GENERATION here)" % what, REFUSED)
@@ -299,7 +298,7 @@ def request(ctx, c, target, reason):
     if info is None:
         raise Die("the managed lead has no running supervisor: the user restarts it with handoffs/bin/jarvis lead", REFUSED)
     if c.lead:
-        need_lead(c, doc, info, doc["active"]["generation"], "a handover request from a lead")
+        need_lead(c, info, doc["active"]["generation"], "a handover request from a lead")
     settings = lead_quota.Settings.from_ctx(ctx)
     act = doc["active"]
     if target is None:
@@ -338,18 +337,11 @@ def read_body(ctx, path):
     if os.path.realpath(os.path.dirname(os.path.abspath(p))) != os.path.dirname(real):
         raise Die("--body %s goes through a symlink" % path, USAGE)
     try:
-        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except OSError as e:
-        raise Die("--body %s: %s" % (path, e.strerror), USAGE)
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
-            raise Die("--body %s is not a regular file of this user" % path, USAGE)
-        data = os.read(fd, MAX + 1)
-    finally:
-        os.close(fd)
-    if len(data) > MAX:
-        raise Die("--body %s is over %d bytes" % (path, MAX), USAGE)
+        data = lead_state._read_capped(p, MAX)
+    except lead_state.StateError as e:
+        raise Die("--body %s" % e, USAGE)
+    if data is None:
+        raise Die("--body %s: No such file or directory" % path, USAGE)
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
@@ -424,7 +416,7 @@ def exec_(ctx, c, rid, body_path):
     if req is None or req["id"] != rid:
         raise Die("no current handover %s" % rid, REFUSED)
     info = live_info(ctx, doc)
-    need_lead(c, doc, info, req["source"]["generation"], "--exec")
+    need_lead(c, info, req["source"]["generation"], "--exec")
     secs = sections(read_body(ctx, body_path))
     if req["ready"] is not None:
         r = req["ready"]
@@ -485,7 +477,7 @@ def accept(ctx, c, rid):
     if not (act and act.get("request_id") == rid) and not (req and req["id"] == rid):
         raise Die("no handover %s to accept" % rid, REFUSED)
     gen = act["generation"] if act and act.get("request_id") == rid else req["launch_generation"]
-    need_lead(c, doc, info, gen, "--accept")
+    need_lead(c, info, gen, "--accept")
     ns = None
     agent = act["agent"] if act and act.get("request_id") == rid else req["target"]["agent"]
     if agent == "claude" and _SID.fullmatch(os.environ.get("CLAUDE_CODE_SESSION_ID", "")):
@@ -506,7 +498,7 @@ def cancel(ctx, c, rid):
         raise Die("no current handover %s" % rid, REFUSED)
     info = live_info(ctx, doc)
     if c.lead:
-        need_lead(c, doc, info, req["source"]["generation"], "--cancel")
+        need_lead(c, info, req["source"]["generation"], "--cancel")
     else:
         terminal_user(what="--cancel")
     if doc["phase"] != "preparing":
@@ -675,30 +667,17 @@ def recheck(ctx, rid):
     return {"eligible": held is None, "reason": held or "ok"}
 
 
-class LeadLock:
+@contextlib.contextmanager
+def lead_lock(state):
     """bash's lead.lock (a directory), as lead.sh's lead_lock takes it: what hooks hold while
     they write lead.state, lead.stamp and lead-limit."""
-
-    def __init__(self, state):
-        self.path = os.path.join(state, "lead.lock")
-
-    def __enter__(self):
-        for _ in range(50):
-            try:
-                os.mkdir(self.path)
-                return self
-            except FileExistsError:
-                time.sleep(0.1)
-        with contextlib.suppress(OSError):
-            if time.time() - os.stat(self.path).st_mtime >= 30:
-                os.rmdir(self.path)
-                os.mkdir(self.path)
-                return self
-        raise Die("can't lock %s (a hook holding it?)" % self.path, BUSY)
-
-    def __exit__(self, *exc):
-        with contextlib.suppress(OSError):
-            os.rmdir(self.path)
+    lock = locks.MkdirLock(os.path.join(state, "lead.lock"), 30)
+    if not lock.acquire():
+        raise Die("can't lock %s (a hook holding it?)" % lock.path, BUSY)
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 @contextlib.contextmanager
@@ -749,7 +728,7 @@ def bind(ctx, gen, agent, rid):
     elif rid:
         opened = read_open(ctx)
         gathered = (opened, pending_alerts(ctx), _git_names(ctx))
-    with LeadLock(ctx.state), owner_lock(ctx):
+    with lead_lock(ctx.state), owner_lock(ctx):
         now = bind_check(ctx, load(ctx), boot, gen, agent, rid, d)
         if rid and now["request"]["ready"] != req["ready"]:
             raise Die("handover %s changed while its launch was prepared: nothing starts" % rid, REFUSED)
@@ -761,7 +740,7 @@ def bind(ctx, gen, agent, rid):
             raise Die("generation %d is bound already: one launch per generation" % gen, REFUSED)
         project(ctx, d, gen, agent, now["terminal"])
     if gathered:
-        ho = emergency_file(ctx, doc, req, *gathered)
+        ho = emergency_file(ctx, req, *gathered)
     prune_dirs(ctx, d)
     rel = lambda p: os.path.relpath(p, ctx.root)  # noqa: E731
     return rel(d), rel(ho) if ho else None, req["source"]["agent"] if rid else None
@@ -823,7 +802,7 @@ def published(ctx, req):
     return path
 
 
-def emergency_file(ctx, doc, req, opened, pend, names):
+def emergency_file(ctx, req, opened, pend, names):
     """Nothing published (an emergency or a timeout): the handover written here from local
     state read before the locks, with the partial draft and OPEN's snapshot beside it."""
     a = private(archive_path(ctx, req["id"]))
@@ -833,7 +812,7 @@ def emergency_file(ctx, doc, req, opened, pend, names):
         if os.path.isfile(draft) and not os.path.islink(draft):
             lead_state.write_atomic(os.path.join(a, "draft.md"), lead_state._read_capped(draft, MAX) or b"")
     lead_state.write_atomic(os.path.join(a, SNAPSHOT), opened)
-    lead_state.write_atomic(path, emergency(doc, req, opened, pend, names))
+    lead_state.write_atomic(path, emergency(req, opened, pend, names))
     return path
 
 
@@ -866,19 +845,19 @@ def pending_alerts(ctx):
     return ["- " + e.strip()[:200] for e in p.events.split(";") if e.strip()][:30] if p else []
 
 
-def emergency(doc, req, opened, pend, names):
+def emergency(req, opened, pend, names):
     """A handover written entirely in code (mode: emergency) from OPEN, the watcher's pending
     alerts and the local git status names: nothing invented. Its lists are cut shorter until the
     whole fits MAX: the outgoing lead is gone by now, so nobody could shorten it."""
     for limit in (30, 15, 5):
         try:
-            return _emergency(doc, req, opened, pend[:limit], names and names[:2 * limit + 1], limit)
+            return _emergency(req, opened, pend[:limit], names and names[:2 * limit + 1], limit)
         except Die:
             continue
-    return _emergency(doc, req, opened, pend[:1], names and names[:1], 1)
+    return _emergency(req, opened, pend[:1], names and names[:1], 1)
 
 
-def _emergency(doc, req, opened, pend, names, limit):
+def _emergency(req, opened, pend, names, limit):
     text = textio.decode(opened)
     section = lambda title: _open_section(text, title, limit)  # noqa: E731
     why = "an emergency (%s)" % req["reason"] if req["emergency"] else "no handover published by the deadline"

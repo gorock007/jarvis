@@ -26,10 +26,7 @@ export HOME="$tmp/home" JARVIS_HOME="$tmp/jh" CLAUDE_CONFIG_DIR="$tmp/cc" JARVIS
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 unset JARVIS_LOCKS_HELD JARVIS_LOCK_WAIT JARVIS_VERIFY_CONTEXT JARVIS_REUSE_ENV SUPERSET_WORKSPACE_ID SUPERSET_TERMINAL_ID TMUX TMUX_PANE ULTRON_SESSION_ID REX_BLOCK CLAUDE_PROJECT_DIR
 mkdir -p "$HOME"
-fails=0
-ok() { echo "  ok    $1"; }
-bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
-check() { if [ "$2" = 0 ]; then ok "$1"; else bad "$1"; fi; }
+. "$here/check.sh" || exit 1
 
 . "$here/proc-lib.sh"   # waitfor, bg_in, stop
 alive() { kill -0 "$1" 2>/dev/null && ! ps -o stat= -p "$1" 2>/dev/null | grep -q '^Z'; }
@@ -399,6 +396,14 @@ rm fixtures/gen.json
 out=$(V handoffs/hI.md 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'required input missing: fixtures/gen.json'
 check "a required file nowhere: exit 1, a different message" $?
 printf 'gen\n' > fixtures/gen.json
+badinput() { # $1 = the verify-inputs object, $2 = the refusal it gets, $3 = the case
+  printf '%s\n' '```json verify-inputs' "$1" '```' '```bash verify class=light timeout=30' true '```' | brief bI
+  out=$(V handoffs/hI.md 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -qF "$2"; check "$3" $?
+}
+badinput '{"requires": ["./../x"]}' "verify-inputs requires './../x': not a plain relative path" "a parent path in requires: exit 2, quoted as written"
+badinput '{"copy": "x"}' 'verify-inputs copy is a list of paths' "copy that is no list: exit 2"
+badinput '{"dependencies": [{"path": "d", "kind": "node", "lockfiles": ["./../x"]}]}' "dependency lockfiles '../x': not a plain relative path" "a parent path in lockfiles: exit 2"
+badinput '{"dependencies": [{"path": "d", "kind": "node", "manifests": [1]}]}' 'dependency manifests is a list of paths' "manifests that are no paths: exit 2"
 brief bI <<'EOF'
 ```json verify-inputs
 {"requires": ["fixtures/gen.json"], "copy": ["fixtures/gen.json"], "dependencies": []}
@@ -529,6 +534,9 @@ check "a reuse=never block: never reused" $?
 VR handoffs/hA.md >/dev/null 2>&1; out=$(VR handoffs/hA.md 2>&1)
 [ $? = 0 ] && printf '%s' "$out" | grep -q '^verify: reused pass from' && printf '%s' "$out" | grep -q 'no run record'
 check "a standalone handoff's pass is reused too" $?
+cp handoffs/bin/lib/jarvis_core/textio.py "$tmp/textio.py"; echo '# changed' >> handoffs/bin/lib/jarvis_core/textio.py
+out=$(VR handoffs/hA.md 2>&1); [ $? = 0 ] && ! printf '%s' "$out" | grep -q 'reused pass from'; check "a changed file in lib/jarvis_core: no reuse" $?
+cp "$tmp/textio.py" handoffs/bin/lib/jarvis_core/textio.py
 for i in 1 2 3 4 5 6 7 8 9 10 11 12; do handoffs/bin/jarvis _run-set term-R "k$i" "v$i" & done; wait
 n=0; for i in 1 2 3 4 5 6 7 8 9 10 11 12; do [ "$(rk "k$i")" = "v$i" ] && n=$((n + 1)); done
 [ $n = 12 ] && [ "$(rk state)" = running ] && [ "$(rk custom)" = kept ] && [ "$(rk verify_status)" = passed ]

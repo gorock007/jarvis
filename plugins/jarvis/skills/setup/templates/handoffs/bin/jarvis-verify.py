@@ -43,9 +43,13 @@ gets verify_* keys through `bin/jarvis _run-set`, under that record's write lock
 Exit 0 passed · 1 file list mismatch, missing input or a failed check · 2 bad
 brief/handoff/config or setup/cleanup failure · 75 lease wait ran out or the
 inputs moved · 124 a check timed out · 129/130/143 HUP/INT/TERM.
-Python 3.8+, standard library only.
+Python 3.9+, standard library only (and lib/jarvis_core beside it).
 """
-import argparse, fcntl, hashlib, json, os, re, shutil, signal, stat, subprocess, sys, time
+import argparse, fcntl, hashlib, json, os, re, shlex, shutil, signal, stat, subprocess, sys, time
+
+sys.dont_write_bytecode = True  # run with -I and no -B: no __pycache__ in handoffs/bin
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+from jarvis_core.procs import lstart_of
 
 SCHEMA = "jarvis-verify-1"
 KEY_SCHEMA = "jarvis-verify-key-1"
@@ -117,19 +121,6 @@ def git(root, *args, inp=None, env=None, ok=(0,), literal=True):
     if p.returncode not in ok:
         raise Fail(2, "git %s failed: %s" % (args[0], p.stderr.decode("utf-8", "replace").strip()[:400]))
     return p
-
-
-def lstart_of(pid):
-    """A process's start time as bin/jarvis's lstart_of prints it; empty if gone or a zombie."""
-    try:
-        out = subprocess.run(["ps", "-o", "stat=,lstart=", "-p", str(pid)], stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, env=dict(os.environ, TZ="UTC", LC_ALL="C")).stdout.decode()
-    except OSError:
-        return ""
-    f = out.split()
-    if len(f) < 6 or f[0].startswith("Z"):
-        return ""
-    return "_".join(f[1:6])
 
 
 def group_members(pgid):
@@ -377,6 +368,20 @@ def parse_checks(text, brief, max_sec):
     return blocks, inputs or {"requires": [], "copy": [], "dependencies": []}
 
 
+def input_paths(v, what, where, normalised=False):
+    """v's paths through norm; a refusal quotes one as written, or `normalised` as norm left it."""
+    if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+        raise Fail(2, "%s: %s is a list of paths" % (where, what))
+    out = []
+    for x in v:
+        p = norm(x)
+        why = path_problem(p)
+        if why:
+            raise Fail(2, "%s: %s '%s': %s" % (where, what, p if normalised else x, why))
+        out.append(p)
+    return out
+
+
 def parse_inputs(body, where):
     try:
         d = json.loads(body)
@@ -386,16 +391,7 @@ def parse_inputs(body, where):
         raise Fail(2, "%s: verify-inputs is an object with requires, copy and dependencies only" % where)
     out = {"requires": [], "copy": [], "dependencies": []}
     for k in ("requires", "copy"):
-        v = d.get(k, [])
-        if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
-            raise Fail(2, "%s: verify-inputs %s is a list of paths" % (where, k))
-        for x in v:
-            p = norm(x)
-            why = path_problem(p)
-            if why:
-                raise Fail(2, "%s: verify-inputs %s '%s': %s" % (where, k, x, why))
-            if p not in out[k]:
-                out[k].append(p)
+        out[k] = list(dict.fromkeys(input_paths(d.get(k, []), "verify-inputs " + k, where)))
     deps = d.get("dependencies", [])
     if not isinstance(deps, list):
         raise Fail(2, "%s: verify-inputs dependencies is a list" % where)
@@ -407,15 +403,8 @@ def parse_inputs(body, where):
         why = path_problem(p)
         if why:
             raise Fail(2, "%s: dependency '%s': %s" % (where, dep["path"], why))
-        files = {}
-        for k in ("lockfiles", "manifests"):
-            v = dep.get(k, [])
-            if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
-                raise Fail(2, "%s: dependency %s is a list of paths" % (where, k))
-            files[k] = [norm(x) for x in v]
-            for x in files[k]:
-                if path_problem(x):
-                    raise Fail(2, "%s: dependency %s '%s': %s" % (where, k, x, path_problem(x)))
+        files = {k: input_paths(dep.get(k, []), "dependency " + k, where, normalised=True)
+                 for k in ("lockfiles", "manifests")}
         out["dependencies"].append({"path": p, "kind": dep["kind"], "lockfiles": files["lockfiles"],
                                     "manifests": files["manifests"]})
     return out
@@ -857,7 +846,7 @@ class Verify:
                     data += chunk
                 if b"done" not in data:
                     self.owner = read_rec(os.path.join(self.attempt, "owner")) or self.owner
-                    self.stop_group(self.owner.get("pgid"), self.owner.get("pgid_start"), self.a.grace, direct=False)
+                    stop_group(self.owner.get("pgid"), self.owner.get("pgid_start"), self.a.grace, direct=False)
                     self.remove_attempt()
                     now = time.time_ns()
                     self.save_result(status="interrupted", finished=now // 10 ** 9, ended_ns=now,
@@ -976,6 +965,7 @@ class Verify:
         env = self.check_env()
         names = sorted(set(a.reuse_env.split()) | set(KEY_ENV) | {k for k in env if k.startswith("LC_")})
         u = os.uname()
+        lib = runner_lib(a.runner)
         m = {
             "schema": KEY_SCHEMA, "head": self.head, "tree": self.tree_id, "baseline": self.baseline,
             "sources": [[s["path"], s["mode"], s["sha"]] for s in self.snaps],
@@ -984,8 +974,8 @@ class Verify:
             "blocks": [[b["n"], b["class"], b["timeout"], b["reuse"], b["body"]] for b in self.blocks],
             "inputs": self.inputs, "copies": self.copies, "dependencies": self.dep_digests,
             "runner": fsha(a.runner),
-            "runner_lib": [[n, fsha(os.path.join(runner_lib(a.runner), n))]
-                           for n in sorted(os.listdir(runner_lib(a.runner)))] if os.path.isdir(runner_lib(a.runner)) else None,
+            "runner_lib": sorted([os.path.relpath(os.path.join(d, n), lib), fsha(os.path.join(d, n))]
+                                 for d, _, files in os.walk(lib) for n in files if not n.endswith(".pyc")),
             "helper": fsha(os.path.abspath(__file__)), "lock_helper": fsha(self.lock_pl),
             "shim": self.shim, "classes": self.class_specs, "lock_wait": a.lock_wait, "grace": a.grace,
             "bash": [os.path.realpath(a.bash), self.result.get("bash_version", "")],
@@ -1193,7 +1183,7 @@ class Verify:
                 "  *) echo \"jarvis: only lock and resources work in a verification worktree, not '${1:-}'\" >&2; "
                 "exit 2 ;;\nesac\n")
         with open(shim, "w") as f:
-            f.write(text % (shq(self.ctl_runner), shq(self.ctl_runner)))
+            f.write(text % (shlex.quote(self.ctl_runner), shlex.quote(self.ctl_runner)))
         os.chmod(shim, 0o755)
         self.shim = sha(text.encode())    # its bytes but the attempt's own path
 
@@ -1312,11 +1302,11 @@ class Verify:
                 break
             now = time.time()
             if started is not None and now - started >= b["timeout"]:
-                self.stop_group(p.pid, None, self.a.grace)
+                stop_group(p.pid, None, self.a.grace)
                 self.reap()
                 return None, "timeout", int(now - started)
             if started is None and now > queue_limit:
-                self.stop_group(p.pid, None, self.a.grace)
+                stop_group(p.pid, None, self.a.grace)
                 self.reap()
                 return 75, "queue", 0
             time.sleep(0.05)
@@ -1324,7 +1314,7 @@ class Verify:
         # the check is over: whatever it left running in its group goes with it
         left = group_members(p.pid)
         if left:
-            self.stop_group(p.pid, None, self.a.grace)
+            stop_group(p.pid, None, self.a.grace)
             say("  (stopped %d process%s check %d left running)" % (len(left), "" if len(left) == 1 else "es", b["n"]))
         code = self.reap()
         if started is None and b["class"] != "light":
@@ -1340,9 +1330,6 @@ class Verify:
         self.save_owner(phase="between checks", pgid="", pgid_start="")
         rc = p.returncode
         return 128 - rc if rc < 0 else rc
-
-    def stop_group(self, pgid, start, grace, direct=True):
-        stop_group(pgid, start, grace, direct)
 
     def show_tail(self, log):
         try:
@@ -1420,7 +1407,7 @@ class Verify:
             return True
         self.quiet_signals()
         if self.child:
-            self.stop_group(self.child[1], None, self.a.grace)
+            stop_group(self.child[1], None, self.a.grace)
             self.reap()
         ok = self.remove_attempt()
         self.cleaned = True
@@ -1781,10 +1768,6 @@ def ago(s):
     if s < 3600:
         return "%dm%02ds" % (s // 60, s % 60)
     return "%dh%02dm" % (s // 3600, (s % 3600) // 60)
-
-
-def shq(s):
-    return "'" + s.replace("'", "'\\''") + "'"
 
 
 def main():

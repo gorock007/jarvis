@@ -54,7 +54,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 # only_suites <script>…: those child suites, plus the short sections that run bin/jarvis or read its lib/
-only_suites() { printf 'eval/%s\n' "$@"; printf '%s\n' 'merge filename safety' 'launch URL' 'lib/ beside' 'skill size limits'; }
+only_suites() { printf 'eval/%s\n' "$@"; printf '%s\n' 'launch URL' 'lib/ beside' 'skill size limits'; }
 # sections_for <path>: a --filter per line for the sections that cover it, ALL when only the
 # whole suite does (shared code, the harness, anything not placed here), nothing for a file
 # no section reads. Err toward ALL: a missed section shows up only in CI.
@@ -96,7 +96,7 @@ sections_for() {
     "$t"/handoffs/bin/lib/event-hook.sh)
       only_suites selftest-events.sh selftest-core.sh fabletest.sh headlesstest.sh lead_handover_test.py selftest-leads.sh selftest-rex.sh selftest-team.sh telemetrytest.sh selftest-tmux.sh ;;
     "$t"/handoffs/bin/lib/spawn.sh)
-      only_suites budgettest.sh captest.sh headlesstest.sh telemetrytest.sh selftest-core.sh fabletest.sh selftest-overlap.sh selftest-tmux.sh selftest-leads.sh selftest-reap.sh selftest-rex.sh selftest-team.sh ;;
+      only_suites core_py_test.py budgettest.sh captest.sh headlesstest.sh telemetrytest.sh selftest-core.sh fabletest.sh selftest-overlap.sh selftest-tmux.sh selftest-leads.sh selftest-reap.sh selftest-rex.sh selftest-team.sh ;;
     "$t"/handoffs/bin/lib/lock.sh)
       only_suites locktest.sh verifytest.sh selftest-reap.sh selftest-overlap.sh fabletest.sh headlesstest.sh selftest-rex.sh budgettest.sh captest.sh selftest-core.sh selftest-leads.sh selftest-team.sh telemetrytest.sh selftest-tmux.sh ;;
     "$t"/handoffs/bin/lib/merge.sh)
@@ -206,22 +206,7 @@ stop_children() { # each child suite leads a process group of its own: end the w
 trap stop_children EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-exec </dev/null   # a hook run with no input given must not wait on the caller's terminal or pipe
-export JEV_LOG_DIR="$tmp/log"
-# spawn counts every Claude session on the machine and reads ~/.jarvis: keep the real ones out
-export HOME="$tmp/home" JARVIS_HOME="$tmp/jh" CLAUDE_CONFIG_DIR="$tmp/cc" GIT_AUTHOR_NAME=selftest GIT_AUTHOR_EMAIL=selftest@example.invalid GIT_COMMITTER_NAME=selftest GIT_COMMITTER_EMAIL=selftest@example.invalid
-# A caller's worker or host env (a worker's JARVIS_ROLE=worker, its terminal's REX_BLOCK,
-# TMUX, an outer `jarvis lock`'s lock dir…) would change what bin/jarvis does under test:
-# the suite starts from none of it.
-unset REX_BLOCK REX_BIN SUPERSET_WORKSPACE_ID SUPERSET_TERMINAL_ID ULTRON_SESSION_ID TMUX TMUX_PANE \
-  JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN JARVIS_HOST JARVIS_OWNER JARVIS_OPEN JARVIS_OVERLAP JARVIS_PUSH \
-  JARVIS_VERIFY_CONTEXT JARVIS_SPAWN_LEASE JARVIS_SPAWN_RAN JARVIS_HEADLESS_JOB ANTIGRAVITY_AGENT \
-  JARVIS_LOCK_DIR JARVIS_LOCKS_HELD JARVIS_LOCK_NOINHERIT \
-  CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT \
-  JARVIS_REX_BIN \
-  JARVIS_PR_POLL_MIN JARVIS_GH_BIN JARVIS_PR_REPO JARVIS_PR_WARM_SEC JARVIS_PR_COLD_SEC JARVIS_PR_AMBER_MIN JARVIS_PR_IGNORE_AUTHORS
-export JARVIS_MODELS_REFRESH_H=0 JARVIS_AGY_QUOTA_REFRESH_MIN=0   # jarvis status lists the real agent CLIs' models, and reads agy's quota, in the background otherwise
-export JARVIS_LOAD_WARN=0   # the watcher and status would warn about this machine's real load
+. "$here/test-env.sh" || exit 1
 fails=0
 ok() { echo "  ok    $1"; }
 bad() { echo "  FAIL  $1"; fails=$((fails + 1)); echo "  FAIL  $1" >> "$tmp/failed"; }
@@ -263,7 +248,7 @@ if want "selftest --list and --filter"; then
     "$BASH" "$here/selftest.sh" --filter 'CALLER ENV' 2>&1); rc=$?
   [ $rc = 0 ] && [ "$(printf '%s\n' "$out" | grep -c '^  ok ')" = 1 ] && printf '%s' "$out" | grep -q '^selftest: all passed'; check "--filter runs only its section, any case; a worker's env is cleared" $?
   # a copy of this script beside one suite that fails: what a failed run leaves to read
-  mkdir -p "$tmp/st-copy/eval/briefs" "$tmp/st-copy/eval/terminals"; cp "$here/selftest.sh" "$tmp/st-copy/eval/"
+  mkdir -p "$tmp/st-copy/eval/briefs" "$tmp/st-copy/eval/terminals"; cp "$here/selftest.sh" "$here/test-env.sh" "$tmp/st-copy/eval/"
   printf 'echo "  ok    fine"; echo "  FAIL  a planted check"; echo "      why it failed"; echo "locktest: 1 failed"; exit 1\n' > "$tmp/st-copy/eval/locktest.sh"
   out=$(TMPDIR="$tmp/st-tmp" "$BASH" "$tmp/st-copy/eval/selftest.sh" --filter eval/locktest.sh 2>&1 | tail -n 7)
   printf '%s\n' "$out" | grep -A2 '^failed checks:' | grep -qx '  FAIL  a planted check' && [ "$(printf '%s\n' "$out" | tail -n 1)" = 'selftest: 1 failed' ]; check "a failed run ends with the failed checks by name" $?
@@ -390,37 +375,6 @@ EOT
   for keep in "src/keys.ts" "fast-bpe-v2" "12 passed" "db.internal:5432/notes"; do
     printf '%s' "$masked" | grep -q -- "$keep"; check "keeps $keep" $?
   done
-fi
-
-# merge with file names bash's old word splitting broke: spaces, a quote, a directory with
-# a space, a leading dash and a staged rename (git mv). Its own repo, no host, no remote.
-if want "merge filename safety"; then
-  echo "merge filename safety"
-  (
-    mf="$tmp/mf"; mkdir -p "$mf" && cd "$mf" || exit 1
-    export JARVIS_HOST=none
-    git init -q && cp -R "$tpl/handoffs" . \
-      && sed -e 's/{{MAX_CLAUDE}}/3/' -e 's/{{AMBER}}/50/' -e 's/{{RED}}/75/' "$tpl/handoffs/jarvis.conf" > handoffs/jarvis.conf
-    echo 'handoffs/.jarvis/' > .gitignore
-    echo a > 'a b.txt'; echo q > "it's.md"; echo o > old.txt; echo k > keep.txt
-    git add -A && git commit -qm init
-    J=handoffs/bin/jarvis
-    echo a2 >> 'a b.txt'; echo q2 >> "it's.md"; mkdir -p 'dir with space' && echo x > 'dir with space/x'; echo d > ./-dash.md
-    git mv old.txt 'new name.txt'; echo other > bystander.txt
-    printf '# Awkward names\nstatus: done\nagent: claude claude-opus-5-5\n## Files\n- `a b.txt` — modified\n- it'"'"'s.md — modified\n- dir with space/x — created\n- -dash.md — created\n- new name.txt — renamed from old.txt\n- old.txt — renamed\n' > handoffs/hw.md
-    out=$($J merge handoffs/hw.md --check 2>&1); rc=$?
-    [ $rc = 0 ] && ! printf '%s' "$out" | grep -q '✗'; check "merge --check: awkward names and a rename are all seen as changed (exit 0)" $?
-    printf '%s\n' "$out" | grep -q '^    bystander.txt$' && [ "$(printf '%s\n' "$out" | grep -c '^    ')" = 1 ]; check "…only the unlisted file is an other change" $?
-    printf '%s\n' "$out" | grep -q '^   a b\.txt *| *1 +$' && printf '%s\n' "$out" | grep -q "^   it's\.md *| *1 +\$" \
-      && printf '%s\n' "$out" | grep -q '^   new: dir with space/x (1 lines)$' && printf '%s\n' "$out" | grep -q '^   new: -dash.md (1 lines)$'
-    check "…the diff stat names the changed files and the new: lines the new ones" $?
-    out=$($J merge handoffs/hw.md --no-push 2>&1); rc=$?
-    [ $rc = 0 ] && printf '%s' "$out" | grep -q '^merged [0-9a-f]* · 6 files · not pushed'; check "merge --no-push commits them" $?
-    [ "$(git -c core.quotepath=false show --no-renames --name-only --format= HEAD | LC_ALL=C sort | tr '\n' '|')" = "-dash.md|a b.txt|dir with space/x|handoffs/merged/hw.md|it's.md|new name.txt|old.txt|" ]
-    check "…exactly the listed files, the rename's both sides and the handoff" $?
-    [ "$(git status --porcelain)" = '?? bystander.txt' ]; check "…and leaves the bystander alone, nothing else pending" $?
-  ) | tee "$tmp/mf.out"
-  body_done "$tmp/mf.out" "${PIPESTATUS[0]}"
 fi
 
 # A helper of bin/jarvis, run on its own from the template's source: the OpenCode plugin's

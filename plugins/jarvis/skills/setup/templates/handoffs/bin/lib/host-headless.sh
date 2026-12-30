@@ -147,23 +147,8 @@ headless_send() {
   headless_resume "$id" "${2:-}"
 }
 
-# closing first, then TERM, the grace, KILL (JARVIS_REAP=1) of what it owns; logs and transcript stay.
-# $1 = run, then any "<pid>:<start>" descendants to leave running (merge: declared ones)
-headless_close() {
-  local out rc=0 run=$1 k keep=""
-  shift
-  hl_is "$run" || { echo "$run is not a headless run of this checkout" >&2; return 1; }
-  for k in "$@"; do keep="$keep --keep=$k"; done
-  # shellcheck disable=SC2086
-  out=$(hl close "--run=$run" "--grace=$JARVIS_STOP_GRACE" "--reap=$JARVIS_REAP" $keep 2>/dev/null) || rc=$?
-  if [ $rc = 0 ]; then headless_cap_drop "$run"; return 0; fi
-  if [ $rc = 1 ]; then
-    echo "pid $(hl_val "$out" '[.remaining[]?.pid | tostring] | join(", ")') still running after close$([ "$JARVIS_REAP" = 1 ] || echo ' (JARVIS_REAP=0)'); the run stays closing: close it again" >&2
-  else
-    echo "$(hl_msg "$out")" >&2
-  fi
-  return 1
-}
+# the Python core closes a headless run (lib/jarvis_core/runs.py): only another id gets here
+headless_close() { echo "$1 is not a headless run of this checkout" >&2; return 1; }
 
 # ---------------------------------------------------------------- what the others ask of it
 
@@ -197,10 +182,6 @@ headless_cap_put() { # $1 run, $2 invocation, $3 generation, $4 canonical model,
     "$ROOTP" "$1" "$2" "$3" "$4" "$(id -u)" "$(hl_val "$5" .supervisor_pid)" "$(hl_val "$5" .supervisor_start)" \
     "$(hl_val "$6" .cli_pid)" "$(hl_val "$6" .cli_start)" "$(hl_val "$5" .session)" "$(now)" > "$f.tmp.$$" \
     && mv "$f.tmp.$$" "$f"
-}
-
-headless_cap_drop() { # $1 = run: its index entries, once it's closed
-  rm -f "$JHOME/headless-active/$(printf '%s' "$ROOTP" | cksum | cut -d' ' -f1).$1."*
 }
 
 # ---------------------------------------------------------------- resume
@@ -248,7 +229,7 @@ headless_resume_go() { # $1 run, $2 text
     [ -z "$(run_get "$run" "$k")" ] \
       || die "$run: its budget stopped it ($k), so it takes no new turn (nothing sent). jarvis budget $run <min=…|usd=…> re-arms it; or spawn ${brief:-<brief>} --after its handoff"
   done
-  over=$(budget_check "$run") && die "$run has reached its $over budget (nothing sent). jarvis budget $run raises it; or spawn ${brief:-<brief>} --after its handoff"
+  over=$(core_py budget-op check "$run") && die "$run has reached its $over budget (nothing sent). jarvis budget $run raises it; or spawn ${brief:-<brief>} --after its handoff"
   headless_preflight "$agent" && hl_perms || exit 1
   d=$(headless_status "$run") || die "$run: $(hl_msg "$d")"
   [ "$(hl_val "$d" .resume.available)" = true ] \

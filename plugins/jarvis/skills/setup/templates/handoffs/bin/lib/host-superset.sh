@@ -10,23 +10,9 @@ superset_spawn() {
     for a in "$@"; do prompt="$prompt Read this attached file first: $a"; done
     mkdir -p "$STATE/launch" || return 1
     launch="$STATE/launch/$name.sh"
-    {
-      echo "# written by jarvis spawn; Superset runs it in the worker's terminal"
-      echo "unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN JARVIS_GENERATION"
-      echo "cd $(tmux_sq "$ROOT") || exit 1"
-      echo "export JARVIS_AGENT=agy JARVIS_MODEL=$(tmux_sq "$model") JARVIS_EFFORT=$(tmux_sq "$effort") JARVIS_PROMPT=$(tmux_sq "$prompt")"
-      if [ -n "${SPAWN_BRIEF:-}" ]; then
-        echo "export JARVIS_ROLE=worker JARVIS_BRIEF=$(tmux_sq "$SPAWN_BRIEF")"
-        # shellcheck disable=SC2016
-        echo 'export JARVIS_RUN="${SUPERSET_TERMINAL_ID:-}"'
-      fi
-      tmux_event_lines agy
-      tmux_fable_lines "$model"
-      tmux_launch_line agy
-      echo "$cmd"
-      # shellcheck disable=SC2016
-      echo 's=$?; printf "\n[jarvis] %s exited (%s). Its terminal stays open until jarvis merge or close.\n" "$JARVIS_AGENT" "$s"'
-      [ -n "${SPAWN_BRIEF:-}" ] && echo "$(tmux_sq "$ROOT/$BIN/jarvis") hook event ended </dev/null"
+    # shellcheck disable=SC2016
+    { tmux_launch_script agy "$model" "$cmd" Superset terminal '${SUPERSET_TERMINAL_ID:-}' \
+        "export JARVIS_AGENT=agy JARVIS_MODEL=$(tmux_sq "$model") JARVIS_EFFORT=$(tmux_sq "$effort") JARVIS_PROMPT=$(tmux_sq "$prompt")"
       echo "exec tail -f /dev/null"
     } > "$launch" || return 1
     out=$(superset terminals create --workspace "$WS" --command "sh $(tmux_sq "$ROOT/$launch")" --json 2>&1) \

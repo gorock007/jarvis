@@ -468,9 +468,6 @@ class SliceTest(SliceBase):
                     break
         good = self.st
         self.assertIsNotNone(good["scan"]["current_detail"], "a slice that stopped mid-PR")
-        old = copy.deepcopy(good)
-        del old["retry_at"], old["last_error_at"]
-        self.assertTrue(pr_watch.valid_state(old), "older 2A files lack retry_at and last_error_at")
 
         def bad(f):
             s = copy.deepcopy(good)
@@ -689,10 +686,6 @@ class SliceTest(SliceBase):
             cs, rcs = cs + c, rcs + r
             self.gh.repo([pull(1, updated="2026-12-1%dT00:00:00Z" % i)], comments={1: cs}, rcomments={1: rcs})
             self.assertEqual(self.kinds(self.slice(conf=conf)[0]), want, what)
-        self.st["own_ids"]["%s/issue_comment/14" % CANON] = self.now + 3600
-        cs = cs + [comment(14, "recorded", uid=1)]
-        self.gh.repo([pull(1, updated="2026-12-20T00:00:00Z")], comments={1: cs}, rcomments={1: rcs})
-        self.assertEqual(self.slice(conf=conf)[0], [], "an own id recorded by the lead")
         self.gh.repo([pull(1, updated="2026-12-21T00:00:00Z")], comments={1: cs}, rcomments={1: rcs},
                      reviews={1: [review(60, "COMMENTED", mark, uid=1)]})
         self.assertEqual(self.slice(conf=conf)[0], [], "an own marked review: no review wake, no fallback pr-updated")
@@ -1123,9 +1116,8 @@ class PendingTest(Temp):
         st = pr_watch.new_state(CANON)
         st["prs"] = {"1": {"open": False, "closed_at": 0}, "2": {"open": False, "closed_at": 0}, "3": {"open": True}}
         st["pages"] = {"k1": {"number": 1}, "k2": {"number": 2}}
-        st["own_ids"] = {"x": 5, "y": 10 ** 10}
         pr_watch.prune(st, pr_watch.PRUNE_SEC + 1, {2})
-        self.assertEqual((sorted(st["prs"]), sorted(st["pages"]), sorted(st["own_ids"])), (["2", "3"], ["k2"], ["y"]),
+        self.assertEqual((sorted(st["prs"]), sorted(st["pages"])), (["2", "3"], ["k2"]),
                          "old closed baselines go unless something is queued for them")
 
 

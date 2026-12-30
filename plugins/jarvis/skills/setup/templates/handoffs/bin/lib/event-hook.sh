@@ -50,34 +50,8 @@ if [ "${1:-} ${2:-}" = "hook event" ]; then
          (.status_code | s), (.code | s), (.kind | s), (if .verified == true then "1" else "" end), (.provider // .providerID | s)]
       | map(gsub("[[:cntrl:]]"; " ")) | .[]' 2>/dev/null
   }
-  # Select only structured retry/failed-request metadata; emit consumes it before spooling.
-  ev_limit_input() {
-    printf '%s' "$1" | jq -c '
-      reduce ([(.error | objects | .data), (.error | objects),
-       (.result | objects | .error | objects | .data), (.result | objects | .error),
-       (.result | objects), ., .limit_input][] | objects) as $o
-        ({}; . + ($o | with_entries(select(.key as $k |
-          ["retry_after", "retryAfter", "retry_after_ms", "resets_at", "reset_at",
-           "episode_id", "request_id", "requestID", "requestId", "event_id", "id"] | index($k))) | with_entries(select(.value != null)))
-          + (if ($o.headers | type) == "object" then
-              ($o.headers | to_entries | map(select((.key | ascii_downcase) == "retry-after" and .value != null)) |
-               if length > 0 then {retry_after: .[0].value} else {} end)
-             else {} end))' 2>/dev/null
-  }
-
   ev_tok() { case "$1" in ""|*[!A-Za-z0-9_.:@%+/-]*) return 1 ;; esac; [ ${#1} -le 256 ]; }
-  # one payload (lib/runs.sh's tm_json: that module isn't loaded here): <type>:<key> <value>
-  ev_json() {
-    local out="" t k v
-    while [ $# -ge 2 ]; do
-      t=${1%%:*}; k=${1#*:}; v=$2; shift 2
-      [ -n "$v" ] || continue
-      case "$t" in s) ev_tok "$v" || continue; v="\"$v\"" ;; n) case "$v" in *[!0-9]*) continue ;; esac ;; esac
-      out="$out${out:+,}\"$k\":$v"
-    done
-    printf '{%s}' "$out"
-  }
-  ev_emit() { type telemetry_emit >/dev/null 2>&1 && ev_json "$@" | telemetry_emit --root "$r"; }
+  ev_emit() { type telemetry_emit >/dev/null 2>&1 && tm_json "$@" | telemetry_emit --root "$r"; }
   (
     # stdin closed: a pipe would take fd 0, and cat would wait on its own output
     true 3<&0 || exec </dev/null
@@ -179,7 +153,7 @@ EOF
         hook_lead_once event "$k" "$in" || exit 0
         binding="$binding,\"lead_generation\":\"$JARVIS_LEAD_GENERATION\""
       fi
-      ms=$(perl -MTime::HiRes=time -e 'printf "%d", time() * 1000' 2>/dev/null || printf '%s000' "$(date +%s)")
+      ms=$(tm_ms)
       lead=(s:source hook s:role lead s:agent claude n:observed_at_ms "$ms" j:binding "{$binding}")
       ev_emit "${lead[@]}" s:transition "$tn" s:turn_id "$turn"
       [ "$k" != stop ] || ev_emit "${lead[@]}" s:event claude.activity j:activity "{\"kind\":\"completion\",\"evidence_at_ms\":$ms}"
@@ -202,9 +176,9 @@ EOF
     ev_tok "$gen" || gen=""
     # no native_session: a worker's /clear starts a new one, and its run is still this one
     bind=${sp:+\"spawned_epoch\":$sp}
-    ms=$(perl -MTime::HiRes=time -e 'printf "%d", time() * 1000' 2>/dev/null || printf '%s000' "$(date +%s)")
+    ms=$(tm_ms)
     me=(s:source hook s:role worker s:native_run "$w" s:agent "$ag" s:generation "$gen" n:observed_at_ms "$ms" j:binding "{$bind}")
-    meta=$(ev_limit_input "$in"); meta=${meta:-\{\}}
+    meta=$(hook_limit_input "$in"); meta=${meta:-\{\}}
     case "$k" in
       launch) [ -z "$gen" ] || ev_emit "${me[@]}" s:event invocation.start n:invocation 1 ;;
       limit)

@@ -6,7 +6,7 @@ does, so a dead PID or one reused since never counts. Hooks and other print runs
 host's cap index ($JHOME/headless-active/), while its PID and start time match. Read only:
 nothing here signals a session. The only files it removes are a dead index entry and an
 expired pending spawn. `jarvis sessions`, `_claim` (spawn's cap check,
-under the spawn lease) and `_core caps counts` (the globals lib/core.sh's cap_counts sets)."""
+under the spawn lease) and `_core caps counts --shell` (the globals lib/core.sh's cap_counts sets)."""
 import json
 import math
 import os
@@ -25,7 +25,7 @@ _MODEL = re.compile(r"[a-z0-9._:-]+(\[[a-z0-9._:-]*\])?")
 _PROJ = re.compile(r"[^A-Za-z0-9]")
 _CLAUDE_M = re.compile(r".*· claude/([^ ]*)")  # sed's greedy s/.*· claude\/\([^ ]*\).*/\1/
 UNLIMITED = "unlimited"  # CAP_G, CAP_P or CAP_O with no cap set
-FIELDS = ("CAP_BAND", "CAP_G", "CAP_P", "CAP_O", "N_ALL", "N_HERE", "N_OPUS", "N_OPEN", "CAP_LINES", "CAP_IDLE", "CAP_JARVIS")
+FIELDS = ("CAP_BAND", "CAP_G", "CAP_P", "CAP_O", "N_ALL", "N_HERE", "N_OPUS")  # lib/core.sh's globals, with CAP_SUMMARY
 
 
 def now():
@@ -134,16 +134,9 @@ def dur(seconds):
     return "%dm" % (s // 60)
 
 
-def _read_lines(path):
-    try:
-        return textio.read_lines(path)
-    except OSError:
-        return []
-
-
 def rec_get(path, key):
     """core.sh's rec_get: the first "key: " line's value, "" without one."""
-    v = records.value_of(_read_lines(path), key)
+    v = records.value_of(textio.lines_or_empty(path, OSError), key)
     return "" if v is None else v
 
 
@@ -161,7 +154,7 @@ def _session_id(path):
 
 
 def _running(path):
-    return "state: running" in _read_lines(path)
+    return "state: running" in textio.lines_or_empty(path, OSError)
 
 
 # ---------------------------------------------------------------- transcripts
@@ -259,7 +252,7 @@ def _jar(ctx):
     if lead_is_claude(ctx):
         t = openmd.jarvis_terminal(ctx.open)
         if t:
-            jar.update(_read_lines(os.path.join(ctx.state, "sessions", t)))
+            jar.update(textio.lines_or_empty(os.path.join(ctx.state, "sessions", t), OSError))
         jar.update(_session_id(os.path.join(ctx.state, "session.json")))
     st = runs.store(ctx)
     for r in runs._files(st.dir):
@@ -267,7 +260,7 @@ def _jar(ctx):
         if not (os.path.isfile(f) and _running(f)):
             continue
         m = (textio.words(st.get(r, "model")) or [""])[0]
-        for sid in textio.words("\n".join(_read_lines(os.path.join(ctx.state, "sessions", r)))):
+        for sid in textio.words("\n".join(textio.lines_or_empty(os.path.join(ctx.state, "sessions", r), OSError))):
             jar.add(sid)
             regm.setdefault(sid, m)
     jar.discard("")
@@ -322,28 +315,13 @@ def claude_active(ctx):
     win = ctx.config.int("JARVIS_ACTIVE_MIN") * 60000
     t = now() * 1000
     rows = []
-    if recs:
-        uid = str(os.getuid())
-        for line in procs._ps(["-axww", "-o", "pid=,uid=,stat=,lstart=,command="]):
-            f = line.split()
-            if len(f) < 8 or f[1] != uid or f[0] not in sid or f[2].startswith("Z"):
-                continue
-            p = f[0]
-            if start[p]:
-                if start[p] != " ".join(f[3:8]):
-                    continue
-            else:
-                c = line
-                for _ in range(8):
-                    c = procs._FIELD.sub("", c, count=1)
-                if not procs._CLAUDE.search(c):
-                    continue
-            why = ("busy" if st[p] == "busy" else "recent" if up[p] >= t - win
-                   else "jarvis" if sid[p] in jar else "idle")
-            m = "-"
-            if why != "idle":
-                m = canon_or_unknown(regm.get(sid[p], "") or sess_model(ctx, cwd[p], sid[p]))
-            rows.append((p, sid[p], proj_of(ctx, cwd[p]), m, why, str(born[p]), str(up[p])))
+    for p, _ in procs.verified(start):
+        why = ("busy" if st[p] == "busy" else "recent" if up[p] >= t - win
+               else "jarvis" if sid[p] in jar else "idle")
+        m = "-"
+        if why != "idle":
+            m = canon_or_unknown(regm.get(sid[p], "") or sess_model(ctx, cwd[p], sid[p]))
+        rows.append((p, sid[p], proj_of(ctx, cwd[p]), m, why, str(born[p]), str(up[p])))
     # headless Claude invocations, once each: a session record naming the same process gives way
     # to the index entry, which knows the model the run was spawned on
     hl = headless_cap_entries(ctx)
@@ -400,7 +378,7 @@ def jarvis_sids(ctx, proj):
         w = openmd._session_word(f) or ""
         if not w or w.startswith("<") or "/" in w or w.startswith("."):
             continue
-        out += textio.words("\n".join(_read_lines(os.path.join(proj, STATE, "sessions", w))))
+        out += textio.words("\n".join(textio.lines_or_empty(os.path.join(proj, STATE, "sessions", w), OSError)))
     return out + _session_id(os.path.join(proj, STATE, "session.json"))
 
 
@@ -503,7 +481,7 @@ def cap_counts(ctx, cont="", br=None):
 
 
 def cap_summary(c):
-    """As lib/core.sh's cap_summary: "n of lim" per capped slot, "n" per unlimited one."""
+    """The counts in one line: "n of lim" per capped slot, "n" per unlimited one."""
     def slot(n, lim):
         return str(n) if lim == UNLIMITED else "%s of %s" % (n, lim)
     g, p, o = (c[k] for k in ("CAP_G", "CAP_P", "CAP_O"))
@@ -523,10 +501,6 @@ def cap_holders(rows):
         else:
             out.append("  pid %s · %s · %s · %s" % (r[0], tilde(r[2]), r[3], r[4]))
     return out
-
-
-def _lines(rows):
-    return "\n".join("\t".join(r[:7]) for r in rows)
 
 
 # ---------------------------------------------------------------- _claim
@@ -643,26 +617,14 @@ def cmd_sessions(ctx, args):
 
 
 def shell_lines(c):
-    """NAME=<quoted value> per field, for bash's eval (lib/core.sh's cap_counts)."""
-    out = []
-    for k in FIELDS:
-        v = c[k]
-        out.append("%s=%s" % (k, shlex.quote(_lines(v) if isinstance(v, list) else str(v))))
-    return out
+    """NAME=<quoted value> per global, for bash's eval (lib/core.sh's cap_counts)."""
+    values = [(k, str(c[k])) for k in FIELDS] + [("CAP_SUMMARY", cap_summary(c))]
+    return ["%s=%s" % (k, shlex.quote(v)) for k, v in values]
 
 
 def cmd_caps(ctx, args):
-    """_core caps counts [--shell] [run]: cap_counts' fields, as NAME=value lines bash can eval (--shell) or JSON."""
-    if not args or args[0] != "counts":
-        raise Die("_core caps: no op %s (counts)" % (args[0] if args else "given"), 2)
-    a = args[1:]
-    sh = bool(a) and a[0] == "--shell"
-    a = a[1:] if sh else a
-    if len(a) > 1:
-        raise Die("usage: jarvis _core caps counts [--shell] [run]", 2)
-    c = cap_counts(ctx, a[0] if a else "")
-    if sh:
-        print("\n".join(shell_lines(c)))
-    else:
-        print(json.dumps({k: ([list(r) for r in c[k]] if isinstance(c[k], list) else c[k]) for k in FIELDS}, indent=1))
+    """_core caps counts --shell: cap_counts, as NAME=value lines bash can eval."""
+    if args != ["counts", "--shell"]:
+        raise Die("usage: jarvis _core caps counts --shell", 2)
+    print("\n".join(shell_lines(cap_counts(ctx))))
     return 0

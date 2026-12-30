@@ -98,26 +98,6 @@ EOF
   return "$s"
 }
 
-# One telemetry payload, built without jq: pairs <type>:<key> <value>, s = string, n = whole
-# number, j = JSON as given. An empty value is left out, and so is a string with a character
-# outside the helper's identifier set (a quote, a space, a control byte) or over 256 long:
-# nothing a hook was handed reaches the ledger unchecked.
-tm_json() {
-  local out="" t k v
-  while [ $# -ge 2 ]; do
-    t=${1%%:*}; k=${1#*:}; v=$2; shift 2
-    [ -n "$v" ] || continue
-    case "$t" in
-      s) case "$v" in *[!A-Za-z0-9_.:@%+/-]*) continue ;; esac; [ ${#v} -le 256 ] || continue; v="\"$v\"" ;;
-      n) case "$v" in *[!0-9]*) continue ;; esac ;;
-    esac
-    out="$out${out:+,}\"$k\":$v"
-  done
-  printf '{%s}' "$out"
-}
-tm_tok() { case "$1" in *[!A-Za-z0-9_.:@%+/-]*) ;; *) [ ${#1} -gt 256 ] || printf '%s' "$1" ;; esac; } # $1 if it's an identifier tm_json takes
-tm_ms() { perl -MTime::HiRes=time -e 'printf "%d", time() * 1000' 2>/dev/null || printf '%s000' "$(date +%s)"; } # now, in epoch ms
-
 run_resolve() { core_py runs resolve "$1"; } # $1 = a terminal id, maybe cut short: the run whose id it is or starts, else $1; dies when it starts several
 
 run_get() { # $1 = run, $2 = key; no fork: status and doctor call it for every run there ever was

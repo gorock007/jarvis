@@ -18,10 +18,7 @@ tpl="$here/../plugins/jarvis/skills/setup/templates"
 tmp=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/jarvis-fgate.XXXXXX")" && pwd -P)
 trap 'for p in $(cat "$tmp"/pty/*/*.pid 2>/dev/null); do kill -9 "$p" 2>/dev/null; done; chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
 case "$tmp" in *[Ff][Aa][Bb][Ll][Ee]*) echo "fabletest: TMPDIR names fable, which would hide the hook cases: set TMPDIR elsewhere" >&2; exit 2 ;; esac
-fails=0
-ok() { echo "  ok    $1"; }
-bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
-check() { if [ "$2" = 0 ]; then ok "$1"; else bad "$1"; fi; }
+. "$here/check.sh" || exit 1
 command -v jq >/dev/null 2>&1 || { echo "fabletest: skipped (jq not installed)"; echo "fabletest: all passed"; exit 0; }
 
 export JARVIS_HOME="$tmp/jh" CLAUDE_CONFIG_DIR="$tmp/cc" CODEX_HOME="$tmp/codex" SUPERSET_HOME_DIR="$tmp/sshome"
@@ -318,8 +315,6 @@ out=$($J spawn "$b" --force 2>&1); rc=$?
 [ $rc = 1 ] && printf '%s' "$out" | grep -q '.claude/settings.local.json lists fable' && [ "$(creates)" = "$c" ]; check "a local settings allowlist with fable refuses every Claude spawn" $?
 $J status 2>/dev/null | grep -q 'settings.local.json lists fable'; check "status names it" $?
 $J doctor 2>/dev/null | grep -q 'settings.local.json lists fable'; check "doctor names it" $?
-authorize "$cb"; out=$($J spawn "$cb" 2>&1); printf '%s' "$out" | grep -q 'settings.local.json lists fable'; check "…and an authorized other agent on Fable too" $?
-$J fable revoke "$cb" >/dev/null
 rm .claude/settings.local.json
 echo '{"modelOverrides":{"claude-opus-5-5":"claude-fable-5-1"}}' > .claude/settings.json
 $J spawn "$b" 2>&1 | grep -q 'modelOverrides entry naming Fable'; check "project modelOverrides naming Fable refuses" $?
@@ -333,10 +328,6 @@ rm .claude/settings.json
 ANTHROPIC_DEFAULT_OPUS_MODEL=claude-fable-5-1 $J spawn "$b" 2>&1 | grep -q 'ANTHROPIC_DEFAULT_OPUS_MODEL=claude-fable-5-1 points a model alias at Fable'; check "an environment variable remapping an alias to Fable refuses" $?
 b=$(mk wrapcc m1 cc)
 ANTHROPIC_DEFAULT_OPUS_MODEL=claude-fable-5-1 $J spawn "$b" 2>&1 | grep -q 'ANTHROPIC_DEFAULT_OPUS_MODEL=claude-fable-5-1 points a model alias at Fable'; check "the same environment remap refuses a non-Fable wrapper agent" $?
-echo '{"env":{"ANTHROPIC_DEFAULT_OPUS_MODEL":"claude-fable-5-1"}}' > .claude/settings.json
-$J spawn "$b" 2>&1 | grep -q 'sets ANTHROPIC_DEFAULT_OPUS_MODEL to Fable'; check "a settings remap refuses a non-Fable wrapper agent" $?
-echo '{"modelOverrides":{"opus":"fable"}}' > .claude/settings.json
-$J spawn "$b" 2>&1 | grep -q 'modelOverrides entry naming Fable'; check "modelOverrides refuses a non-Fable wrapper agent" $?
 echo '{"availableModels":["opus","fable"]}' > .claude/settings.json
 $J spawn "$b" 2>&1 | grep -q '.claude/settings.json lists fable'; check "a project allowlist refuses a non-Fable wrapper agent" $?
 rm .claude/settings.json

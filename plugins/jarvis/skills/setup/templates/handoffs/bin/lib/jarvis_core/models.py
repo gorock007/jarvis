@@ -116,16 +116,22 @@ class TierMap:
     def mapped(self, cli, model):
         return ", ".join(t for t in TIERS if self.tiers.get((cli, t)) == model)
 
+    def advice(self, cli, model):
+        """What to do about a new model."""
+        s = self.suggest(cli, model)
+        if s == "gated":
+            return "gated: jarvis fable allow"
+        return "suggest tier %s?" % s if s else "suggest ignore? (no mapped family)"
+
     def note(self, cli, model, st):
         if is_fable(model):
-            return "gated: jarvis fable allow"
+            return self.advice(cli, model)
         m = self.mapped(cli, model)
         if m:
             return m
         if st != "new":
             return "unmapped"
-        s = self.suggest(cli, model)
-        return "new — suggest tier %s?" % s if s else "new — suggest ignore? (no mapped family)"
+        return "new — " + self.advice(cli, model)
 
 
 # ---------------------------------------------------------------- listing
@@ -393,13 +399,7 @@ def print_check(ctx, tmap, lst):
     """The changes: new ones (until accepted or ignored), gone ones once."""
     for c, i, st in read_seen(ctx):
         if st == "new":
-            s = tmap.suggest(c, i)
-            if s == "gated":
-                print("new: %s %s — gated: jarvis fable allow" % (c, i))
-            elif s == "":
-                print("new: %s %s — suggest ignore? (no mapped family)" % (c, i))
-            else:
-                print("new: %s %s — suggest tier %s?" % (c, i, s))
+            print("new: %s %s — %s" % (c, i, tmap.advice(c, i)))
         if st == "gone":
             m = tmap.mapped(c, i)
             print("gone: %s %s%s" % (c, i, " — still mapped to " + m + " in jarvis.conf; accept a replacement" if m else ""))
@@ -578,7 +578,7 @@ def cmd_models(ctx, args):
         return accept(ctx, rest)
     if sub == "ignore":
         return ignore(ctx, rest)
-    if sub == "status-line":  # lib/status.sh's models_status_line
+    if sub == "status-line":  # jarvis status (lib/status.sh)
         if rest:
             raise Die("usage: jarvis models status-line", 2)
         return status_line(ctx)

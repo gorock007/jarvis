@@ -1,6 +1,6 @@
 """The three ways the bash modules write a file, kept per file:
 atomic_replace (records, watch.pending: temp beside + rename), rewrite (OPEN.md, jarvis.conf:
-the same, keeping the file's mode, as open_finish_rewrite) and append_line (logs: one write per line)."""
+the same, keeping the file's mode, as open_rewrite) and append_line (logs: one write per line)."""
 import contextlib
 import errno
 import os

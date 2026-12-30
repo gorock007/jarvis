@@ -118,7 +118,7 @@ def _files(d):
         return []
 
 
-# ---------------------------------------------------------------- headless runs (host-headless.sh's twins)
+# ---------------------------------------------------------------- headless runs (beside host-headless.sh; only this closes one)
 
 def hl_id(run):
     return bool(_HL.fullmatch(run or ""))

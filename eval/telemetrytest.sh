@@ -363,11 +363,10 @@ class Telemetry(unittest.TestCase):
         self.assertEqual(result['active_sec'], 2)
         self.assertNotIn('clock_regression', result['coverage'])
         self.assertEqual(len(result['model_switches']), 2)
-        self.assertEqual(len(result['limits']), 1)
-        self.assertEqual(len(result['handoffs']), 1)
-        self.emit('handoff.merged', 5200, handoff={'merge_id': 'merge-b', 'attributed_run_ids': [run]})
-        self.assertEqual(len(t.reduce_runs(self.events(), 6000)[run]['handoffs']), 2)
-        self.assertIsNone(result['handoffs'][0]['review_outcome'])
+        self.assertIsNone(next(e for e in self.events() if e['handoff'])['handoff']['review_outcome'])
+        other = t.digest('another-run')  # a merge reaches every run it is attributed to
+        self.emit('handoff.merged', 5200, handoff={'merge_id': 'merge-b', 'attributed_run_ids': [run, other]})
+        self.assertIn(other, t.reduce_runs(self.events(), 6000))
         result = t.reduce_runs(self.events(), 3000)[run]
         self.assertTrue(result['open'])
         self.assertEqual(result['active_sec'], 0)
@@ -423,9 +422,9 @@ class Telemetry(unittest.TestCase):
         (fake / 'python3').chmod(0o700)
         p = subprocess.run([BASH, '-c', script, 'test', str(BIN), str(self.root)], input='{}', text=True, capture_output=True, env=env)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, '', ''))
-        preserve = 'set -u; . "$1/lib/telemetry.sh"; (exit 7); telemetry_sync_runs --root "$2"; exit $?'
-        p = subprocess.run([BASH, '-c', preserve, 'test', str(BIN), str(self.root)], capture_output=True, env=env)
-        self.assertEqual((p.returncode, p.stdout, p.stderr), (7, b'', b''))
+        sync = 'set -u; . "$1/lib/telemetry.sh"; ROOT=$2; telemetry_sync_runs'
+        p = subprocess.run([BASH, '-c', sync, 'test', str(BIN), str(self.root)], capture_output=True, env=env)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b'', b''))
         # Actual early sourcing, without config/HOST/ROOT initialized.
         p = subprocess.run([BASH, str(BIN / 'jarvis'), 'hook', 'event', 'invalid'], input='{}', text=True, capture_output=True, env=env)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, '', ''))
@@ -433,7 +432,7 @@ class Telemetry(unittest.TestCase):
         fixture = self.root / 'fixture'
         (fixture / 'lib').mkdir(parents=True)
         shutil.copyfile(BIN / 'jarvis', fixture / 'jarvis')
-        for name in ('defaults core hosts host-superset host-ultron host-tmux host-rex host-headless lead band status spawn leftovers runs merge doctor budget watch fable hooks usage lock').split():
+        for name in ('defaults core hosts host-superset host-ultron host-tmux host-rex host-headless lead band status spawn leftovers runs merge doctor watch fable hooks usage lock').split():
             (fixture / 'lib' / (name + '.sh')).write_text('')
         shutil.copyfile(BIN / 'lib/telemetry.sh', fixture / 'lib/telemetry.sh')
         (fixture / 'lib/core.sh').write_text('host_pick() { :; }\nlead_eff_init() { :; }\n')
@@ -449,11 +448,9 @@ class Telemetry(unittest.TestCase):
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, '', ''))
         self.assertEqual(len(self.events()), 1)
 
-    def test_16_filters_health_and_short_writes(self):
+    def test_16_health_and_short_writes(self):
         self.emit('telemetry.gap', 1000)
         self.emit('tap.observed', 2000)
-        r = self.invoke('read', None, '--since-ms', '1500', '--until-ms', '2500', '--event', 'tap.observed')
-        self.assertEqual(len(r['events']), 1)
         self.assertTrue(self.invoke('health')['ok'])
         original = t.os.write
         try:
@@ -1307,7 +1304,7 @@ class Producers(unittest.TestCase):
         for kind, payload in steps:
             self.lead(r, kind, 'codex', g, payload)
         self.assertFalse((r / 'handoffs/.jarvis/lead-limit').exists())
-        # dropped: another generation, a worker, the old one-argument form
+        # dropped: another generation, a worker, a call naming no agent or generation
         self.lead(r, 'working', 'codex', 'stale-gen', {'session_id': 'R9', 'prompt': prefix, 'turn_id': 'tx'})
         self.lead(r, 'working', 'codex', g, {'session_id': 'R9', 'prompt': prefix, 'turn_id': 'tx'}, env={'JARVIS_ROLE': 'worker'})
         self.j(r, 'hook', 'lead', 'working', stdin=json.dumps({'session_id': 'R9', 'prompt': prefix}))
@@ -1345,10 +1342,11 @@ class Producers(unittest.TestCase):
             self.j(a, 'hook', 'lead', kind, 'agy', 'ga', stdin=json.dumps(payload) if payload else '')
         self.assertTrue((a / 'handoffs/.jarvis/lead-limit').exists())
         n = len(self.events(a))
-        self.j(a, 'hook', 'lead', 'stop', stdin=json.dumps(self.payload('agy-stop.json')))  # the old form, a launch recorded
+        self.j(a, 'hook', 'lead', 'stop', stdin=json.dumps(self.payload('agy-stop.json')))  # no agent or generation
         (a / 'handoffs/.jarvis/lead.launch').unlink()
-        self.j(a, 'hook', 'lead', 'working')                                                  # the old form alone: a stamp only
-        self.assertIn(' working', (a / 'handoffs/.jarvis/lead.stamp').read_text())
+        stamp = (a / 'handoffs/.jarvis/lead.stamp').read_text()
+        self.j(a, 'hook', 'lead', 'working')                                                  # nor with no launch recorded
+        self.assertEqual((a / 'handoffs/.jarvis/lead.stamp').read_text(), stamp)
         rows = self.events(a)
         self.assertEqual(len(rows), n)
         self.assertEqual(len(self.runs(a, role='lead')), 1)

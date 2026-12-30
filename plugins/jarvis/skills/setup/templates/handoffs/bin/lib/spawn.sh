@@ -15,12 +15,12 @@ codex_trust() {
 }
 
 cmd_spawn() {
-  local brief="" after="" force=0 atts="" worker model effort canon prompt perms name b b_full agy_red ifs
+  local brief="" after="" force=0 worker model effort canon prompt perms name b b_full agy_red
+  local atts=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --after) [ $# -ge 2 ] || die "--after needs the partial handoff (nothing spawned)"; after=$2; shift 2 ;;
-      --attach) [ -f "${2:-}" ] || die "no file to attach: ${2:-}"; atts="$atts${atts:+
-}$2"; shift 2 ;;
+      --attach) [ -f "${2:-}" ] || die "no file to attach: ${2:-}"; atts+=("$2"); shift 2 ;;
       --force) force=1; shift ;;
       --worktree) die "--worktree: worker worktrees were removed; drop the flag to run in the shared checkout (nothing spawned)" ;;
       -*) die "unknown option $1 (nothing spawned)" ;;
@@ -87,7 +87,7 @@ cmd_spawn() {
   fi
 
   # a brief that blew its budget or used its attempts waits until Jarvis has read why
-  budget_gate "$brief" "$after" "$force"
+  core_py budget-op gate "$brief" "$after" "$force" || exit $?   # dies when it can't be respawned
 
   prompt="You are a Jarvis worker. Read AGENTS.md, then do the task in $brief."
   [ -n "$after" ] && prompt="$prompt $after records what is already done — start from there."
@@ -98,16 +98,7 @@ cmd_spawn() {
 
   # the brief's slug names the terminal: 2026-10-20-1030-fix-login.md → fix-login
   name=$(basename "$brief" .md | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-//; s/[^A-Za-z0-9._-]/-/g')
-  # attachments as the trailing arguments, one per line of $atts
-  ifs=$IFS
-  IFS='
-'
-  set -f
-  # shellcheck disable=SC2086
-  set -- $atts
-  set +f
-  IFS=$ifs
-  spawn_leased "$brief" "$worker" "$model" "$effort" "$canon" "$force" "$name" "$prompt" "$@"
+  spawn_leased "$brief" "$worker" "$model" "$effort" "$canon" "$force" "$name" "$prompt" ${atts[@]+"${atts[@]}"}
 }
 
 # The scope check, the launch and the record, one spawn at a time per checkout: under
@@ -226,7 +217,7 @@ spawn_go() { # $1 brief, $2 worker, $3 model, $4 effort, $5 canon, $6 force, $7 
     open_add_running "- $(date '+%Y-%m-%d %H:%M') · $worker/${model:-default}${effort:+ $effort} · term $id · $brief"
   fi
   cap_counts
-  echo "spawned $(short "$id") $worker/${model:-default}${effort:+ $effort} ← $brief (claude sessions: $(cap_summary))"
+  echo "spawned $(short "$id") $worker/${model:-default}${effort:+ $effort} ← $brief (claude sessions: ${CAP_SUMMARY:-})"
   # an editor that read these files before the spawn sees them change on disk: expected
   echo "note: spawn wrote $brief's started: line and $OPEN's Running workers line; re-read either before editing it"
   [ -n "$old" ] && echo "warning: $brief already had a running worker ($old); merge closes every worker of this brief. To close the old one now: handoffs/bin/jarvis close ${old%% *}"
@@ -275,7 +266,7 @@ spawn_headless_undo() { # $1 run, $2 generation, $3 brief, $4 why: dies
   die "spawn failed on headless: $4 (run $1 closed; its files stay in $STATE/headless/$1)"
 }
 
-spawn_claim() { # $@ = cap_claim's arguments: run it under the spawn lease, one spawn at a time machine-wide
+spawn_claim() { # $@ = core_py claim's arguments: run it under the spawn lease, one spawn at a time machine-wide
   local pl dir="${JARVIS_LOCK_DIR:-$JHOME/locks}" rc=0
   if have perl && pl=$(lock_pl 2>/dev/null); then
     JARVIS_CALLER_PWD="$JARVIS_CALLER_PWD" JARVIS_LOCK_DIR="$dir" JARVIS_LOCK_POLL="${JARVIS_LOCK_POLL:-0.2}" \
@@ -287,7 +278,7 @@ spawn_claim() { # $@ = cap_claim's arguments: run it under the spawn lease, one 
     esac
   else
     echo "jarvis: no perl here, so the cap check can't be made atomic across repos; checking without the lease" >&2
-    (cap_claim "$@")
+    core_py claim "$@"
   fi
 }
 

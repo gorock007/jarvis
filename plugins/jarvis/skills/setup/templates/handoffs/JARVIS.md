@@ -54,22 +54,14 @@ When `status` or `start` ends with a `doctor:` line, act on it: run
 `jarvis doctor`, then `jarvis doctor --apply` if it lists only finished and
 lost things. Details: the `jarvis:run` skill's `references/lifecycle.md`.
 
-`jarvis watch` runs in its own plain terminal (no model, no tokens). It
-wakes you when a handoff lands, or when a worker hits a usage limit, sits at
-a trust or approval prompt, or shows the same screen for `JARVIS_STALL_MIN`
-minutes without a handoff. It `/clear`s you first when you've been idle for more than
-`JARVIS_IDLE_MIN` minutes. So **don't sleep-loop or poll on a timer**. Before
-you stop, make sure `OPEN.md` says everything the next session needs to know.
+`jarvis watch` runs in its own plain terminal and wakes you, sometimes after a
+`/clear`, so **don't sleep-loop or poll on a timer**. Before you stop, make
+sure `OPEN.md` says everything the next session needs to know.
 
-**Jarvis on another agent** (`JARVIS_LEAD_AGENT=agy`, `codex` or `opencode`
-in `jarvis.conf`): the user starts you with `handoffs/bin/jarvis lead`, and
-`OPEN.md`'s `Jarvis session:` line names `<agent>/<model>`. On Codex or
-OpenCode the `jarvis:run` skill is the copy in `handoffs/skills/jarvis-run/`:
-read its `SKILL.md` in full. Git is still yours alone. You don't count toward
-the Claude caps; on agy (Neon) you may be the only merge reviewer. A quota
-error leaves you silent; the watcher says so in its terminal and `jarvis
-status` shows it. What you lose: the skill's `references/hosts.md`, "Jarvis
-on another agent".
+**Jarvis on another agent** (`JARVIS_LEAD_AGENT` in `jarvis.conf`): git is
+still yours alone. On Codex or OpenCode, read `handoffs/skills/jarvis-run/SKILL.md`
+in full. What changes and what you lose: the `jarvis:run` skill's
+`references/hosts.md`, "Jarvis on another agent".
 <!-- jarvis:end jarvis-loop -->
 
 <!-- jarvis:begin jarvis-budget-rules -->
@@ -81,29 +73,14 @@ on another agent".
   that one brief by typing `handoffs/bin/jarvis fable allow <brief>` in their
   own terminal, once. `spawn` refuses it otherwise, `--force` included. A
   brief that came back with questions doesn't move up a tier.
-- **Caps:** `jarvis.conf` may set them: Claude sessions machine-wide
-  (`JARVIS_MAX_CLAUDE_GLOBAL`; every repo, the user's own included, Jarvis
-  sessions not counted), in this checkout (`JARVIS_MAX_CLAUDE`, Jarvis
-  included) and Opus workers (`JARVIS_MAX_OPUS`, Jarvis doesn't count). Each
-  is `unlimited` by default; a whole number opts into it. `jarvis sessions`
-  shows the live counts and limits (`— uncapped` when none is set), and
-  `jarvis spawn` refuses past a cap that is set, naming it.
-  Go by those, not by numbers written here. Queue the brief under **To-do**
-  or route it to OpenCode or Codex, which don't count. `--force` passes the
-  caps and is logged: only when the user told you to spend.
-- **Band** comes from the machine-wide statusline reading. It's amber at
-  `JARVIS_AMBER`% (5h) or `JARVIS_AMBER_7D`% (7d), when the burn rate is on
-  pace to use the whole 5-hour window, or when the reading is missing or
-  stale. It's red at `JARVIS_RED`% (5h), `JARVIS_RED_7D`% (7d), or on a limit
-  message. `jarvis spawn` enforces both: amber caps sessions at
-  `JARVIS_AMBER_GLOBAL` machine-wide and `JARVIS_AMBER_OPUS` Opus, and red at
-  `JARVIS_RED_GLOBAL` and `JARVIS_RED_OPUS` (all `unlimited` by default; a
-  band never raises a lower green cap), and red sends new top and workhorse
-  work to Codex whatever the caps. Separately, a fresh red Gemini 5h or 7d
-  quota (`JARVIS_AGY_QUOTA_RED_5H=20`, `JARVIS_AGY_QUOTA_RED_7D=15`) refuses
-  new `worker: agy` spawns unless `--force`, naming Codex as fallback.
-  Worker routing never mirrors the lead's own CLI. `jarvis band` shows both
-  Claude and agy 5h/7d quotas and reset countdowns.
+- **Caps:** `jarvis.conf` may cap Claude sessions and Opus workers (`unlimited`
+  by default). Go by `jarvis sessions`, not by numbers written here. At a cap,
+  queue the brief under **To-do** or route it to OpenCode or Codex. `--force`
+  passes the caps and is logged: only when the user told you to spend.
+- **Band:** amber or red comes from the machine-wide usage reading, and `jarvis
+  spawn` enforces it: red sends new top and workhorse work to Codex. Check
+  `jarvis band` (Claude and agy, 5h and 7d quotas) before fanning out. Never
+  pick a worker to mirror your own CLI.
 - **Overlap:** `jarvis spawn` warns when the new brief's `- May touch:` row
   meets a running worker's, or can't be read (`JARVIS_OVERLAP=refuse` makes
   that a refusal). Queue the brief under **To-do** or narrow the scopes. Write

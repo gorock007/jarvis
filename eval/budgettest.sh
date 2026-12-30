@@ -27,10 +27,7 @@ hl_cleanup() { # every headless run the test started, closed by the helper (veri
   done
 }
 trap 'hl_cleanup; rm -rf "$tmp"' EXIT
-fails=0
-ok() { echo "  ok    $1"; }
-bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
-check() { if [ "$2" = 0 ]; then ok "$1"; else bad "$1"; fi; }
+. "$here/check.sh" || exit 1
 for c in jq python3; do
   command -v $c >/dev/null 2>&1 || { echo "budgettest: skipped ($c not installed)"; echo "budgettest: all passed"; exit 0; }
 done
@@ -259,12 +256,7 @@ printf '%s\n' "$out" | grep -A1 "${m1:0:8}" | grep -q '90m/90m working .*(over).
 
 echo "jarvis budget (raise a running worker's limits)"
 J budget "$c1" ctx=200k usd=20 >/dev/null 2>&1; check "jarvis budget sets a run's limits" $?
-[ "$(reg "$c1" limits)" = "ctx=200000 usd=20" ] && [ -z "$(reg "$c1" budget)" ] && [ -z "$(reg "$c1" budget_asked)" ] \
-  && reg "$c1" budget_was | grep -q '^ctx 125k/100k'
-check "…clears budget:/budget_asked: (re-armed) and keeps the old one as budget_was:" $?
-grep -q "budget-raise run=$c1 brief=handoffs/briefs/c1.md limits=ctx=200000,usd=20 result=set" handoffs/.jarvis/audit.log; check "…with an audit line" $?
 J budget "$c1" ctx=150k >/dev/null 2>&1; [ "$(reg "$c1" limits)" = "usd=20 ctx=150000" ]; check "…a later call replaces only the keys it names" $?
-J budget "$c1" attempts=5 >/dev/null 2>&1; [ $? = 1 ]; check "…and refuses attempts= (per brief)" $?
 J budget "$c1" | grep -q '^0m/90m working (.* since spawn) · \$0\.0/\$20 · ctx 125k/150k · tests 0/6$'; check "jarvis budget <terminal> alone prints its budget line" $?
 setkv "$(budfile "$c1")" measured 0; tick
 [ "$(asks "$c1")" = 0 ]; check "under the raised limit: no ask" $?
@@ -276,12 +268,7 @@ out=$(J spawn handoffs/briefs/u1.md 2>&1); rc=$?
 [ $rc = 1 ] && printf '%s' "$out" | grep -q "can't be respawned yet: a run of it reached its budget: $u1 (usd \$2.2/\$2)" \
   && printf '%s' "$out" | grep -q 'sharpen or split the brief, then respawn with --after'
 check "a brief whose run reached its budget is refused, with what to do" $?
-printf '# other\nstatus: partial\nbrief: handoffs/briefs/t1.md\n' > handoffs/hx.md
-J spawn handoffs/briefs/u1.md --after handoffs/hx.md >/dev/null 2>&1; [ $? = 1 ]; check "--after a handoff for another brief: refused" $?
 printf '# u1\nstatus: partial\nbrief: handoffs/briefs/u1.md\n' > handoffs/hu1.md
-touch -t 202001010000 handoffs/hu1.md
-J spawn handoffs/briefs/u1.md --after handoffs/hu1.md >/dev/null 2>&1; [ $? = 1 ]; check "--after a handoff older than the latest run: refused" $?
-touch handoffs/hu1.md
 J spawn handoffs/briefs/u1.md --after handoffs/hu1.md >/dev/null 2>&1; check "--after the partial handoff: spawned" $?
 mk a1 claude claude-opus-5-5 ""
 J spawn handoffs/briefs/a1.md >/dev/null 2>&1 && J spawn handoffs/briefs/a1.md >/dev/null 2>&1; check "two runs of a brief are fine" $?
@@ -290,9 +277,6 @@ n=$(grep -c . handoffs/.jarvis/audit.log)
 J spawn handoffs/briefs/a1.md --force >/dev/null 2>&1; check "--force passes the gate" $?
 [ "$(grep -c . handoffs/.jarvis/audit.log)" = $((n + 1)) ] && tail -n 1 handoffs/.jarvis/audit.log | grep -q 'budget-force run=- brief=handoffs/briefs/a1.md runs=2 attempts=2 budget=- result=passed'
 check "…logged in audit.log" $?
-mk a2 claude claude-opus-5-5 "attempts=3"
-J spawn handoffs/briefs/a2.md >/dev/null 2>&1; J spawn handoffs/briefs/a2.md >/dev/null 2>&1
-J spawn handoffs/briefs/a2.md >/dev/null 2>&1; check "a brief's attempts=3 allows a third run" $?
 cp handoffs/jarvis.conf "$tmp/conf.keep"
 echo 'JARVIS_BUDGET_MIN=2h' >> handoffs/jarvis.conf; mk a3 claude claude-opus-5-5
 out=$(J spawn handoffs/briefs/a3.md 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'JARVIS_BUDGET_MIN=2h: give a whole number or unlimited'

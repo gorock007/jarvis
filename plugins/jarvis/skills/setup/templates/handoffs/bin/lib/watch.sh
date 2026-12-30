@@ -14,23 +14,16 @@ PROMPT_RE="trust (this|the files in this) folder|do you trust|is this a project 
 
 WATCH_READ_LINES=15   # the last rows watch_tick reads for every worker; detection works from these alone
 
-jarvis_idle_min() { # minutes since the Jarvis transcript last changed; empty if unknown
-  local tp t k
-  # a non-Claude Jarvis: since its last stop, from its hooks' stamp; mid-turn is 0;
-  # unknown (no stamp, an interrupt, the watcher's clear until a real turn follows it, a
-  # stamp from the future, a lead.launch from another terminal) is empty, and nothing clears it
-  if ! lead_is_claude; then
-    ! lead_launch_stale || return
-    [ -f "$STATE/lead.stamp" ] && read -r t k < "$STATE/lead.stamp" || return
-    case "$t" in ""|*[!0-9]*) return ;; esac
-    [ "$t" -le "$(now)" ] || return
-    case "$k" in working) echo 0 ;; stop) echo $(( ($(now) - t) / 60 )) ;; esac
-    return
-  fi
-  have jq || return
-  tp=$(jq -r '.transcript_path // empty' "$STATE/session.json" 2>/dev/null)
-  [ -n "$tp" ] && [ -f "$tp" ] || return
-  echo $(( ($(now) - $(mtime "$tp")) / 60 ))
+jarvis_idle_min() { # a non-Claude Jarvis: minutes since its last stop, from its hooks' stamp; empty if unknown
+  local t k
+  # mid-turn is 0; unknown (no stamp, an interrupt, the watcher's clear until a real turn follows it,
+  # a stamp from the future, a lead.launch from another terminal) is empty, and nothing clears it.
+  # A Claude Jarvis's idle time is watch.py's: empty here
+  ! lead_is_claude && ! lead_launch_stale || return
+  [ -f "$STATE/lead.stamp" ] && read -r t k < "$STATE/lead.stamp" || return
+  case "$t" in ""|*[!0-9]*) return ;; esac
+  [ "$t" -le "$(now)" ] || return
+  case "$k" in working) echo 0 ;; stop) echo $(( ($(now) - t) / 60 )) ;; esac
 }
 
 # A wake that reached Jarvis: the send went through and, as `jarvis send` checks, its screen
@@ -170,5 +163,3 @@ pending_get() { rec_get "$PENDING" "$1"; } # $1 = key
 pending_token() { # the batch as it stands: its revision, which `watch --ack` must name
   printf '%s|%s' "$(pending_get opened)" "$(pending_get events)" | cksum | awk '{print $1}'
 }
-
-cmd_watch() { core_exec watch "$@"; } # lib/jarvis_core/watch.py

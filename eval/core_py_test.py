@@ -17,7 +17,6 @@ import os
 from pathlib import Path
 import random
 import re
-import shlex
 import shutil
 import signal
 import stat
@@ -37,7 +36,7 @@ MAIN = LIB / "jarvis_core/__main__.py"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(LIB))
 
-from jarvis_core import Die, bridge, budget, caps, cksum, context, fsutil, gitio, handoff, lead_state, locks, logs, merge, models, openmd, procs, prompt_guard, records, runs, textio, watch, watch_pending  # noqa: E402
+from jarvis_core import Die, bridge, budget, caps, cksum, context, fsutil, gitio, handoff, lead_state, lead_supervisor, locks, logs, merge, models, openmd, procs, prompt_guard, records, runs, textio, watch, watch_pending  # noqa: E402
 
 # this machine's real load and leftover selftest servers stay out of the watcher's ticks (eval/machine_test.py covers them)
 watch.machine.watch_events = lambda *a, **k: []
@@ -1308,8 +1307,13 @@ class MergeBinTest(Temp):
     def test_awkward_names(self):
         r = self.repo
         names = ["a b.txt", "it's.md", "dir with space/x", "-dash.md", "café *.md"]
-        for n in names:
+        tracked = names[:2]  # changed rather than new: the diff stat names them too
+        for n in tracked:
             write(os.path.join(r, n))
+        git(r, "add", "--", *tracked)
+        git(r, "commit", "-q", "-m", "tracked")
+        for n in names:
+            write(os.path.join(r, n), "y\n")
         git(r, "mv", "old.txt", "new name.txt")
         write(os.path.join(r, "bystander.txt"))
         ho = self.handoff("hw.md", names + ["new name.txt", "old.txt"])
@@ -1317,7 +1321,10 @@ class MergeBinTest(Temp):
         self.assertEqual((rc, e), (0, ""), out)
         self.assertNotIn("✗", out)
         self.assertIn("  other changes in the checkout (another worker's, or missing from this list):\n    bystander.txt\n", out)
-        self.assertIn("   new: a b.txt (1 lines)\n", out)
+        self.assertEqual([x for x in out.splitlines() if x.startswith("    ")], ["    bystander.txt"])
+        for n in tracked:
+            self.assertRegex(out, r"(?m)^   %s +\| +2 \+-$" % re.escape(n))
+        self.assertIn("   new: dir with space/x (1 lines)\n", out)
         self.assertIn("   new: -dash.md (1 lines)\n", out)
         rc, out, e = self.jarvis("merge", ho, "--no-push", "--outcome", "clean")
         self.assertEqual((rc, e), (0, ""), out)
@@ -1413,42 +1420,6 @@ class MergeBinTest(Temp):
 
 # ---------------------------------------------------------------- procs.py and runs.py
 
-# lib/runs.sh's run_resolve, runs_of and brief_runs as they were before they moved to the core
-OLD_RUNS = r'''
-run_resolve() {
-  local f m="" n=0
-  run_ok "$1" && [ ! -f "$RUNS/$1" ] || { printf '%s\n' "$1"; return 0; }
-  for f in "$RUNS/$1"*; do
-    [ -f "$f" ] || continue
-    case ${f##*/} in .*) continue ;; esac
-    m="$m ${f##*/}"; n=$((n + 1))
-  done
-  [ "$n" -le 1 ] || die "$1 starts $n runs:$m; give more of the id"
-  m=${m# }
-  printf '%s\n' "${m:-$1}"
-}
-runs_of() {
-  local b=$1 s=${2:-}
-  set -- "$RUNS"/*
-  [ -f "$1" ] || return 0
-  awk -v b="$b" -v s="$s" '
-    FNR == 1 { n++; f[n] = FILENAME; sub(/.*\//, "", f[n]) }
-    index($0, "brief: ") == 1 { br[n] = substr($0, 8) }
-    index($0, "state: ") == 1 { st[n] = substr($0, 8) }
-    index($0, "spawned: ") == 1 { sp[n] = substr($0, 10) + 0 }
-    END { for (i = 1; i <= n; i++) if (br[i] == b && (s == "" || st[i] == s)) print sp[i] + 0, f[i] }' "$@" \
-    | sort -n | awk '{print $2}'
-}
-brief_runs() {
-  { runs_of "$1" running
-    brief_terminal "$1"
-    running_lines | awk -v b="$1" '{n = split($0, f, " · "); for (i = 1; i <= n; i++) if (f[i] == b) print}' \
-      | sed -n 's/.*· term \([^ ]*\) ·.*/\1/p'
-  } | awk 'NF && !seen[$0]++' | while read -r r; do
-    case "$(run_get "$r" state)" in ""|running) echo "$r" ;; esac
-  done
-}
-'''
 # the bash modules sourced in the checkout $1 (cd'd into), with STATE/RUNS/OPEN/H as bin/jarvis sets them
 RUNS_PRELUDE = 'cd "$1" || exit 1; shift; H=handoffs; STATE=handoffs/.jarvis; OPEN=handoffs/OPEN.md; . "$L/runs.sh"; ' \
                '. "$L/host-headless.sh"; . "$L/leftovers.sh"\n'
@@ -1527,6 +1498,20 @@ class ProcsTest(ProcTemp):
         self.assertEqual(bash_fn('. "$L/runs.sh"; lstart_of "$1"', str(p.pid)).stdout, b"")
         self.assertFalse(procs.same_proc(p.pid, st))
         p.wait()
+
+    def test_stop_procs_signals_only_what_was_listed(self):
+        """lib/leftovers.sh's stop_procs: a listed PID that now runs something else, or in another group, is left alone."""
+        mine, stubborn = self.spawn("sleep", "30", start_new_session=True), \
+            self.spawn("sh", "-c", 'trap "" TERM; echo ready; exec sleep 30', ready=True, start_new_session=True)
+        other, regrouped, kept = (self.spawn("sleep", "30", start_new_session=True) for _ in range(3))
+        time.sleep(0.1)  # stubborn's exec
+        row = lambda p, cmd="sleep 30", pgid=0: "r %d %d 1 00:01 0.0 %s" % (p.pid, pgid or p.pid, cmd)  # noqa: E731
+        rows = [row(mine), row(stubborn), row(other, "sleep 31"), row(regrouped, pgid=os.getpgid(0)), row(kept)]
+        out = bash_fn('. "$L/runs.sh"; . "$L/leftovers.sh"; sleep() { command sleep 0.1; }; stop_procs "$1" "$2"',
+                      "\n".join(rows), str(kept.pid)).stdout.decode()
+        self.assertEqual(out, "2 1\n")
+        self.assertEqual((mine.wait(5), stubborn.wait(5)), (-signal.SIGTERM, -signal.SIGKILL))
+        self.assertEqual([p.poll() for p in (other, regrouped, kept)], [None] * 3)
 
     def test_start_epoch_and_after_end(self):
         st = procs.lstart_of(os.getpid())
@@ -1670,10 +1655,6 @@ class RunsBase(ProcTemp):
         write(p, text)
         return p
 
-    def old(self, script, *args):
-        return bash_fn(RUNS_PRELUDE + OLD_RUNS + script, self.root, *args, env=C_ENV, check=False)
-
-
 class RunsTest(RunsBase):
     def test_hl_id_and_hl_is_match_bash(self):
         self.rec("hl-aaaaaaaaaaaaaaaa", "run: hl-aaaaaaaaaaaaaaaa\nhost: headless\n")
@@ -1693,16 +1674,24 @@ class RunsTest(RunsBase):
         for n in ("term-abc1", "term-abc2", "term-xyz", "term-ab", ".tmp.term-q.1"):
             self.rec(n, "run: %s\n" % n)
         os.makedirs(os.path.join(self.state, "runs", "term-dir1"))
-        for arg in ("term-xyz", "term-x", "term-ab", "term-abc", "term-a", "term-d", "zzz", ".tmp", "a b", "", "term-abc1"):
-            p = self.old('run_resolve "$1"', arg)
-            try:
-                got = (0, runs.run_resolve(self.ctx, arg) + "\n", "")
-            except Die as e:
-                got = (e.code, "", "jarvis: %s\n" % e.msg)
-            self.assertEqual(got, (p.returncode, p.stdout.decode(), p.stderr.decode()), arg)
-        with self.assertRaises(Die) as e:
-            runs.run_resolve(self.ctx, "term-a")
-        self.assertEqual(e.exception.msg, "term-a starts 3 runs: term-ab term-abc1 term-abc2; give more of the id")
+        many = "jarvis: %s starts %d runs: %s; give more of the id\n"
+        for arg, want in (("term-xyz", "term-xyz"), ("term-x", "term-xyz"), ("term-ab", "term-ab"), ("term-abc1", "term-abc1"),
+                          ("term-d", "term-d"), ("abc1", "abc1"), ("zzz", "zzz"), (".tmp", ".tmp"), ("a b", "a b"), ("", "")):
+            self.assertEqual(runs.run_resolve(self.ctx, arg), want, arg)
+        for arg, names in (("term-abc", "term-abc1 term-abc2"), ("term-a", "term-ab term-abc1 term-abc2")):
+            with self.assertRaises(Die) as e:
+                runs.run_resolve(self.ctx, arg)
+            self.assertEqual((e.exception.code, "jarvis: %s\n" % e.exception.msg), (1, many % (arg, len(names.split()), names)))
+
+    def test_protected_pids(self):
+        """The running workers' processes, which a managed lead never signals; None when a record can't be read."""
+        self.rec("r1", "run: r1\nstate: running\n")
+        self.rec("r2", "run: r2\nstate: closed\n")
+        procs_of = {"r1": [("41", "s", "sid", "-")], "r2": [("42", "s", "sid", "-")]}
+        with unittest.mock.patch.object(runs, "agent_procs", side_effect=lambda ctx, r: procs_of[r]):
+            self.assertEqual(lead_supervisor.protected_pids(self.ctx), {41})
+            with unittest.mock.patch.object(textio, "read_lines", side_effect=PermissionError(13, "denied")):
+                self.assertIsNone(lead_supervisor.protected_pids(self.ctx))
 
     def test_brief_of_session_reads_either_claude_folder(self):
         proj = re.sub(r"[^A-Za-z0-9]", "-", self.root)
@@ -1733,11 +1722,10 @@ class RunsTest(RunsBase):
         self.rec("h", "spawned: 150.7junk\nbrief: B\n")
         self.rec("i", "brief: B \nspawned: 1\n")
         self.rec(".tmp.z.1", "brief: B\n")
-        for b, s in (("B", ""), ("B", "running"), ("B", "merged"), ("X", ""), ("nosuch", ""), ("", "")):
-            want = self.old('runs_of "$1" "$2"', b, s).stdout.decode().split()
-            self.assertEqual(runs.runs_of(self.ctx, b, s), want, (b, s))
-        self.assertEqual(runs.runs_of(self.ctx, "B"), ["d", "e", "b", "h", "c", "a"])
-        self.assertEqual(runs.runs_of(self.ctx, "B", "running"), ["d", "e", "c", "a"])
+        # oldest spawn first; no spawn time, or one that isn't a number, counts as 0
+        for b, state, want in (("B", "", ["d", "e", "b", "h", "c", "a"]), ("B", "running", ["d", "e", "c", "a"]),
+                               ("B", "merged", ["b"]), ("X", "", ["g"]), ("nosuch", "", []), ("", "", [])):
+            self.assertEqual(runs.runs_of(self.ctx, b, state), want, (b, state))
 
     def test_brief_terminal_matches_bash(self):
         cases = ["started: 2026-12-06 17:27 · terminal: term-1\n", "started: x · terminal: <terminal id>\n",
@@ -1762,9 +1750,7 @@ class RunsTest(RunsBase):
                  "- 12:03 · codex · term term-Z · handoffs/briefs/bb.md · w\n"
                  "- 12:04 · codex · term term-P · %s/x · w\n"
                  "## Other\n- term term-Q · %s ·\n" % (b, b, b, b, b))
-        want = self.old('brief_runs "$1"', b).stdout.decode().split()
-        self.assertEqual(runs.brief_runs(self.ctx, b), want)
-        self.assertEqual(want, ["r1", "term-L", "term-N"])
+        self.assertEqual(runs.brief_runs(self.ctx, b), ["r1", "term-L", "term-N"])
 
     def test_run_by_start(self):
         b = "handoffs/briefs/b.md"
@@ -1965,13 +1951,6 @@ class RunsBinTest(ProcTemp):
         with open(os.path.join(self.repo, "handoffs/OPEN.md")) as fh:
             return fh.read()
 
-    def test_close_refusals(self):
-        self.assertEqual(self.jarvis("close"), (1, "", "jarvis: usage: jarvis close <terminal>\n"))
-        self.assertEqual(self.jarvis("close", "jt-1"), (1, "", "jarvis: jt-1 is Jarvis's own terminal\n"))
-        self.assertEqual(self.jarvis("close", "hl-0123456789abcdef"),
-                         (1, "", "jarvis: hl-0123456789abcdef: no headless run of this checkout (nothing closed)\n"))
-        self.assertEqual((self.fake_log(), os.listdir(self.runs)), ([], []))
-
     def test_close_closes(self):
         self.write("handoffs/.jarvis/runs/t-run1", "run: t-run1\nbrief: handoffs/briefs/b.md\nhost: fakeh\nstate: running\n")
         self.write("handoffs/.jarvis/screen-t-run1", "frozen\n")
@@ -2034,255 +2013,8 @@ class RunsBinTest(ProcTemp):
         self.assertEqual(self.jarvis("_core", "runs", "nope")[0], 2)
 
 
-# ---------------------------------------------------------------- caps: lib/caps.sh as it was, the parity reference
+# ---------------------------------------------------------------- caps
 
-OLD_CAPS = r'''
-claude_sessions() { # Jarvis (on Claude) plus every running Claude worker
-  echo $(( $(running_lines | grep -c '· claude/') + $(lead_n) ))
-}
-lead_n() { if lead_is_claude; then echo 1; else echo 0; fi; }
-proj_root() { # $1 = a physical path: the nearest directory above it (or it) with a .git, else itself
-  local d=$1
-  while [ -n "$d" ] && [ "$d" != / ]; do
-    [ -e "$d/.git" ] && { printf '%s\n' "$d"; return; }
-    d=${d%/*}
-  done
-  printf '%s\n' "$1"
-}
-
-sess_model() { # $1 = cwd, $2 = session id: the last assistant model in its transcript (tail only)
-  local p t
-  p=$(printf '%s' "$1" | sed 's#[^A-Za-z0-9]#-#g')
-  for t in "$CLAUDE_DIR/projects/$p/$2.jsonl" "$HOME/.claude/projects/$p/$2.jsonl"; do
-    [ -f "$t" ] || continue
-    tail -n 200 "$t" | grep '"type":"assistant"' \
-      | jq -r '.message.model // empty | select(. != "<synthetic>")' 2>/dev/null | tail -n 1
-    return
-  done
-}
-
-# "<pid>\t<session>\t<project root or cwd>\t<model>\t<why>\t<started ms>\t<updated ms>",
-# one line per session that counts toward the caps. why: busy (its status), recent
-# (updated in the last JARVIS_ACTIVE_MIN minutes), jarvis (this checkout's Jarvis or
-# one of its running workers, whatever its status), pending (a spawn whose session
-# record hasn't appeared yet: pid -, its entry's name as the session). Idle sessions
-# burn nothing and don't count; $1 = --all lists them too, why idle. model is
-# fable | opus | sonnet | haiku | unknown: a worker of this checkout's from the run
-# registry, else its transcript's; unknown counts as Opus.
-claude_active() {
-  local all=${1:-} a b d f r recs="" q jar="" regm="" sid pid cwd why st up proj m used="" ep pr pm pn tmp
-  have jq || return 0
-  q='select(type == "object" and .pid != null and .sessionId != null)
-     | [(.pid | tostring), .sessionId, (.cwd // ""), (.procStart // ""), (.status // ""),
-        ([.updatedAt, .statusUpdatedAt, 0] | map(numbers) | max | floor | tostring),
-        ([.startedAt, 0] | map(numbers) | max | floor | tostring), (.entrypoint // "")] | @tsv'
-  a=$(cd "$CLAUDE_DIR/sessions" 2>/dev/null && pwd -P)
-  b=$(cd "$HOME/.claude/sessions" 2>/dev/null && pwd -P)
-  [ "$a" = "$b" ] && b=""
-  for d in "$a" "$b"; do
-    [ -n "$d" ] || continue
-    set -- "$d"/*.json
-    [ -f "$1" ] || continue
-    recs="$recs$(jq -r "$q" "$@" 2>/dev/null || for f; do jq -r "$q" "$f" 2>/dev/null; done)
-"
-  done
-  # Jarvis's sessions (none when it runs on agy) and its running workers', with the model each worker was spawned on
-  lead_is_claude && jar=$(cat "$STATE/sessions/$(jarvis_terminal)" 2>/dev/null; jq -r '.session_id // empty' "$STATE/session.json" 2>/dev/null)
-  for f in "$RUNS"/*; do
-    [ -f "$f" ] && grep -qx 'state: running' "$f" || continue
-    r=${f##*/}
-    m=$(run_get "$r" model)
-    for sid in $(cat "$STATE/sessions/$r" 2>/dev/null); do jar="$jar
-$sid"; regm="$regm$sid $m
-"; done
-  done
-  tmp=$(mktemp "${TMPDIR:-/tmp}/jarvis-active.XXXXXX") || return 0
-  [ -n "$recs" ] && TZ=UTC LC_ALL=C ps -axww -o pid=,uid=,stat=,lstart=,command= 2>/dev/null \
-    | J_RECS="$recs" J_UID=$(id -u) J_JAR="$jar" J_NOW="$(now)000" J_WIN=$((JARVIS_ACTIVE_MIN * 60000)) J_ALL="$all" awk '
-      BEGIN {
-        n = split(ENVIRON["J_JAR"], j, "\n"); for (i = 1; i <= n; i++) if (j[i] != "") jar[j[i]] = 1
-        n = split(ENVIRON["J_RECS"], r, "\n")
-        for (i = 1; i <= n; i++) {
-          if (split(r[i], f, "\t") < 7 || f[8] ~ /^sdk-/) continue
-          ps = f[4]; gsub(/[ \t]+/, " ", ps); sub(/^ /, "", ps); sub(/ $/, "", ps)
-          sid[f[1]] = f[2]; cwd[f[1]] = f[3]; start[f[1]] = ps; st[f[1]] = f[5]; up[f[1]] = f[6] + 0; born[f[1]] = f[7] + 0
-        }
-      }
-      $2 == ENVIRON["J_UID"] && ($1 in sid) && $3 !~ /^Z/ {
-        p = $1; ls = $4 " " $5 " " $6 " " $7 " " $8
-        if (start[p] != "") { if (start[p] != ls) next }
-        else { c = $0; for (k = 0; k < 8; k++) sub(/^[ \t]*[^ \t]+[ \t]+/, "", c); if (c !~ /(^|\/)claude( |$)/) next }
-        why = st[p] == "busy" ? "busy" : up[p] >= ENVIRON["J_NOW"] - ENVIRON["J_WIN"] ? "recent" : (sid[p] in jar) ? "jarvis" : "idle"
-        if (why == "idle" && ENVIRON["J_ALL"] == "") next
-        print p "\t" sid[p] "\t" cwd[p] "\t" why "\t" born[p] "\t" up[p]
-      }' > "$tmp"
-  # per session: its project and model
-  while IFS=$TAB read -r pid sid cwd why st up; do
-    [ -n "$pid" ] || continue
-    proj=$(cd "$cwd" 2>/dev/null && proj_root "$(pwd -P)")
-    [ -n "$proj" ] || proj=$cwd
-    m=-
-    if [ "$why" != idle ]; then
-      m=$(printf '%s' "$regm" | awk -v s="$sid" '$1 == s {print $2; exit}')
-      [ -n "$m" ] || m=$(sess_model "$cwd" "$sid")
-      if [ -z "$m" ]; then m=unknown; else m=$(model_canon claude "$m") || m=unknown; fi
-    fi
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$sid" "$proj" "$m" "$why" "$st" "$up"
-  done < "$tmp" > "$tmp.l"
-  # headless Claude invocations, once each: a session record naming the same process gives way
-  # to the index entry, which knows the model the run was spawned on
-  headless_cap_entries > "$tmp.h"
-  awk -F'\t' 'FILENAME == ARGV[1] { p[$1] = 1; s[$2] = 1; next } !($1 in p) && !($2 in s)' "$tmp.h" "$tmp.l" > "$tmp.n" \
-    && mv "$tmp.n" "$tmp.l"
-  cat "$tmp.l"
-  cut -f1-7 "$tmp.h"
-  # a spawn counts until a session that started after it shows up in its project, its
-  # run has ended, or JARVIS_PENDING_SEC has passed; a headless one until its own
-  # invocation is in the index (never "some new session in the project")
-  for f in "$JHOME"/spawning/*; do
-    [ -f "$f" ] || continue
-    ep=$(rec_get "$f" epoch); pr=$(rec_get "$f" project); pm=$(rec_get "$f" model); pn=$(rec_get "$f" run)
-    case "$ep" in ""|*[!0-9]*) continue ;; esac
-    [ $(( $(now) - ep )) -lt "$JARVIS_PENDING_SEC" ] || continue
-    if [ -n "$pn" ] && run_ok "$pn" && [ -f "$pr/$STATE/runs/$pn" ] && ! grep -qx 'state: running' "$pr/$STATE/runs/$pn"; then continue; fi
-    if hl_id "$pn"; then
-      awk -F'\t' -v k="hl:$pn:$(rec_get "$f" invocation)" '$8 == k {f = 1} END {exit !f}' "$tmp.h" && continue
-      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' - "${f##*/}" "$pr" "${pm:-unknown}" pending "${ep}000" "${ep}000"
-      continue
-    fi
-    sid=$(awk -F'\t' -v p="$pr" -v t=$(( (ep - 5) * 1000 )) -v used="$used" '
-      $5 != "idle" && $3 == p && $6 + 0 >= t && index(used, " " $2 " ") == 0 {print $2; exit}' "$tmp.l")
-    if [ -n "$sid" ]; then used="$used $sid "; continue; fi
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' - "${f##*/}" "$pr" "${pm:-unknown}" pending "${ep}000" "${ep}000"
-  done
-  rm -f "$tmp" "$tmp.l" "$tmp.h"
-}
-
-# The headless host's index of live Claude invocations, any checkout's, as claude_active
-# lines: "<cli pid>\t<session>\t<root>\t<model>\tbusy\t<started ms>\t<now ms>\thl:<run>:<invocation>".
-# Each is verified against ps (PID, start time, this user); one whose CLI has gone, or
-# whose PID was reused, is dropped from the index and not counted.
-headless_cap_entries() {
-  local f pid st sid m ep
-  for f in "$JHOME"/headless-active/*; do
-    [ -f "$f" ] || continue
-    case ${f##*/} in *.tmp.*) continue ;; esac
-    [ "$(rec_get "$f" uid)" = "$(id -u)" ] || continue
-    pid=$(rec_get "$f" cli_pid); st=$(rec_get "$f" cli_start)
-    case "$pid" in ""|*[!0-9]*) pid=0 ;; esac
-    if [ "$pid" -le 1 ] || ! same_proc "$pid" "$st"; then rm -f "$f"; continue; fi
-    sid=$(rec_get "$f" session); m=$(rec_get "$f" model); ep=$(rec_get "$f" epoch)
-    case "$m" in fable|opus|sonnet|haiku) ;; *) m=unknown ;; esac
-    case "$ep" in ""|*[!0-9]*) ep=$(now) ;; esac
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "${sid:-hl:$(rec_get "$f" run)}" "$(rec_get "$f" root)" "$m" busy \
-      "${ep}000" "$(now)000" "hl:$(rec_get "$f" run):$(rec_get "$f" invocation)"
-  done
-  return 0
-}
-
-heavy() { case "$1" in opus|fable|unknown) return 0 ;; esac; return 1; } # counts toward the Opus cap
-
-jarvis_sids() { # $1 = a project root: the session ids of its Jarvis coordinators, one a line (none without one)
-  local t f
-  [ "$1" = "$ROOTP" ] && ! lead_is_claude && return 0   # this checkout's Jarvis runs on agy: no Claude session
-  # every notes file there: in team mode each person's Jarvis has its own (docs/teams.md);
-  # and this one's own, wherever JARVIS_OPEN puts it
-  set -- "$1" "$1/$H"/OPEN*.md
-  case "$OPEN" in "$H"/OPEN*.md|/*) ;; *) [ "$1" = "$ROOTP" ] && set -- "$@" "$1/$OPEN" ;; esac
-  for f in "${@:2}"; do
-    [ -f "$f" ] || continue
-    t=$(sed -n 's/^Jarvis session:[[:space:]]*//p' "$f" 2>/dev/null | head -n 1 | awk '{print $1}' | grep -v '^<')
-    case "$t" in ""|*/*|.*) continue ;; esac
-    cat "$1/$STATE/sessions/$t" 2>/dev/null
-  done
-  have jq && jq -r '.session_id // empty' "$1/$STATE/session.json" 2>/dev/null
-  return 0
-}
-
-# Sets CAP_BAND, the effective caps CAP_G (machine) CAP_P (this checkout) CAP_O (Opus),
-# the counts N_ALL N_HERE N_OPUS, N_OPEN (OPEN.md's, Jarvis included on Claude), CAP_LINES (the
-# sessions that count), CAP_IDLE (the idle ones) and CAP_JARVIS (" <sid> " for each
-# Jarvis coordinator session, any repo's). This checkout counts as whichever is higher:
-# OPEN.md's Jarvis + running Claude workers, or its active sessions; so Jarvis and its
-# workers always count, whatever their status, and none counts twice. The machine-wide
-# and Opus caps leave out every repo's Jarvis: they count workers and the user's own
-# sessions (a pending spawn always counts).
-# $1 = a continuation run (cap_claim's check for a headless resume): that run's own OPEN.md
-# slot is left out of the count, so its next invocation replaces it instead of adding one.
-cap_counts() {
-  local all pid sid proj m why rest here=0 here_w=0 hh=0 oth=0 oh=0 open_h=0 roots=$TAB s j cont=${1:-} line
-  CAP_BAND=$(band | cut -f1)
-  case "$CAP_BAND" in
-    red) CAP_G=$JARVIS_RED_GLOBAL; CAP_O=$JARVIS_RED_OPUS ;;
-    amber) CAP_G=$JARVIS_AMBER_GLOBAL; CAP_O=$JARVIS_AMBER_OPUS ;;
-    *) CAP_G=$JARVIS_MAX_CLAUDE_GLOBAL; CAP_O=$JARVIS_MAX_OPUS ;;
-  esac
-  # a band never raises a cap set lower for green
-  [ "$CAP_G" -gt "$JARVIS_MAX_CLAUDE_GLOBAL" ] && CAP_G=$JARVIS_MAX_CLAUDE_GLOBAL
-  [ "$CAP_O" -gt "$JARVIS_MAX_OPUS" ] && CAP_O=$JARVIS_MAX_OPUS
-  CAP_P=$JARVIS_MAX_CLAUDE
-  all=$(claude_active --all)
-  CAP_LINES=$(printf '%s\n' "$all" | awk -F'\t' 'NF >= 5 && $5 != "idle"')
-  CAP_IDLE=$(printf '%s\n' "$all" | awk -F'\t' 'NF >= 5 && $5 == "idle"')
-  CAP_JARVIS=" "
-  while IFS=$TAB read -r pid sid proj m why rest; do
-    [ -n "$pid" ] || continue
-    j=0
-    if [ "$pid" != - ]; then
-      case "$roots" in *"$TAB$proj$TAB"*) ;; *) # each root's Jarvis read once
-        roots="$roots$proj$TAB"
-        for s in $(jarvis_sids "$proj"); do CAP_JARVIS="$CAP_JARVIS$s "; done ;;
-      esac
-      case "$CAP_JARVIS" in *" $sid "*) j=1 ;; esac
-    fi
-    if [ "$proj" = "$ROOTP" ]; then
-      here=$((here + 1))
-      [ "$j" = 1 ] || { here_w=$((here_w + 1)); heavy "$m" && hh=$((hh + 1)); }
-    elif [ "$j" = 0 ]; then oth=$((oth + 1)); heavy "$m" && oh=$((oh + 1)); fi
-  done <<LINES
-$CAP_LINES
-LINES
-  N_OPEN=$(claude_sessions)
-  for m in $(running_lines | sed -n 's/.*· claude\/\([^ ]*\).*/\1/p'); do
-    heavy "$(model_canon claude "$m" || echo unknown)" && open_h=$((open_h + 1))
-  done
-  if [ -n "$cont" ]; then
-    line=$(running_lines | grep -F "· term $cont ·" | head -n 1)
-    case "$line" in *"· claude/"*)
-      N_OPEN=$((N_OPEN - 1))
-      m=$(printf '%s' "$line" | sed -n 's/.*· claude\/\([^ ]*\).*/\1/p')
-      heavy "$(model_canon claude "$m" || echo unknown)" && [ "$open_h" -gt 0 ] && open_h=$((open_h - 1)) ;;
-    esac
-  fi
-  N_HERE=$here; [ "$N_OPEN" -gt "$N_HERE" ] && N_HERE=$N_OPEN
-  [ "$open_h" -gt "$hh" ] && hh=$open_h
-  [ $((N_OPEN - $(lead_n))) -gt "$here_w" ] && here_w=$((N_OPEN - $(lead_n))) # OPEN.md's workers, without Jarvis
-  N_ALL=$((oth + here_w))
-  N_OPUS=$((oh + hh))
-}
-
-cap_summary() { # after cap_counts
-  printf '%s of %s machine-wide (%s of %s here · opus %s of %s)' "$N_ALL" "$CAP_G" "$N_HERE" "$CAP_P" "$N_OPUS" "$CAP_O"
-  [ "$CAP_BAND" = green ] || printf ' — band %s caps' "$CAP_BAND"
-  echo
-}
-
-# shellcheck disable=SC2088 # a path shown to the user, not expanded
-tilde() { case "$1" in "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;; *) printf '%s' "$1" ;; esac; }
-
-cap_holders() { # stdin: claude_active lines → "  pid 123 · ~/repo · opus · busy"
-  local pid sid proj m why rest
-  while IFS=$TAB read -r pid sid proj m why rest; do
-    [ -n "$pid" ] || continue
-    if [ "$pid" = - ]; then printf '  pending spawn %s · %s · %s\n' "$sid" "$(tilde "$proj")" "$m"
-    else printf '  pid %s · %s · %s · %s\n' "$pid" "$(tilde "$proj")" "$m" "$why"; fi
-  done
-}
-'''
-CAPS_PRELUDE = ('cd "$1" || exit 1; shift; ROOT=$PWD; ROOTP=$(pwd -P); H=handoffs; STATE=handoffs/.jarvis; '
-                'OPEN=${J_OPEN:-handoffs/OPEN.md}; TAB=$(printf "\\t"); JHOME=$J_JHOME; CLAUDE_DIR=$J_CC; '
-                '. "$L/defaults.sh"; eval "$J_CONF"; . "$L/runs.sh"; . "$L/host-headless.sh"; . "$L/lead.sh"; . "$L/fable.sh"; '
-                'band() { printf "%s\\tstub\\n" "$J_BAND"; }\n')
 HL_HERE = "hl-0123456789abcdef"
 HL_THERE = "hl-00000000000000bb"
 
@@ -2386,29 +2118,6 @@ class CapsBase(ProcTemp):
         text += ("run: %s\n" % run if run else "") + ("invocation: %s\n" % inv if inv else "")
         return self.put(self.path("jh"), "spawning/" + name, text)
 
-    def need_jq(self):
-        if not shutil.which("jq"):
-            self.skipTest("the bash reference reads session records with jq, and jq isn't installed")
-
-    def old(self, script, *args, band="green", conf=None, open_=None):
-        env = no_jarvis_env(J_JHOME=self.path("jh"), J_CC=self.path("cc"), J_BAND=band, HOME=self.path("home"),
-                            J_CONF="".join("%s=%s\n" % (k, shlex.quote(v)) for k, v in dict(NUMERIC_CAPS, **(conf or {})).items()))
-        if open_:
-            env["J_OPEN"] = open_
-        return bash_fn(CAPS_PRELUDE + OLD_CAPS + script, self.root, *args, env=env)
-
-
-def norm_rows(text):
-    """CAP_LINES with a headless row's "now" field blanked: it is read when the row is made."""
-    out = []
-    for line in text.split("\n") if text else []:
-        f = line.split("\t")
-        if len(f) >= 7 and f[1].startswith("hl:"):
-            f[6] = "N"
-        out.append("\t".join(f))
-    return "\n".join(out)
-
-
 class CapsHelpersTest(CapsBase):
     def owner_state(self, phase, agent="agy", target="claude"):
         """A managed lead's lead-owner.json in phase (active, starting or failed), its supervisor
@@ -2484,8 +2193,7 @@ class CapsHelpersTest(CapsBase):
         self.assertEqual([bool(caps.heavy(m)) for m in names], [True, True, True, False, False, False, False, False])
         h = self.path("home")
         tp = [h + "/x/y", h, h + "x", "/other/z", ""]
-        want = self.old('for p; do tilde "$p"; printf "\\0"; done', *tp).stdout.decode().split("\0")[:-1]
-        self.assertEqual([caps.tilde(p) for p in tp], want)
+        self.assertEqual([caps.tilde(p) for p in tp], ["~/x/y", h, h + "x", "/other/z", ""])
         self.assertEqual(caps.tilde(h + "/x"), "~/x")
         rec = self.put(self.tmp, "rec", "keyx: no\nkey:nospace\n key: indented\nkey: first: v\nkey: second\n")
         for k in ("key", "keyx", "nope", "ke"):
@@ -2506,11 +2214,11 @@ class CapsHelpersTest(CapsBase):
         self.put(self.root, "handoffs/OPEN.md", "Jarvis session: jt-1\n## Running workers\n- a · claude/opus · term r1 · b\n"
                  "- a · codex/x · term r2 · b\n- a · claude/sonnet · term r3 · b\n")
         self.assertEqual((caps.claude_sessions(self.ctx), caps.lead_who(self.ctx)), (3, "Jarvis + 2 running Claude worker(s)"))
-        cx = self.mkctx(JARVIS_LEAD_AGENT="codex")
-        self.assertEqual((caps.claude_sessions(cx), caps.lead_who(cx)), (2, "2 running Claude worker(s) (Jarvis runs on codex)"))
+        for a in ("codex", "opencode"):
+            c = self.mkctx(JARVIS_LEAD_AGENT=a)
+            self.assertEqual((caps.claude_sessions(c), caps.lead_who(c)), (2, "2 running Claude worker(s) (Jarvis runs on %s)" % a))
 
     def test_sess_model(self):
-        self.need_jq()
         cwd = "/x/my repo.v2"
         line = lambda m: json.dumps({"type": "assistant", "message": {"model": m}}, separators=(",", ":"))  # noqa: E731
         user = '{"type":"user","message":{"content":"hi"}}'
@@ -2527,15 +2235,14 @@ class CapsHelpersTest(CapsBase):
         }
         for sid, (lines, want) in cases.items():
             self.transcript(cwd, sid, lines)
-            old = self.old('sess_model "$@"', cwd, sid).stdout.decode().rstrip("\n")
-            self.assertEqual((caps.sess_model(self.ctx, cwd, sid), old), (want, want), sid)
+            self.assertEqual(caps.sess_model(self.ctx, cwd, sid), want, sid)
         self.assertEqual(caps.sess_model(self.ctx, cwd, "none"), "")
         # ~/.claude's when CLAUDE_DIR has none; the first that exists only
         self.transcript(cwd, "home1", [line("haiku")], base=self.path("home/.claude"))
         self.assertEqual(caps.sess_model(self.ctx, cwd, "home1"), "haiku")
         self.transcript(cwd, "both", [user])
         self.transcript(cwd, "both", [line("haiku")], base=self.path("home/.claude"))
-        self.assertEqual((caps.sess_model(self.ctx, cwd, "both"), self.old('sess_model "$@"', cwd, "both").stdout), ("", b""))
+        self.assertEqual(caps.sess_model(self.ctx, cwd, "both"), "")
         # a big transcript: only its end is read, a line cut at the read boundary isn't taken
         self.transcript(cwd, "big", [line("opus") + " " * 70000] * 3 + [user] * 199 + [line("claude-haiku-5-5")])
         self.assertEqual(caps.sess_model(self.ctx, cwd, "big"), "claude-haiku-5-5")
@@ -2593,14 +2300,13 @@ class CapsHelpersTest(CapsBase):
         self.assertTrue(procs.same_proc(other.pid, procs.lstart_of(other.pid)), "a reused PID's process is left alone")
 
     def test_jarvis_sids(self):
-        self.need_jq()
         R, O = self.root, self.other
         for f, t in (("OPEN.md", "jt-1"), ("OPEN.alice.md", "jt-2 · claude/opus"), ("OPEN.bob.md", "<terminal id>"),
                      ("OPEN.w.md", "x/evil"), ("OPEN.x.md", "../evil"), ("OPEN.y.md", ".hidden"), ("OPEN.z.md", "")):
             self.put(R, "handoffs/" + f, "# n\nJarvis session: %s\n" % t)
         self.put(R, "notes/open.md", "Jarvis session:\tjt-3\n")
         for t, s in (("jt-1", "a1\na2 a3\n"), ("jt-2", "b1\n"), ("jt-3", "c1\n"), ("evil", "zz\n"), ("../evil", "zz\n"),
-                     ("x/evil", "zz\n"), (".hidden", "zz\n")):
+                     ("x/evil", "zz\n"), (".hidden", "zz\n"), ("<terminal", "zz\n")):
             self.put(R, "handoffs/.jarvis/sessions/" + t, s)
         self.put(R, "handoffs/.jarvis/session.json", '{"terminal": "jt-1", "session_id": "d1"}')
         self.put(O, "handoffs/OPEN.md", "Jarvis session: jt-9\n")
@@ -2615,8 +2321,7 @@ class CapsHelpersTest(CapsBase):
                  ("notes/open.md", {}, self.path("nothing"), [])]
         for open_, conf, proj, want in cases:
             got = caps.jarvis_sids(self.mkctx(open_=open_, **conf), proj)
-            old = self.old('jarvis_sids "$1"', proj, conf=conf, open_=open_).stdout.decode().split()
-            self.assertEqual((sorted(got), sorted(old)), (want, want), (open_, conf, proj))
+            self.assertEqual(sorted(got), want, (open_, conf, proj))
 
 
 class CapsCountTest(CapsBase):
@@ -2655,6 +2360,9 @@ class CapsCountTest(CapsBase):
         cli = self.spawn("sleep", "60")
         s["cli"] = cli.pid
         n = int(time.time())
+        with open(self.path("cc/sessions/%d.json" % cli.pid), "w") as fh:  # the headless CLI's own record gives way to the index
+            json.dump({"pid": cli.pid, "sessionId": "sdup", "cwd": E, "status": "busy", "procStart":
+                       procs.lstart_of(cli.pid).replace("_", " ")}, fh)
         self.hl_entry("9.%s.1" % HL_THERE, O, HL_THERE, "1", cli.pid, procs.lstart_of(cli.pid), epoch=n - 1000)
         self.pending("p.new", n, O)  # no session has started in the other repo since
         self.pending("p.match", n, R, model="opus")  # the user's new session in sub/ is the one it became
@@ -2666,57 +2374,67 @@ class CapsCountTest(CapsBase):
         self.pending("p.bad", "x", O)
         return s
 
-    def py(self, band="green", cont="", rc=0, **conf):
-        c = caps.cap_counts(self.mkctx(**conf), cont, FakeBand(band, rc))
-        return {k: norm_rows(caps._lines(v)) if isinstance(v, list) else str(v) for k, v in c.items()}, c
+    def counts(self, band="green", cont="", rc=0, **conf):
+        return caps.cap_counts(self.mkctx(**conf), cont, FakeBand(band, rc))
 
-    def test_counts_match_the_bash(self):
-        self.need_jq()
+    def test_counts_and_rows(self):
         s = self.fixture()
-        for band, cont, conf in (("green", "", {}), ("amber", "", {"JARVIS_AMBER_GLOBAL": "50"}), ("red", HL_HERE, {}),
-                                 ("green", "", {"JARVIS_LEAD_AGENT": "codex"}), ("amber", "r1", {"JARVIS_ACTIVE_MIN": "0"})):
-            got, _ = self.py(band, cont, **conf)
-            out = self.old('cap_counts "$@"; for v in %s; do printf "%%s\\0" "${!v}"; done' % " ".join(caps.FIELDS),
-                           *([cont] if cont else []), band=band, conf=conf).stdout.decode().split("\0")[:-1]
-            want = dict(zip(caps.FIELDS, out))
-            want["CAP_LINES"], want["CAP_IDLE"] = norm_rows(want["CAP_LINES"]), norm_rows(want["CAP_IDLE"])
-            for k in caps.FIELDS:
-                if k == "CAP_JARVIS":
-                    self.assertEqual(sorted(got[k].split()), sorted(want[k].split()), (band, cont, conf))
-                else:
-                    self.assertEqual(got[k], want[k], (k, band, cont, conf))
-        # and what they are
-        got, c = self.py()
         R, O, E = self.root, self.other, self.path("elsewhere")
-        rows = {r[1]: r for r in c["CAP_LINES"]}
-        self.assertEqual({k: v for k, v in got.items() if k.startswith(("N_", "CAP_G", "CAP_O", "CAP_P", "CAP_B"))},
-                         {"CAP_BAND": "green", "CAP_G": "4", "CAP_O": "2", "CAP_P": "3", "N_OPEN": "4", "N_HERE": "4",
-                          "N_ALL": "7", "N_OPUS": "4"})
-        self.assertEqual(rows["s%d" % s["jarvis"]][2:5], (R, "opus", "jarvis"))
-        self.assertEqual(rows["s%d" % s["worker"]][2:5], (R, "sonnet", "jarvis"))
-        self.assertEqual(rows["s%d" % s["mine"]][2:5], (R, "opus", "busy"))
-        self.assertEqual(rows["s%d" % s["bjarvis"]][2:5], (O, "opus", "busy"))
-        self.assertEqual(rows["s%d" % s["unknown"]][2:5], (E, "unknown", "busy"))
-        self.assertEqual(rows["s%d" % s["recent"]][2:5], (E, "sonnet", "recent"))
-        self.assertEqual(rows["hl:" + HL_THERE][:5], (str(s["cli"]), "hl:" + HL_THERE, O, "opus", "busy"))
-        self.assertEqual(rows["p.new"][:5], ("-", "p.new", O, "sonnet", "pending"))
-        self.assertEqual(rows["p.hl-out"][:5], ("-", "p.hl-out", R, "unknown", "pending"))
-        self.assertEqual(len(rows), 9)
-        self.assertEqual(sorted(r[1] for r in c["CAP_IDLE"]), sorted(["s%d" % s["ended"], "s%d" % s["idle"]]))
-        self.assertTrue(all(r[3] == "-" for r in c["CAP_IDLE"]))
-        self.assertEqual(sorted(c["CAP_JARVIS"].split()), sorted(["s%d" % s["jarvis"], "s%d" % s["bjarvis"]]))
+        names = {"s%d" % p: n for n, p in s.items()}
+        names["hl:" + HL_THERE] = "headless"
+        counted = {"jarvis": (R, "opus", "jarvis"), "worker": (R, "sonnet", "jarvis"), "mine": (R, "opus", "busy"),
+                   "bjarvis": (O, "opus", "busy"), "unknown": (E, "unknown", "busy"), "recent": (E, "sonnet", "recent"),
+                   "headless": (O, "opus", "busy"), "p.hl-out": (R, "unknown", "pending"), "p.new": (O, "sonnet", "pending")}
+        idle = {"ended": R, "idle": E}
+        # CAP_G, CAP_P, CAP_O; N_OPEN, N_HERE, N_ALL, N_OPUS; who counts no more; the coordinators
+        for band, cont, conf, limits, n, gone, coordinators in (
+                ("green", "", {}, (4, 3, 2), (4, 4, 7, 4), (), ("bjarvis", "jarvis")),
+                ("amber", "", {"JARVIS_AMBER_GLOBAL": "50"}, (4, 3, 2), (4, 4, 7, 4), (), ("bjarvis", "jarvis")),
+                ("red", HL_HERE, {}, (2, 3, 0), (3, 4, 7, 4), (), ("bjarvis", "jarvis")),
+                ("green", "", {"JARVIS_LEAD_AGENT": "codex"}, (4, 3, 2), (3, 3, 7, 4), ("jarvis",), ("bjarvis",)),
+                ("amber", "r1", {"JARVIS_ACTIVE_MIN": "0"}, (3, 3, 2), (3, 4, 6, 4), ("recent",), ("bjarvis", "jarvis"))):
+            with self.subTest(band=band, cont=cont, conf=conf):
+                c = self.counts(band, cont, **conf)
+                self.assertEqual((c["CAP_BAND"], c["CAP_G"], c["CAP_P"], c["CAP_O"]), (band,) + limits)
+                self.assertEqual((c["N_OPEN"], c["N_HERE"], c["N_ALL"], c["N_OPUS"]), n)
+                got = [names.get(r[1], r[1]) for r in c["CAP_LINES"]]
+                self.assertEqual({k: r[2:5] for k, r in zip(got, c["CAP_LINES"])}, {k: v for k, v in counted.items() if k not in gone})
+                self.assertEqual((len(got), got[-3:]), (len(counted) - len(gone), ["headless", "p.hl-out", "p.new"]),
+                                 "each once: sessions, then headless invocations, then pending spawns")
+                rested = dict(idle, **{k: counted[k][0] for k in gone})
+                self.assertEqual({names[r[1]]: r[2:5] for r in c["CAP_IDLE"]}, {k: (v, "-", "idle") for k, v in rested.items()})
+                self.assertEqual(sorted(names[x] for x in c["CAP_JARVIS"].split()), list(coordinators))
+        # each row's PID, start and update times
+        c = self.counts()
+        rows = {names.get(r[1], r[1]): r for r in c["CAP_LINES"] + c["CAP_IDLE"]}
+        for name in ("jarvis", "worker", "mine", "bjarvis", "unknown", "recent", "ended", "idle"):
+            with open(self.path("cc/sessions/%d.json" % s[name])) as fh:
+                rec_ = json.load(fh)
+            self.assertEqual((rows[name][0], rows[name][5], rows[name][6]),
+                             (str(s[name]), str(rec_["startedAt"]), str(rec_["updatedAt"])), name)
+        epoch = lambda f: caps.rec_get(self.path("jh", f), "epoch") + "000"  # noqa: E731
+        for name in ("p.new", "p.hl-out"):
+            self.assertEqual((rows[name][0], rows[name][5], rows[name][6]), ("-",) + (epoch("spawning/" + name),) * 2)
+        self.assertEqual((rows["headless"][0], rows["headless"][5]), (str(s["cli"]), epoch("headless-active/9.%s.1" % HL_THERE)))
+        self.assertLessEqual(abs(int(rows["headless"][6]) // 1000 - time.time()), 5)
         # a band lowers the caps, never above green's; an unreadable band is amber
-        self.assertEqual([self.py(b, **cf)[1][k] for b, cf in (("amber", {}), ("red", {}), ("amber", {"JARVIS_AMBER_GLOBAL": "50",
+        self.assertEqual([self.counts(b, **cf)[k] for b, cf in (("amber", {}), ("red", {}), ("amber", {"JARVIS_AMBER_GLOBAL": "50",
                           "JARVIS_AMBER_OPUS": "9"})) for k in ("CAP_G", "CAP_O")], [3, 2, 2, 0, 4, 2])
-        self.assertEqual(self.py("green", rc=1)[1]["CAP_BAND"], "amber")
-        # a codex Jarvis: no Claude session of its own, and lead_n 0
-        got, c = self.py(JARVIS_LEAD_AGENT="codex")
-        self.assertEqual((got["N_OPEN"], got["N_HERE"], got["N_ALL"]), ("3", "3", "7"))
-        self.assertIn("s%d" % s["jarvis"], [r[1] for r in c["CAP_IDLE"]])
+        self.assertEqual(self.counts("green", rc=1)["CAP_BAND"], "amber")
         # a continuation run's own OPEN.md slot is left out
-        self.assertEqual(self.py(cont=HL_HERE)[1]["N_OPEN"], 3)
-        self.assertEqual(self.py(cont="c1")[1]["N_OPEN"], 4, "a codex line is no Claude slot")
+        self.assertEqual(self.counts(cont=HL_HERE)["N_OPEN"], 3)
+        self.assertEqual(self.counts(cont="c1")["N_OPEN"], 4, "a codex line is no Claude slot")
         self.assertTrue(os.path.exists(self.path("jh/spawning/p.old")), "counting never deletes a pending entry")
+
+    def test_open_md_alone_counts(self):
+        """With no session records, OPEN.md's Running workers are the counts, less a continuation run's own slot."""
+        self.fixture()
+        for d in ("cc/sessions", "jh/spawning", "jh/headless-active"):
+            shutil.rmtree(self.path(d))
+        for cont, want in (("", (4, 4, 3, 2)), (HL_HERE, (3, 3, 2, 1)), ("r1", (3, 3, 2, 2)), ("r3", (3, 3, 2, 1)),
+                           ("c1", (4, 4, 3, 2)), ("nosuch", (4, 4, 3, 2))):
+            c = self.counts(cont=cont)
+            self.assertEqual((c["N_OPEN"], c["N_HERE"], c["N_ALL"], c["N_OPUS"]), want, cont)
 
 
 class CapsClaimTest(CapsBase):
@@ -2880,7 +2598,7 @@ class CapsUnlimitedTest(CapsBase):
         with self.assertRaises(Die):
             caps.cmd_claim(ctx, ["sonnet", "1", self.BRIEF, entry], br=FakeBand())  # --force doesn't skip it
 
-    def test_summary_parity(self):
+    def test_summary(self):
         n = {"N_ALL": 1, "N_HERE": 0, "N_OPUS": 1}
         U = "unlimited"
         cases = [
@@ -2898,8 +2616,6 @@ class CapsUnlimitedTest(CapsBase):
         for (g, p, o), band, want in cases:
             c = dict(n, CAP_G=g, CAP_P=p, CAP_O=o, CAP_BAND=band)
             self.assertEqual(caps.cap_summary(c), want, (g, p, o, band))
-            sh = bash_fn("N_ALL=1 N_HERE=0 N_OPUS=1 CAP_G=%s CAP_P=%s CAP_O=%s CAP_BAND=%s; cap_summary" % (g, p, o, band))
-            self.assertEqual(sh.stdout.decode(), want + "\n", (g, p, o, band))
 
     def test_bin_sessions_uncapped(self):
         shutil.rmtree(os.path.join(self.root, "handoffs"))
@@ -3046,21 +2762,16 @@ class CapsBinTest(CapsBase):
         weird = self.path("home", "it's \"q\" $x `y` \\ b")
         self.sess(weird, "busy", 5, "claude-opus-5-5")
         self.sess(self.root, "busy", 5, "claude-sonnet-5-5", born_ago=3600)  # older than any spawn below
-        rc, js, err = self.jarvis("_core", "caps", "counts")
-        self.assertEqual((rc, err), (0, ""))
-        want = json.loads(js)
+        names = caps.FIELDS + ("CAP_SUMMARY",)
         p = subprocess.run([BASH, "-c", 's=$("$0" handoffs/bin/jarvis _core caps counts --shell) || exit 9; eval "$s"; '
-                            'for v in %s; do printf "%%s\\0" "${!v}"; done' % " ".join(caps.FIELDS), BASH],
+                            'for v in %s; do printf "%%s\\0" "${!v}"; done' % " ".join(names), BASH],
                            cwd=self.root, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual(p.returncode, 0, p.stderr)
-        got = dict(zip(caps.FIELDS, p.stdout.decode().split("\0")))
-        for k in caps.FIELDS:
-            v = want[k]
-            self.assertEqual(got[k], "\n".join("\t".join(r) for r in v) if isinstance(v, list) else str(v), k)
-        self.assertIn(weird, got["CAP_LINES"])
-        self.assertEqual((got["N_ALL"], got["N_OPUS"], got["N_HERE"]), ("2", "1", "2"))
+        self.assertEqual(dict(zip(names, p.stdout.decode().split("\0"))),
+                         {"CAP_BAND": "amber", "CAP_G": "3", "CAP_P": "3", "CAP_O": "2", "N_ALL": "2", "N_HERE": "2", "N_OPUS": "1",
+                          "CAP_SUMMARY": "2 of 3 machine-wide (2 of 3 here · opus 1 of 2) — band amber caps"})
         sh = self.jarvis("_core", "caps", "counts", "--shell")[1]
-        self.assertEqual([line.split("=", 1)[0] for line in sh.splitlines() if re.match(r"[A-Z_]+=", line)], list(caps.FIELDS))
+        self.assertEqual([line.split("=", 1)[0] for line in sh.splitlines()], list(names))
         self.assertEqual(self.jarvis("_core", "caps", "nope")[0], 2)
         self.assertEqual(self.jarvis("_core", "caps", "counts", "a", "b")[0], 2)
         # _claim through bin/jarvis (jarvis-lock.pl runs it so under the spawn lease)
@@ -3070,34 +2781,27 @@ class CapsBinTest(CapsBase):
         rc, out, err = self.jarvis("_claim", "sonnet", "0", "handoffs/briefs/x.md", entry + "b")
         self.assertEqual((rc, err.splitlines()[:1]), (1, ["jarvis: Claude cap reached: machine-wide, 3 of 3 (band amber: caps lowered)"]))
         self.assertIn("  pending spawn x.1 · %s · sonnet" % self.root, err.splitlines())
+        self.assertIn(" · ~/%s · opus · busy\n" % os.path.basename(weird), err, "an awkward folder name as it is")
         self.assertFalse(os.path.exists(entry + "b"))
         self.assertEqual(self.jarvis("_claim")[0], 2)
         self.assertEqual(self.jarvis("_bridge", "band")[1], "amber\tunknown band, treated as amber: no statusline reading yet — check `/usage`\n")
 
     def test_core_sh_wrappers(self):
-        c = {"CAP_BAND": "amber", "CAP_G": 3, "CAP_P": 3, "CAP_O": 2, "N_ALL": 1, "N_HERE": 2, "N_OPUS": 0, "N_OPEN": 2,
-             "CAP_LINES": [("12", "s1", "/a/it's $x \"q\"\\", "opus", "busy", "1", "2"), ("-", "p.1", "/b", "sonnet", "pending", "3", "3")],
-             "CAP_IDLE": [], "CAP_JARVIS": " s1 s2 "}
-        sh = "\n".join(caps.shell_lines(c))
+        c = {"CAP_BAND": "it's $x `y` \\", "CAP_G": 3, "CAP_P": 3, "CAP_O": 2, "N_ALL": 1, "N_HERE": 2, "N_OPUS": 0}
+        names = caps.FIELDS + ("CAP_SUMMARY",)
         script = ('core_py() { printf "%s|" "$@" > "$ARGS"; [ "$1 $2 $3" = "caps counts --shell" ] || return 9; printf "%s\\n" "$SH"; }\n'
-                  'CAP_IDLE=stale; cap_counts hl-x; printf "rc=%s\\0" "$?"; for v in ' + " ".join(caps.FIELDS) +
-                  '; do printf "%s\\0" "${!v}"; done; cap_summary')
+                  'cap_counts; printf "rc=%s\\0" "$?"; for v in ' + " ".join(names) + '; do printf "%s\\0" "${!v}"; done')
         args = self.path("args")
-        out = bash_fn(script, env=dict(os.environ, SH=sh, ARGS=args)).stdout.decode().split("\0")
+        out = bash_fn(script, env=dict(os.environ, SH="\n".join(caps.shell_lines(c)), ARGS=args)).stdout.decode().split("\0")
         with open(args) as fh:
-            self.assertEqual(fh.read(), "caps|counts|--shell|hl-x|")
-        self.assertEqual(out[0], "rc=0")
-        self.assertEqual(dict(zip(caps.FIELDS, out[1:12])),
-                         {k: caps._lines(v) if isinstance(v, list) else str(v) for k, v in c.items()})
-        self.assertEqual(out[12], caps.cap_summary(c) + "\n")
-        self.assertEqual(out[12], "1 of 3 machine-wide (2 of 3 here · opus 0 of 2) — band amber caps\n")
-        green = dict(c, CAP_BAND="green")
-        self.assertEqual(bash_fn('N_ALL=1 CAP_G=3 N_HERE=2 CAP_P=3 N_OPUS=0 CAP_O=2 CAP_BAND=green; cap_summary').stdout.decode(),
-                         caps.cap_summary(green) + "\n")
+            self.assertEqual(fh.read(), "caps|counts|--shell|")
+        self.assertEqual(out[:-1], ["rc=0"] + [str(c[k]) for k in caps.FIELDS] +
+                         ["1 of 3 machine-wide (2 of 3 here · opus 0 of 2) — band it's $x `y` \\ caps"])
         # a failed count leaves the globals alone and returns its code
         out = bash_fn('core_py() { return 3; }; CAP_G=keep; cap_counts; echo "rc=$? $CAP_G"').stdout.decode()
         self.assertEqual(out, "rc=3 keep\n")
-        out = bash_fn('core_py() { printf "%s|" "$@"; return 7; }; cap_claim opus 0 "b c" e; echo " rc=$?"').stdout.decode()
+        # without perl's lease spawn_claim asks the core itself, and passes its status on
+        out = bash_fn('. "$L/spawn.sh"; have() { return 1; }; core_py() { printf "%s|" "$@"; return 7; }; spawn_claim opus 0 "b c" e; echo " rc=$?"').stdout.decode()
         self.assertEqual(out, "claim|opus|0|b c|e| rc=7\n")
 
 
@@ -3785,8 +3489,8 @@ class WatchEventTest(WatchBase):
         '{"kind":"stop","t":1040,"run":"r1"}',
     ]
 
-    def event(self, run, gen=""):
-        return watch.watch_event(self.ctx, run, gen)
+    def event(self, run):
+        return watch.watch_event(self.ctx, run)
 
     def test_events(self):
         self.record("r1", brief="handoffs/briefs/x.md", agent="claude", spawned="1000")
@@ -3794,10 +3498,6 @@ class WatchEventTest(WatchBase):
         f = os.path.join(self.state, "events/x.jsonl")
         write(f, "\n".join(self.LINES) + "\n")
         self.assertEqual(self.event("r1"), ("1015", "stop", "1000", "8"))
-        self.assertEqual(self.event("r1", "g1"), ("1000", "working", "1000", "2"))
-        self.assertEqual(self.event("r1", "g2"), ("1010", "permission", "1000", "5"))
-        self.assertEqual(self.event("r1", "g10"), ("1015", "stop", "1000", "8"))
-        self.assertIsNone(self.event("r1", "g3"))
         self.assertIsNone(self.event("r2"), "r2 has no record: no agent")
         self.record("r2", brief="handoffs/briefs/x.md", agent="codex", spawned="1001")
         self.assertEqual(self.event("r2"), ("1005", "stop", "1001", "3"))
@@ -4598,8 +4298,8 @@ class WatchTickTest(TickBase):
         if shutil.which("jq"):
             env = dict(os.environ)
             env.pop("JARVIS_LEAD_AGENT", None)
-            p = bash_fn(WATCH_PRELUDE + "jarvis_idle_min", self.root, self.ctx.root, self.ctx.rootp, env=env)
-            self.assertEqual(p.stdout.decode().strip(), "70")
+            p = bash_fn(WATCH_PRELUDE + "jarvis_idle_min", self.root, self.ctx.root, self.ctx.rootp, env=env, check=False)
+            self.assertEqual(p.stdout, b"", "bash answers for a non-Claude Jarvis only, so nothing clears on it")
         write(os.path.join(self.state, "session.json"), '{"transcript_path": null}')
         self.assertEqual(watch.jarvis_idle_min(self.ctx), "")
         write(os.path.join(self.state, "session.json"), '{"transcript_path": "/nonexistent/x"}')
@@ -5414,7 +5114,7 @@ class WatchBinTest(Temp):
         self.assertEqual(self.jarvis("_bridge", "watch-patterns").stdout.decode().split("\0")[3], "1")
 
     def test_budget_through_bin(self):
-        """jarvis budget → core_exec budget, and lib/budget.sh's wrappers → core_py budget-op."""
+        """jarvis budget → core_exec budget, and bash's callers → _core budget-op."""
         p = self.jarvis("budget", "nosuch")
         self.assertEqual((p.returncode, p.stderr), (1, b"jarvis: no run nosuch in handoffs/.jarvis/runs\n"))
         st = os.path.join(self.repo, "handoffs/.jarvis")

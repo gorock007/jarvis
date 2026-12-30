@@ -13,7 +13,7 @@ when you need to know what a file is for, or what a step must leave behind.
   it.
 - `handoffs/OPEN.md` (Jarvis's pending list), `briefs/`, `merged/`, `log/`
   (`jarvis log`'s month files: finished notes, read by nothing at session
-  start), and the brief and handoff templates.
+  start), and the brief template.
 - `handoffs/jarvis.conf`: settings (caps, band, budgets, Fable, Vision, the lead
   and its handover), each documented beside its key; most are commented defaults.
 - `handoffs/bin/jarvis`: `start`, `lead`, `handover`, `status`, `log`, `lessons`,
@@ -88,62 +88,28 @@ when you need to know what a file is for, or what a step must leave behind.
 
 ## Starting Jarvis
 
-Section 4 of `SKILL.md` sends you here for the start command per host.
+Section 4 of `SKILL.md` sends you here. The start command for each host is in
+the `jarvis:run` skill's `references/hosts.md`, "Starting Jarvis"
+(`../../run/references/hosts.md` from here). Read it there, then add:
 
-On Superset, with their project id
-  from `superset projects list` filled in:
+- Superset: fill in the user's project id from `superset projects list`. In
+  the desktop app, open the project's shared-checkout workspace instead and
+  launch Claude Code on **claude-opus-5-5** / **high** with the same first
+  message.
+- tmux: already inside it, run just the `claude …` command (the headless one)
+  in the current pane. Workers open as windows in that session (`prefix + w`
+  lists them), and spawn's launch script gives Codex, OpenCode and agy workers
+  turn events there (a wrapper or plugin) without touching their config.
+- Ultron: Ultron's own Jarvis kit is a separate plugin; the command starts the
+  jarvis one. Then talk to it in the Ultron app, or `ultron chat send <id>
+  --text …`.
+- Headless: no tmux, and nothing can type into Jarvis's session, so the
+  watcher can't wake it. Tell the user once: when they come back, Jarvis runs
+  `handoffs/bin/jarvis status`, which shows the watcher's alerts, and clears
+  them with `jarvis watch --ack <token>`.
 
-```bash
-superset ws create --project <projectId> --name main --checkout local --local \
-  --agent claude --model claude-opus-5-5 --effort high \
-  --prompt "You are Jarvis. Use the jarvis:run skill: read handoffs/JARVIS.md and handoffs/OPEN.md, run handoffs/bin/jarvis start, then tell me what's open."
-```
-
-  In the desktop app: open the project's shared-checkout workspace and
-  launch Claude Code on **claude-opus-5-5** / **high** with that first
-  message. Anywhere else, from a plain terminal in the repo root:
-
-```bash
-tmux new-session -s jarvis \
-  "claude --model claude-opus-5-5 --effort high 'You are Jarvis. Use the jarvis:run skill: read handoffs/JARVIS.md and handoffs/OPEN.md, run handoffs/bin/jarvis start, then tell me what is open.'"
-```
-
-  If you are already inside tmux, run just this `claude` command in the
-  current pane:
-
-```bash
-claude --model claude-opus-5-5 --effort high 'You are Jarvis. Use the jarvis:run skill: read handoffs/JARVIS.md and handoffs/OPEN.md, run handoffs/bin/jarvis start, then tell me what is open.'
-```
-
-  Workers then open as windows in that tmux session (`prefix + w` lists
-  them). Spawn's launch script gives Codex, OpenCode and agy workers turn events
-  there (a wrapper or plugin), without touching their config. On Ultron, from the repo root (Ultron's own Jarvis kit is a
-  separate plugin; this starts the jarvis one):
-
-```bash
-ultron project add .
-ultron agent spawn --role jarvis --agent claude --model claude-opus-5-5 --effort high \
-  --permission-mode bypassPermissions --title jarvis \
-  --prompt "You are Jarvis. Use the jarvis:run skill: read handoffs/JARVIS.md and handoffs/OPEN.md, run handoffs/bin/jarvis start, then tell me what's open."
-```
-
-  Then talk to it in the Ultron app, or `ultron chat send <id> --text …`.
-  `bypassPermissions` because a chat Jarvis can't answer a permission
-  prompt. On any host Jarvis starts the watcher itself
-  (`handoffs/bin/jarvis watch --start`) when `jarvis status` says it isn't
-  running.
-
-  On **headless**, Jarvis runs wherever the user already works: a plain
-  terminal or an ADE, in the repo root, with no tmux:
-
-```bash
-claude --model claude-opus-5-5 --effort high 'You are Jarvis. Use the jarvis:run skill: read handoffs/JARVIS.md and handoffs/OPEN.md, run handoffs/bin/jarvis start, then tell me what is open.'
-```
-
-  Workers run in the background and nothing can type into Jarvis's
-  session, so the watcher can't wake it. Tell the user once: when they
-  come back, Jarvis runs `handoffs/bin/jarvis status`, which shows the
-  watcher's alerts, and clears them with `jarvis watch --ack <token>`.
+On every host Jarvis starts the watcher itself (`handoffs/bin/jarvis watch
+--start`) when `jarvis status` says it isn't running.
 
   **A non-Claude lead** (`JARVIS_LEAD_AGENT` set): no start command above.
   The user runs `handoffs/bin/jarvis lead` from the repo root in the tmux
@@ -153,8 +119,3 @@ claude --model claude-opus-5-5 --effort high 'You are Jarvis. Use the jarvis:run
   `jarvis:run` skill. For agy, give them the one-time `agy plugin import claude` or
   `agy plugin install <this plugin's folder>` line; don't run it. Codex may
   ask once for folder trust. Never edit their agy, Codex or OpenCode config.
-
-  Jarvis runs on `claude-opus-5-5` at `high`: in `eval/jarvis-model/` it
-  routed and reviewed as well as Fable at about a third of the cost. Workers
-  never run on Fable unless the user authorizes one brief with `jarvis fable
-  allow`. Mention it if the user asks about cost.

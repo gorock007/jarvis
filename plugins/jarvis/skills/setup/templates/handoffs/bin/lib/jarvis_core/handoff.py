@@ -1,6 +1,6 @@
 """A handoff (or brief) read as the bash modules read it: field() from lib/core.sh and the
-`## Files` list merge commits by, the same entries jarvis-verify.py's parse_files tests. `jarvis _core handoff
-files <path>` is lib/core.sh's listed_files (status counts claimed files with it)."""
+`## Files` list merge commits by, the same entries jarvis-verify.py's parse_files tests. lib/status.sh counts claimed
+files with `_core handoff files <path>`."""
 import re
 import sys
 
@@ -12,19 +12,13 @@ _STRIP = re.compile("^%s*[-*+]%s+" % (_SP, _SP))
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _CUT = re.compile("%s+(—|–|--|-|\\().*$" % _SP)  # a separator: "— what", "(created)"…
 _TAIL = re.compile("%s+$" % _SP)
-
-
-def _lines(path):
-    try:
-        return textio.read_lines(path)
-    except (FileNotFoundError, NotADirectoryError, IsADirectoryError, PermissionError):
-        return []
+_UNREAD = (FileNotFoundError, NotADirectoryError, IsADirectoryError, PermissionError)
 
 
 def field(key, path):
     """The value of the first "key:" line, blanks after the colon dropped; "" for none."""
     rx = re.compile("^%s:%s*" % (re.escape(key), _SP))
-    for line in _lines(path):
+    for line in textio.lines_or_empty(path, _UNREAD):
         m = rx.match(line)
         if m:
             return line[m.end():]
@@ -60,7 +54,7 @@ def listed_files(path):
     """The paths under "## Files": each "- ", "* " or "+ " item outside a fenced block, backticks gone, cut at a
     separator after blanks, trailing blanks dropped; the template's path/relative… line and blanks skipped."""
     out, on = [], False
-    for line in _unfenced(_lines(path)):
+    for line in _unfenced(textio.lines_or_empty(path, _UNREAD)):
         if line.startswith("## "):
             on = line.startswith("## Files")
             continue

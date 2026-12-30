@@ -45,26 +45,10 @@ rex_spawn() {
   for a in "$@"; do prompt="$prompt Read this attached file first: $a"; done
   mkdir -p "$STATE/launch" || return 1
   launch="$STATE/launch/$name.sh"
-  {
-    echo "# written by jarvis spawn; Rex runs it in the worker's tab"
-    echo "unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN JARVIS_GENERATION"
-    echo "cd $(tmux_sq "$ROOT") || exit 1"
-    echo "export JARVIS_AGENT=$(tmux_sq "$agent") JARVIS_MODEL=$(tmux_sq "$model") JARVIS_EFFORT=$(tmux_sq "$effort") JARVIS_PROMPT=$(tmux_sq "$prompt")"
-    # a worker's hooks write its events (jarvis hook event) under its brief, signed with
-    # its run: the stripped block id, which Rex gives the tab as $REX_BLOCK and spawn as the id
-    # shellcheck disable=SC2016
-    case "$agent" in claude|codex|opencode|agy) [ -n "${SPAWN_BRIEF:-}" ] \
-      && echo "export JARVIS_ROLE=worker JARVIS_BRIEF=$(tmux_sq "$SPAWN_BRIEF")" \
-      && echo 'export JARVIS_RUN="${REX_BLOCK#block:}"' ;; esac
-    tmux_event_lines "$agent"
-    tmux_fable_lines "$model"
-    tmux_launch_line "$agent"
-    echo "$cmd"
-    # shellcheck disable=SC2016
-    printf '%s\n' 's=$?; printf "\n[jarvis] %s exited (%s). Its tab stays open until jarvis merge or close.\n" "$JARVIS_AGENT" "$s"'
-    # OpenCode and agy have no session-end event a hook can rely on: their exit is the end
-    case "$agent" in opencode|agy) [ -n "${SPAWN_BRIEF:-}" ] && echo "$(tmux_sq "$ROOT/$BIN/jarvis") hook event ended </dev/null" ;; esac
-  } > "$launch" || return 1
+  # shellcheck disable=SC2016
+  tmux_launch_script "$agent" "$model" "$cmd" Rex tab '${REX_BLOCK#block:}' \
+    "export JARVIS_AGENT=$(tmux_sq "$agent") JARVIS_MODEL=$(tmux_sq "$model") JARVIS_EFFORT=$(tmux_sq "$effort") JARVIS_PROMPT=$(tmux_sq "$prompt")" \
+    > "$launch" || return 1
   # --shell=none --env PATH preserves Jarvis's exact PATH without a login shell reordering it,
   # while Rex still injects REX_BLOCK and prepends its own rex binary directory.
   out=$(rex_cli window new -s "$sess" "$name" -c "$ROOT" --focus=false --keep-open --shell=none --env PATH --json -- sh "$ROOT/$launch" 2>&1) \

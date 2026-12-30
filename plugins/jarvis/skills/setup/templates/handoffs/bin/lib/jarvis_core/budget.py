@@ -1,4 +1,4 @@
-"""Worker budgets (lib/budget.sh on the core): what a run has used, the watcher's ask and pause,
+"""Worker budgets: what a run has used, the watcher's ask and pause,
 spawn's respawn gate and `jarvis budget`, their files, messages and audit lines unchanged.
 
 Each worker gets a budget: working minutes (the watcher's ticks in which its screen changed, so
@@ -20,7 +20,7 @@ interrupt), never TERM or KILL.
 $STATE/budget/<run> holds what the watcher counted (key: value lines, as a run); <run>.json the
 transcripts' byte offsets and running totals, kept by cc_usage_audit.py --budget (run as a
 command, never imported), so each read takes only what was appended. `_core budget-op` serves
-the bash callers that remain (lib/budget.sh's wrappers)."""
+bash's callers (status, spawn and a headless resume)."""
 import json
 import os
 import re
@@ -395,6 +395,30 @@ def _ask(ctx, run, t, over):
     runs._set(ctx, run, "budget", "%s %s %d" % (over.split(":", 1)[0], over.split(": ", 1)[-1], t), "budget_asked", str(t))
 
 
+def _gate(ctx, run, t):
+    """Both ticks' ask-once and grace gate, on what they just recorded. None: nothing to do. The limit
+    reached: ask now (recorded as asked at t). "": the grace after the ask passed with no handoff."""
+    rs = runs.store(ctx)
+    brief, asked = rs.get(run, "brief"), rs.get(run, "budget_asked")
+    if not asked:
+        # one that has handed off (done or partial) since it was spawned is finished
+        if budget_handoff(ctx, brief, _num(rs.get(run, "spawned")), False):
+            return None
+        measure(ctx, run)
+        over = reached(*usage(ctx, run))
+        if not over:
+            return None
+        _ask(ctx, run, t, over)
+        return over
+    if rs.get(run, "paused") + rs.get(run, "pause_failed"):
+        return None
+    if t - _num(asked) < ctx.config.int("JARVIS_BUDGET_GRACE_MIN") * 60:
+        return None
+    if budget_handoff(ctx, brief, _num(asked)):
+        return None
+    return ""
+
+
 def budget_tick(ctx, br, run, screen):
     """Each tick, per running worker (screen = the bottom of its screen, None for none): counts
     working time, then asks once, then pauses once. Returns its events for Jarvis, " worker …;" each."""
@@ -406,31 +430,17 @@ def budget_tick(ctx, br, run, screen):
     screen = (screen or "").rstrip("\n")  # as bash's $(…) held it
     if screen:
         record_screen(ctx, run, str(cksum.crc(screen)))
-    t, brief = caps.now(), rs.get(run, "brief")
-    sp = _num(rs.get(run, "spawned"))
-    asked = rs.get(run, "budget_asked")
-    who = runs.short(run)
-    if not asked:
-        # one that has handed off (done or partial) since it was spawned is finished
-        if budget_handoff(ctx, brief, sp, False):
-            return ""
-        measure(ctx, run)
-        over = reached(*usage(ctx, run))
-        if not over:
-            return ""
-        _ask(ctx, run, t, over)
+    t, who = caps.now(), runs.short(run)
+    over = _gate(ctx, run, t)
+    if over is None:
+        return ""
+    if over:
         kind = over.split(":", 1)[0]
         msg = ("[jarvis] Budget reached (%s). Stop the current approach now. Write your handoff with status: partial — "
                "what's done, what's left, what you tried that failed and why — then stop." % over)
         if br.host("send", run, msg)[0] == 0:
             return " worker %s hit its %s budget — asked for a partial handoff;" % (who, kind)
         return " worker %s hit its %s budget, and the ask couldn't be typed into its terminal — read it;" % (who, kind)
-    if rs.get(run, "paused") + rs.get(run, "pause_failed"):
-        return ""
-    if t - _num(asked) < ctx.config.int("JARVIS_BUDGET_GRACE_MIN") * 60:
-        return ""
-    if budget_handoff(ctx, brief, _num(asked)):
-        return ""
     # still working: its screen changed within the last two ticks
     if t - _num(bud(ctx).get(run, "changed")) > 2 * _watch_sec(ctx):
         return ""
@@ -464,31 +474,17 @@ def budget_tick_headless(ctx, run):
     if d is False:
         return ""
     record_headless(ctx, run, d)
-    rs = runs.store(ctx)
-    t, brief = caps.now(), rs.get(run, "brief")
-    sp = _num(rs.get(run, "spawned"))
-    asked = rs.get(run, "budget_asked")
-    who = runs.short(run)
-    if not asked:
-        if budget_handoff(ctx, brief, sp, False):
-            return ""
-        measure(ctx, run)
-        over = reached(*usage(ctx, run))
-        if not over:
-            return ""
-        _ask(ctx, run, t, over)
+    t, who = caps.now(), runs.short(run)
+    over = _gate(ctx, run, t)
+    if over is None:
+        return ""
+    if over:
         kind = over.split(":", 1)[0]
         if _alive(d):
             return (" worker %s hit its %s budget mid-turn; the ask for a partial handoff couldn't be delivered (headless: a "
                     "running turn takes no message) — it is interrupted after %s min without a handoff;"
                     % (who, kind, ctx.config.raw("JARVIS_BUDGET_GRACE_MIN", "")))
         return " worker %s hit its %s budget with its turn over; no new turn is started for the ask — read its log;" % (who, kind)
-    if rs.get(run, "paused") + rs.get(run, "pause_failed"):
-        return ""
-    if t - _num(asked) < ctx.config.int("JARVIS_BUDGET_GRACE_MIN") * 60:
-        return ""
-    if budget_handoff(ctx, brief, _num(asked)):
-        return ""
     if not _alive(d):
         return ""
     rc, out = runs.hl(ctx, "interrupt", "--run=" + run)
@@ -581,7 +577,7 @@ def cmd_budget(ctx, args):
 
 
 def cmd_budget_op(ctx, args):
-    """_core budget-op <op> …: what lib/budget.sh's wrappers ask.
+    """_core budget-op <op> …: what bash's callers ask.
     line <run> | gate <brief> [after] [force 0|1] | check <run> (0 and "<which>: <used>/<limit>" when reached, else 1)"""
     op, a = (args[0] if args else ""), args[1:]
     arg = lambda i: a[i] if len(a) > i else ""  # noqa: E731

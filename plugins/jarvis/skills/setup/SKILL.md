@@ -244,7 +244,8 @@ Then:
   `references/inventory.md`, "Starting Jarvis" (Superset, plain terminal or
   tmux, Ultron, headless, or a non-Claude lead via `handoffs/bin/jarvis lead`).
   Jarvis runs on `claude-opus-5-5` at `high`; workers never run on Fable unless
-  the user authorizes one brief with `jarvis fable allow`. On every host Jarvis
+  the user authorizes one brief with `jarvis fable allow` (why Opus and not
+  Fable: the run skill's `references/routing-details.md`). On every host Jarvis
   starts the watcher itself (`handoffs/bin/jarvis watch --start`).
 - Offer to commit: `chore: add Jarvis workflow`. Commit only if the user
   says yes. In a Jarvis repo, git belongs to Jarvis.

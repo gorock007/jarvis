@@ -5,18 +5,12 @@ import re
 from jarvis_core import fsutil, textio
 
 _SESSION = re.compile(r"Jarvis session:[ \t\n\r\v\f]*")  # sed's [[:space:]]*
-
-
-def _lines(path):
-    try:
-        return textio.read_lines(path)
-    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
-        return []
+_ABSENT = (FileNotFoundError, NotADirectoryError, IsADirectoryError)  # an unreadable OPEN.md raises: caps counts it
 
 
 def _session_word(path):
     """awk '{print $1}' of the first "Jarvis session:" line, after the label; None when there's no such line."""
-    for line in _lines(path):
+    for line in textio.lines_or_empty(path, _ABSENT):
         m = _SESSION.match(line)
         if m:
             w = textio.words(line[m.end():])
@@ -40,7 +34,7 @@ def jarvis_external(path):
 def running_lines(path):
     """The "- " items under "## Running workers"."""
     out, on = [], False
-    for line in _lines(path):
+    for line in textio.lines_or_empty(path, _ABSENT):
         if line.startswith("## "):
             on = line.startswith("## Running workers")
             continue
@@ -54,7 +48,7 @@ def drop(path, needle):
     False when there is no file to rewrite (nothing changed), as open_drop's failed awk."""
     try:
         lines = textio.read_lines(path)
-    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+    except _ABSENT:
         return False
     keep = [line for line in lines if not (needle and line.startswith("- ") and needle in line)]
     fsutil.rewrite(path, textio.join_lines(keep))

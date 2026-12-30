@@ -547,8 +547,6 @@ EOF
       s=$(u_stage "$rel"); cp -p "$T/$rel" "$s" && fill "$s" || die "can't stage $rel"
     else
       case "$f" in
-        TEMPLATE.md)
-          cmp -s "$T/$rel" "$rel" || u_hand "$rel differs from the plugin's template (jarvis:setup sections 7–9 changed it): merge in what's new, keeping your own lines — diff $rel $T/$rel" ;;
         briefs/TEMPLATE.md)   # its brief-template block kept current; one without markers wrapped only when it is the template's text
           s=$(u_stage "$rel"); rc=0; u_block "$s" "$rel" brief-template || rc=$?
           if [ $rc = 3 ]; then

@@ -126,7 +126,7 @@ cmd_status() {
 
   # every active Claude session on the machine, from Claude Code's session records
   cap_counts
-  printf 'claude sessions: %s\n' "$(cap_summary)"
+  printf 'claude sessions: %s\n' "${CAP_SUMMARY:-}"
   lead_status
   status_jarvis_terminal
   fable_status
@@ -139,7 +139,7 @@ cmd_status() {
     [ -n "$brief" ] && ho=$(grep -l "^brief:[^A-Za-z0-9_]*$brief" "$H"/*.md 2>/dev/null | head -n 1)
     printf '  %s %s %s' "$(short "$id")" "$(printf '%s' "$line" | awk -F' · ' '{print $2}')" "$(basename "${brief:-?}" .md)"
     if [ -n "$ho" ]; then printf '  → %s (%s)\n' "$ho" "$(field status "$ho")"; else echo; fi
-    run_ok "$id" && [ -f "$RUNS/$id" ] && printf '      budget: %s\n' "$(budget_line "$id")"
+    run_ok "$id" && [ -f "$RUNS/$id" ] && printf '      budget: %s\n' "$(core_py budget-op line "$id")"
     if hl_is "$id"; then status_headless "$id"; continue; fi   # its own summary: no screen to triage
     [ -n "$id" ] && [ -z "$ho" ] && ids="$ids $id"
   done <<EOF
@@ -166,7 +166,7 @@ EOF
   for ho in "$H"/*.md; do
     [ -f "$ho" ] || continue
     case "$(basename "$ho")" in OPEN.md|OPEN.*.md|OPEN-*.md|TEMPLATE.md|JARVIS.md|LESSONS.md|NOTES.md) continue ;; esac
-    claimed=$((claimed + $(listed_files "$ho" | wc -l)))
+    claimed=$((claimed + $(core_py handoff files "$ho" | wc -l)))
     # shellcheck disable=SC2016 # the backticks are literal: a brief field may be `quoted`
     brief=$(field brief "$ho" | sed -e 's/^[^A-Za-z0-9_]*//' -e 's/[`[:space:]].*//')
     running_lines | grep -q "${brief:-@@none@@}" && continue
@@ -183,7 +183,7 @@ EOF
   printf '%s: %s question(s) for the user · %s to-do · %s KB\n' "${OPEN##*/}" "$q" "$n" "$(( (sz + 512) / 1024 ))"
   open_checks "$sz"
   lessons_hint
-  models_status_line
+  core_py models status-line
   watch_running || echo "watcher: not running — start it: handoffs/bin/jarvis watch --start"
   cmd_leftovers --quiet
   core_py machine status || :  # machine load over JARVIS_LOAD_WARN, leftover selftest tmux servers: lib/jarvis_core/machine.py
@@ -280,7 +280,7 @@ lead_status() {
 }
 
 # jarvis lead [--print] [--force] [--detach] [--primary | --recover]: Jarvis on its lead agent, in this
-# terminal, launched as JARVIS_AGENT_<cli> launches a worker, through its row's PREPARE
+# terminal, launched as JARVIS_AGENT_<cli> launches a worker, through lead_prepare_<agent>
 # (lib/lead.sh): Jarvis's own hooks, which name this launch's generation, and the start prompt
 # that tells it it is Jarvis. --print writes a preview of the launch (handoffs/.jarvis/launch/
 # lead/preview, never the running one's files) and shows it; --force skips only the check that
@@ -342,7 +342,7 @@ cmd_lead() {
   [ "$a" != none ] || die "the last handover failed and no lead owns this checkout: jarvis handover --status shows it; jarvis handover --retry <id> or jarvis lead --primary"
   [ $primary = 0 ] || lead_managed "$a" || [ ! -e "$STATE/lead-owner.json" ] || die "jarvis lead --primary: $a doesn't run managed (agy and claude do)"
   [ $detach = 0 ] || lead_managed "$a" || die "jarvis lead --detach: $a doesn't run managed (agy and claude do)"
-  cli=$(lead_attr CLI "$a"); m=$(lead_model); e=$(lead_effort)
+  cli=$a; m=$(lead_model); e=$(lead_effort)
   if lead_managed "$a"; then
     [ -n "$m" ] || m=$(lead_attr DEFAULT_MODEL "$a")
     [ -n "$e" ] || e=$(lead_attr DEFAULT_EFFORT "$a")
@@ -400,12 +400,12 @@ cmd_lead() {
     printf 'prompt: %s\n' "$prompt"
     return 0
   fi
-  # a subshell: a PREPARE that fails (it says why) leaves no launch script behind
+  # a subshell: a lead_prepare_<agent> that fails (it says why) leaves no launch script behind
   (
     echo "# written by jarvis lead: Jarvis on $a, in the terminal that ran it"
     echo "unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN"
     echo "export JARVIS_ROLE=lead JARVIS_LEAD_LAUNCHED_AGENT=$a"
-    "$(lead_attr PREPARE)" "$ROOT/$d" "$gen" "$(tmux_sq "$ROOT/$BIN/jarvis")" || exit 1
+    "lead_prepare_$a" "$ROOT/$d" "$gen" "$(tmux_sq "$ROOT/$BIN/jarvis")" || exit 1
     echo "$cmd"
   ) > "$launch.$$" && mv "$launch.$$" "$launch" || { rm -f "$launch.$$"; die "can't write the launch for $a ($launch)"; }
   if [ $print = 1 ]; then
