@@ -139,7 +139,7 @@ cmd_status() {
     [ -n "$brief" ] && ho=$(grep -l "^brief:[^A-Za-z0-9_]*$brief" "$H"/*.md 2>/dev/null | head -n 1)
     printf '  %s %s %s' "$(short "$id")" "$(printf '%s' "$line" | awk -F' · ' '{print $2}')" "$(basename "${brief:-?}" .md)"
     if [ -n "$ho" ]; then printf '  → %s (%s)\n' "$ho" "$(field status "$ho")"; else echo; fi
-    run_ok "$id" && [ -f "$RUNS/$id" ] && printf '      budget: %s\n' "$(budget_line "$id")"
+    run_ok "$id" && [ -f "$RUNS/$id" ] && printf '      budget: %s\n' "$(core_py budget-op line "$id")"
     if hl_is "$id"; then status_headless "$id"; continue; fi   # its own summary: no screen to triage
     [ -n "$id" ] && [ -z "$ho" ] && ids="$ids $id"
   done <<EOF
@@ -166,7 +166,7 @@ EOF
   for ho in "$H"/*.md; do
     [ -f "$ho" ] || continue
     case "$(basename "$ho")" in OPEN.md|OPEN.*.md|OPEN-*.md|TEMPLATE.md|JARVIS.md|LESSONS.md|NOTES.md) continue ;; esac
-    claimed=$((claimed + $(listed_files "$ho" | wc -l)))
+    claimed=$((claimed + $(core_py handoff files "$ho" | wc -l)))
     # shellcheck disable=SC2016 # the backticks are literal: a brief field may be `quoted`
     brief=$(field brief "$ho" | sed -e 's/^[^A-Za-z0-9_]*//' -e 's/[`[:space:]].*//')
     running_lines | grep -q "${brief:-@@none@@}" && continue
@@ -183,7 +183,7 @@ EOF
   printf '%s: %s question(s) for the user · %s to-do · %s KB\n' "${OPEN##*/}" "$q" "$n" "$(( (sz + 512) / 1024 ))"
   open_checks "$sz"
   lessons_hint
-  models_status_line
+  core_py models status-line
   watch_running || echo "watcher: not running — start it: handoffs/bin/jarvis watch --start"
   cmd_leftovers --quiet
   core_py machine status || :  # machine load over JARVIS_LOAD_WARN, leftover selftest tmux servers: lib/jarvis_core/machine.py

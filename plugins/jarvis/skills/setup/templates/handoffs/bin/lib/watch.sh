@@ -163,5 +163,3 @@ pending_get() { rec_get "$PENDING" "$1"; } # $1 = key
 pending_token() { # the batch as it stands: its revision, which `watch --ack` must name
   printf '%s|%s' "$(pending_get opened)" "$(pending_get events)" | cksum | awk '{print $1}'
 }
-
-cmd_watch() { core_exec watch "$@"; } # lib/jarvis_core/watch.py

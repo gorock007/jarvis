@@ -2777,7 +2777,8 @@ class CapsBinTest(CapsBase):
         # a failed count leaves the globals alone and returns its code
         out = bash_fn('core_py() { return 3; }; CAP_G=keep; cap_counts; echo "rc=$? $CAP_G"').stdout.decode()
         self.assertEqual(out, "rc=3 keep\n")
-        out = bash_fn('core_py() { printf "%s|" "$@"; return 7; }; cap_claim opus 0 "b c" e; echo " rc=$?"').stdout.decode()
+        # without perl's lease spawn_claim asks the core itself, and passes its status on
+        out = bash_fn('. "$L/spawn.sh"; have() { return 1; }; core_py() { printf "%s|" "$@"; return 7; }; spawn_claim opus 0 "b c" e; echo " rc=$?"').stdout.decode()
         self.assertEqual(out, "claim|opus|0|b c|e| rc=7\n")
 
 
@@ -5090,7 +5091,7 @@ class WatchBinTest(Temp):
         self.assertEqual(self.jarvis("_bridge", "watch-patterns").stdout.decode().split("\0")[3], "1")
 
     def test_budget_through_bin(self):
-        """jarvis budget → core_exec budget, and lib/budget.sh's wrappers → core_py budget-op."""
+        """jarvis budget → core_exec budget, and bash's callers → _core budget-op."""
         p = self.jarvis("budget", "nosuch")
         self.assertEqual((p.returncode, p.stderr), (1, b"jarvis: no run nosuch in handoffs/.jarvis/runs\n"))
         st = os.path.join(self.repo, "handoffs/.jarvis")

@@ -432,7 +432,7 @@ class Telemetry(unittest.TestCase):
         fixture = self.root / 'fixture'
         (fixture / 'lib').mkdir(parents=True)
         shutil.copyfile(BIN / 'jarvis', fixture / 'jarvis')
-        for name in ('defaults core hosts host-superset host-ultron host-tmux host-rex host-headless lead band status spawn leftovers runs merge doctor budget watch fable hooks usage lock').split():
+        for name in ('defaults core hosts host-superset host-ultron host-tmux host-rex host-headless lead band status spawn leftovers runs merge doctor watch fable hooks usage lock').split():
             (fixture / 'lib' / (name + '.sh')).write_text('')
         shutil.copyfile(BIN / 'lib/telemetry.sh', fixture / 'lib/telemetry.sh')
         (fixture / 'lib/core.sh').write_text('host_pick() { :; }\nlead_eff_init() { :; }\n')

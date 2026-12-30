@@ -578,7 +578,7 @@ def cmd_models(ctx, args):
         return accept(ctx, rest)
     if sub == "ignore":
         return ignore(ctx, rest)
-    if sub == "status-line":  # lib/status.sh's models_status_line
+    if sub == "status-line":  # jarvis status (lib/status.sh)
         if rest:
             raise Die("usage: jarvis models status-line", 2)
         return status_line(ctx)

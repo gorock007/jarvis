@@ -1,6 +1,6 @@
 """A handoff (or brief) read as the bash modules read it: field() from lib/core.sh and the
-`## Files` list merge commits by, the same entries jarvis-verify.py's parse_files tests. `jarvis _core handoff
-files <path>` is lib/core.sh's listed_files (status counts claimed files with it)."""
+`## Files` list merge commits by, the same entries jarvis-verify.py's parse_files tests. lib/status.sh counts claimed
+files with `_core handoff files <path>`."""
 import re
 import sys
 

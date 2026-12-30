@@ -96,7 +96,7 @@ sections_for() {
     "$t"/handoffs/bin/lib/event-hook.sh)
       only_suites selftest-events.sh selftest-core.sh fabletest.sh headlesstest.sh lead_handover_test.py selftest-leads.sh selftest-rex.sh selftest-team.sh telemetrytest.sh selftest-tmux.sh ;;
     "$t"/handoffs/bin/lib/spawn.sh)
-      only_suites budgettest.sh captest.sh headlesstest.sh telemetrytest.sh selftest-core.sh fabletest.sh selftest-overlap.sh selftest-tmux.sh selftest-leads.sh selftest-reap.sh selftest-rex.sh selftest-team.sh ;;
+      only_suites core_py_test.py budgettest.sh captest.sh headlesstest.sh telemetrytest.sh selftest-core.sh fabletest.sh selftest-overlap.sh selftest-tmux.sh selftest-leads.sh selftest-reap.sh selftest-rex.sh selftest-team.sh ;;
     "$t"/handoffs/bin/lib/lock.sh)
       only_suites locktest.sh verifytest.sh selftest-reap.sh selftest-overlap.sh fabletest.sh headlesstest.sh selftest-rex.sh budgettest.sh captest.sh selftest-core.sh selftest-leads.sh selftest-team.sh telemetrytest.sh selftest-tmux.sh ;;
     "$t"/handoffs/bin/lib/merge.sh)

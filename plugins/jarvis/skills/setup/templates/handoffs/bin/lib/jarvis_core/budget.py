@@ -1,4 +1,4 @@
-"""Worker budgets (lib/budget.sh on the core): what a run has used, the watcher's ask and pause,
+"""Worker budgets: what a run has used, the watcher's ask and pause,
 spawn's respawn gate and `jarvis budget`, their files, messages and audit lines unchanged.
 
 Each worker gets a budget: working minutes (the watcher's ticks in which its screen changed, so
@@ -20,7 +20,7 @@ interrupt), never TERM or KILL.
 $STATE/budget/<run> holds what the watcher counted (key: value lines, as a run); <run>.json the
 transcripts' byte offsets and running totals, kept by cc_usage_audit.py --budget (run as a
 command, never imported), so each read takes only what was appended. `_core budget-op` serves
-the bash callers that remain (lib/budget.sh's wrappers)."""
+bash's callers (status, spawn and a headless resume)."""
 import json
 import os
 import re
@@ -577,7 +577,7 @@ def cmd_budget(ctx, args):
 
 
 def cmd_budget_op(ctx, args):
-    """_core budget-op <op> …: what lib/budget.sh's wrappers ask.
+    """_core budget-op <op> …: what bash's callers ask.
     line <run> | gate <brief> [after] [force 0|1] | check <run> (0 and "<which>: <used>/<limit>" when reached, else 1)"""
     op, a = (args[0] if args else ""), args[1:]
     arg = lambda i: a[i] if len(a) > i else ""  # noqa: E731

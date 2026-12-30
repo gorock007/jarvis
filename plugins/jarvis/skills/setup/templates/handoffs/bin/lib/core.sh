@@ -53,15 +53,12 @@ $(core_py lead-projection 2>/dev/null | tr '\0' '\n')
 EOF
   case "$LEAD_EFF_AGENT" in agy|claude|none) ;; *) LEAD_EFF_AGENT=""; LEAD_EFF_MODEL=""; LEAD_EFF_EFFORT="" ;; esac
 }
-models_status_line() { core_py models status-line; } # status: lib/jarvis_core/models.py
-listed_files() { core_py handoff files "$1"; } # the paths under "## Files" in a handoff: lib/jarvis_core/handoff.py
 
 # ---------------------------------------------------------------- the Claude caps (lib/jarvis_core/caps.py)
 
 # Sets CAP_BAND, the effective caps CAP_G (machine) CAP_P (this checkout) CAP_O (Opus), each a
 # whole number or unlimited, the counts N_ALL N_HERE N_OPUS, and CAP_SUMMARY, the line that says them.
 cap_counts() { local s; s=$(core_py caps counts --shell) || return $?; eval "$s"; }
-cap_claim() { core_py claim "$@"; } # spawn_claim's check without perl's lease
 
 # ---------------------------------------------------------------- OPEN.md
 
@@ -85,8 +82,10 @@ open_tmp() { # prints a new temp file beside OPEN, with OPEN's mode (mktemp's ow
   { [ ! -f "$OPEN" ] || cp -p "$OPEN" "$tmp"; } && printf '%s' "$tmp" || { rm -f "$tmp"; return 1; }
 }
 
-open_finish_rewrite() { # $1 = open_tmp's file, now holding the new text
-  local tmp=$1 rc=0
+open_rewrite() { # $@ = awk's -v settings and program: OPEN run through them; a failure leaves it as it was
+  local tmp rc=0
+  tmp=$(open_tmp) || return 1
+  if ! awk "$@" "$OPEN" > "$tmp"; then rm -f "$tmp"; return 1; fi
   if [ -L "$OPEN" ]; then cat "$tmp" > "$OPEN" || rc=$?   # a link stays one: its target is written in place
   elif [ -e "$OPEN" ] && [ ! -w "$OPEN" ]; then echo "$OPEN is read-only" >&2; rc=1   # a rename wouldn't ask
   else mv -f "$tmp" "$OPEN" || rc=$?; fi
@@ -95,30 +94,15 @@ open_finish_rewrite() { # $1 = open_tmp's file, now holding the new text
 }
 
 open_add_running() { # $1 = line
-  local tmp; tmp=$(open_tmp) || return 1
-  if awk -v line="$1" '{print} /^## Running workers/ && !done {print line; done=1}' "$OPEN" > "$tmp"; then
-    open_finish_rewrite "$tmp"
-  else
-    rm -f "$tmp"; return 1
-  fi
+  open_rewrite -v line="$1" '{print} /^## Running workers/ && !done {print line; done=1}'
 }
 
 open_drop() { # drop list items that mention $1
-  local tmp; tmp=$(open_tmp) || return 1
-  if awk -v k="$1" '!(/^- / && index($0, k))' "$OPEN" > "$tmp"; then
-    open_finish_rewrite "$tmp"
-  else
-    rm -f "$tmp"; return 1
-  fi
+  open_rewrite -v k="$1" '!(/^- / && index($0, k))'
 }
 
 open_set() { # $1 = "Jarvis session" | "Usage band", $2 = value
-  local tmp; tmp=$(open_tmp) || return 1
-  if awk -v k="$1" -v v="$2" 'index($0, k ":") == 1 {print k ": " v; next} {print}' "$OPEN" > "$tmp"; then
-    open_finish_rewrite "$tmp"
-  else
-    rm -f "$tmp"; return 1
-  fi
+  open_rewrite -v k="$1" -v v="$2" 'index($0, k ":") == 1 {print k ": " v; next} {print}'
 }
 
 field() { # $1 = key, $2 = file: "key: value" from a brief header or handoff
