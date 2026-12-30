@@ -31,12 +31,11 @@ import os
 import re
 import secrets
 import shutil
-import stat
 import subprocess
 import sys
 import time
 
-from jarvis_core import Die, bridge, caps, context, lead_quota, lead_state, lead_supervisor, procs, textio, watch_pending
+from jarvis_core import Die, bridge, caps, context, lead_quota, lead_state, lead_supervisor, locks, procs, textio, watch_pending
 
 OK, REFUSED, USAGE, BUSY = 0, 1, 2, 75
 HEADINGS = ("Current objective", "User decisions and authorization", "Work completed and evidence",
@@ -338,18 +337,11 @@ def read_body(ctx, path):
     if os.path.realpath(os.path.dirname(os.path.abspath(p))) != os.path.dirname(real):
         raise Die("--body %s goes through a symlink" % path, USAGE)
     try:
-        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except OSError as e:
-        raise Die("--body %s: %s" % (path, e.strerror), USAGE)
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
-            raise Die("--body %s is not a regular file of this user" % path, USAGE)
-        data = os.read(fd, MAX + 1)
-    finally:
-        os.close(fd)
-    if len(data) > MAX:
-        raise Die("--body %s is over %d bytes" % (path, MAX), USAGE)
+        data = lead_state._read_capped(p, MAX)
+    except lead_state.StateError as e:
+        raise Die("--body %s" % e, USAGE)
+    if data is None:
+        raise Die("--body %s: No such file or directory" % path, USAGE)
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
@@ -675,30 +667,17 @@ def recheck(ctx, rid):
     return {"eligible": held is None, "reason": held or "ok"}
 
 
-class LeadLock:
+@contextlib.contextmanager
+def lead_lock(state):
     """bash's lead.lock (a directory), as lead.sh's lead_lock takes it: what hooks hold while
     they write lead.state, lead.stamp and lead-limit."""
-
-    def __init__(self, state):
-        self.path = os.path.join(state, "lead.lock")
-
-    def __enter__(self):
-        for _ in range(50):
-            try:
-                os.mkdir(self.path)
-                return self
-            except FileExistsError:
-                time.sleep(0.1)
-        with contextlib.suppress(OSError):
-            if time.time() - os.stat(self.path).st_mtime >= 30:
-                os.rmdir(self.path)
-                os.mkdir(self.path)
-                return self
-        raise Die("can't lock %s (a hook holding it?)" % self.path, BUSY)
-
-    def __exit__(self, *exc):
-        with contextlib.suppress(OSError):
-            os.rmdir(self.path)
+    lock = locks.MkdirLock(os.path.join(state, "lead.lock"), 30)
+    if not lock.acquire():
+        raise Die("can't lock %s (a hook holding it?)" % lock.path, BUSY)
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 @contextlib.contextmanager
@@ -749,7 +728,7 @@ def bind(ctx, gen, agent, rid):
     elif rid:
         opened = read_open(ctx)
         gathered = (opened, pending_alerts(ctx), _git_names(ctx))
-    with LeadLock(ctx.state), owner_lock(ctx):
+    with lead_lock(ctx.state), owner_lock(ctx):
         now = bind_check(ctx, load(ctx), boot, gen, agent, rid, d)
         if rid and now["request"]["ready"] != req["ready"]:
             raise Die("handover %s changed while its launch was prepared: nothing starts" % rid, REFUSED)

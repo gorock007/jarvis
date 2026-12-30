@@ -37,7 +37,7 @@ MAIN = LIB / "jarvis_core/__main__.py"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(LIB))
 
-from jarvis_core import Die, bridge, budget, caps, cksum, context, fsutil, gitio, handoff, lead_state, locks, logs, merge, models, openmd, procs, prompt_guard, records, runs, textio, watch, watch_pending  # noqa: E402
+from jarvis_core import Die, bridge, budget, caps, cksum, context, fsutil, gitio, handoff, lead_state, lead_supervisor, locks, logs, merge, models, openmd, procs, prompt_guard, records, runs, textio, watch, watch_pending  # noqa: E402
 
 # this machine's real load and leftover selftest servers stay out of the watcher's ticks (eval/machine_test.py covers them)
 watch.machine.watch_events = lambda *a, **k: []
@@ -1703,6 +1703,16 @@ class RunsTest(RunsBase):
         with self.assertRaises(Die) as e:
             runs.run_resolve(self.ctx, "term-a")
         self.assertEqual(e.exception.msg, "term-a starts 3 runs: term-ab term-abc1 term-abc2; give more of the id")
+
+    def test_protected_pids(self):
+        """The running workers' processes, which a managed lead never signals; None when a record can't be read."""
+        self.rec("r1", "run: r1\nstate: running\n")
+        self.rec("r2", "run: r2\nstate: closed\n")
+        procs_of = {"r1": [("41", "s", "sid", "-")], "r2": [("42", "s", "sid", "-")]}
+        with unittest.mock.patch.object(runs, "agent_procs", side_effect=lambda ctx, r: procs_of[r]):
+            self.assertEqual(lead_supervisor.protected_pids(self.ctx), {41})
+            with unittest.mock.patch.object(textio, "read_lines", side_effect=PermissionError(13, "denied")):
+                self.assertIsNone(lead_supervisor.protected_pids(self.ctx))
 
     def test_brief_of_session_reads_either_claude_folder(self):
         proj = re.sub(r"[^A-Za-z0-9]", "-", self.root)

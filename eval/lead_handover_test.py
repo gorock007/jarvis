@@ -2188,6 +2188,8 @@ class ExecTest(CliTemp):
         self.assertEqual(self.handover(lead, "--exec", rid, "--body", "handoffs/.jarvis/link.md")[0], 2, "a symlink")
         self.body("x" * (lead_cli.MAX + 1))
         self.assertEqual(self.handover(lead, "--exec", rid, "--body", "handoffs/.jarvis/" + lead_cli.BODY)[0], 2, "oversize")
+        os.mkfifo(os.path.join(self.state, "fifo.md"))
+        self.assertEqual(self.handover(lead, "--exec", rid, "--body", "handoffs/.jarvis/fifo.md")[0], 2, "not a regular file")
         self.assertIsNone(lead_state.load(self.state)["request"]["ready"], "nothing published")
         self.assertEqual(self.handover(lead, "--exec", "z" * 32, "--body", "x")[0], 2)
 
@@ -2614,6 +2616,20 @@ class BindTest(CliTemp):
             os.rmdir(os.path.join(self.state, "lead.lock"))
             t.join(20)
         self.assertEqual(box["res"][0], 0, box["res"])
+
+    def test_lead_lock_takes_a_stale_lock_and_refuses_a_held_one(self):
+        lock = os.path.join(self.state, "lead.lock")
+        os.mkdir(lock)
+        with unittest.mock.patch("time.sleep"):
+            with self.assertRaises(Die) as e:
+                with lead_cli.lead_lock(self.state):
+                    self.fail("held by someone else")
+            self.assertEqual(e.exception.code, lead_cli.BUSY)
+            self.assertTrue(os.path.isdir(lock), "their lock stays")
+            os.utime(lock, (time.time() - 31,) * 2)
+            with lead_cli.lead_lock(self.state):
+                self.assertTrue(os.path.isdir(lock))
+        self.assertFalse(os.path.exists(lock), "released")
 
     def test_old_support_folders_pruned_only_when_dead(self):
         lead_state.create(self.state, owner("agy", 9))

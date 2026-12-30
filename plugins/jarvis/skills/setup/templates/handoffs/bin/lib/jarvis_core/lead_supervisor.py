@@ -48,7 +48,7 @@ import termios
 import time
 import tty
 
-from jarvis_core import Die, bridge, lead_quota, lead_state, procs
+from jarvis_core import Die, bridge, lead_quota, lead_state, procs, textio
 
 TAIL_MAX = 256 * 1024          # the screen tail kept
 MSG_MAX = 128 * 1024           # one request or reply line
@@ -543,21 +543,13 @@ def protected_pids(ctx):
         out = set()
         for r in runs._files(st.dir):
             f = st.path(r)
-            if os.path.isfile(f) and "state: running" in _lines(f):
+            if os.path.isfile(f) and "state: running" in textio.read_lines(f):
                 for row in runs.agent_procs(ctx, r):
                     if row and str(row[0]).isdigit():
                         out.add(int(row[0]))
         return out
     except Exception:  # noqa: BLE001 - any failure here means unknown workers: fail closed
         return None
-
-
-def _lines(path):
-    try:
-        with open(path, "rb") as f:
-            return f.read(256 * 1024).decode("utf-8", "replace").split("\n")
-    except OSError:
-        return []
 
 
 # ---------------------------------------------------------------- the screen tail
