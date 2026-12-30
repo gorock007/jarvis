@@ -92,6 +92,10 @@ need jq
     (cd handoffs && bin/jarvis usage --days 1 >/dev/null 2>&1); check "usage runs by a relative path from another folder" $?
     ln -s "$PWD/handoffs/bin/jarvis" "$tmp/linked-jarvis"
     "$tmp/linked-jarvis" usage --days 1 >/dev/null 2>&1 && [ "$("$tmp/linked-jarvis" lock docker -- echo ran 2>/dev/null)" = ran ]; check "…and through a symlink, as lock does" $?
+    # the bytes Ultron is given for each key: ? and * never as file names
+    ( JARVIS_LIB=handoffs/bin/lib; . "$JARVIS_LIB/hosts.sh"; . "$JARVIS_LIB/host-ultron.sh"
+      ultron_chat() { return 1; }; ult() { printf '%s' "$5" | od -An -tx1 | tr -d ' \n' >> "$tmp/ukeys"; echo >> "$tmp/ukeys"; }
+      ultron_send s --keys 'ctrl+j,ctrl+a,?,*' ); [ "$(tr '\n' ' ' < "$tmp/ukeys")" = "0a 01 3f 2a " ]; check "Ultron's keys: ctrl+j is a newline, ? and * themselves" $?
     $J band | grep -q '^amber .*on pace for 200%'; check "40% in the first hour is amber (pace)" $?
     echo "{\"five_hour\":{\"used_percentage\":30,\"resets_at\":$((now + 2 * 3600))},\"ts\":$now}" > "$JARVIS_HOME/usage.json"
     $J band | grep -q '^green'; check "30% three hours in is green" $?

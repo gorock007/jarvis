@@ -51,12 +51,13 @@ ultron_send() {
   if [ "${2:-}" = --keys ]; then
     ultron_chat "$id" && { echo "$id is a chat session: it takes text, not keys" >&2; return 1; }
     # term send types its text as is, so a key is the bytes a terminal sends for it
-    for k in $(printf '%s' "${3:-}" | tr ',' ' '); do
+    keys_of "${3:-}"
+    for k in ${KEYS[@]+"${KEYS[@]}"}; do
       case "$k" in
         enter) ult term send "$id" --text "" --json >/dev/null || return 1; continue ;;
         esc|escape) b=$'\e' ;; tab) b=$'\t' ;; shift+tab) b=$'\e[Z' ;; space) b=" " ;; backspace) b=$'\x7f' ;;
         up) b=$'\e[A' ;; down) b=$'\e[B' ;; right) b=$'\e[C' ;; left) b=$'\e[D' ;;
-        ctrl+[a-z]) b=$(printf "\\$(printf '%03o' $(( $(printf '%d' "'${k#ctrl+}") - 96 )))") ;;
+        ctrl+[a-z]) b=$(printf "\\$(printf '%03o' $(( $(printf '%d' "'${k#ctrl+}") - 96 )))x"); b=${b%x} ;;   # the x keeps ctrl+j's newline
         alt+?) b=$'\e'"${k#alt+}" ;;
         ?) b=$k ;;
         *) echo "ultron: no key '$k'" >&2; return 1 ;;

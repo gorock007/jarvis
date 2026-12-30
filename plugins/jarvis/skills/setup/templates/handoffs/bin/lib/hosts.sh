@@ -60,6 +60,14 @@ send_split() { # $1 = text
   SEND_PIECES[${#SEND_PIECES[@]}]=$t
 }
 
+keys_of() { # $1 = "enter,ctrl+c,a": its keys in KEYS; no glob, so ? and * are themselves
+  local k
+  KEYS=()
+  while IFS= read -r k; do [ -z "$k" ] || KEYS+=("$k"); done <<EOF
+$(printf '%s' "$1" | tr ', ' '\n\n')
+EOF
+}
+
 # send_typed <text> <command…>: runs the command with each piece as its last argument, 0.1 s
 # apart, then waits 0.5 s so a TUI takes the text as typed before the caller's Enter. A piece
 # that fails stops it at once: 1 when it was the first (nothing went in), else 74 (part of the

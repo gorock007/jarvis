@@ -111,7 +111,8 @@ rex_send() {
   local bid k
   bid=$(rex_block "$1")
   if [ "${2:-}" = --keys ]; then
-    for k in $(printf '%s' "${3:-}" | tr ',' ' '); do
+    keys_of "${3:-}"
+    for k in ${KEYS[@]+"${KEYS[@]}"}; do
       case "$k" in
         enter|esc|escape|tab|shift+tab|space|up|down|left|right|backspace|ctrl+?|alt+*|f[0-9]|f1[0-2])
           rex_cli send-key -b "$bid" "$k" >/dev/null || return 1 ;;
