@@ -68,6 +68,12 @@ class PartestTest(unittest.TestCase):
             pids = {x for x in out.splitlines() if x.startswith("in ")}
             self.assertEqual(len(pids) > 1, at_once, out)
 
+    def test_zz_classes_wait_for_all_the_others(self):
+        rc, out = self.go("class A(unittest.TestCase):\n    def test_a(self):\n        time.sleep(0.5)\n        open('left', 'w').close()\n"
+                          "class ZZLast(unittest.TestCase):\n    def test_z(self): self.assertTrue(os.path.exists('left'))\n", "-j", "2")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Ran 2 tests", out)
+
     def test_a_name_goes_to_unittest(self):
         rc, out = self.go("class T(unittest.TestCase):\n    def test_a(self): pass\n    def test_b(self): self.fail()\n", "T.test_a", "-v")
         self.assertEqual(rc, 0, out)

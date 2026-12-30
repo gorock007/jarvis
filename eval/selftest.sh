@@ -524,7 +524,7 @@ print_child() {
   echo "${child_names[$i]}"
   if [ "${child_scripts[$i]%.py}" != "${child_scripts[$i]}" ]; then  # a python unittest suite: its own summary
     tail -n 3 "$tmp/${child_stems[$i]}.out" | sed 's/^/  /'
-    [ "$rc" = 0 ] && grep -qx 'OK' "$tmp/${child_stems[$i]}.out"; check "python3 -I -B eval/${child_scripts[$i]} passes" $?
+    [ "$rc" = 0 ] && grep -Eqx 'OK( \(skipped=[0-9]+\))?' "$tmp/${child_stems[$i]}.out"; check "python3 -I -B eval/${child_scripts[$i]} passes" $?
     [ "$rc" = 0 ] || sed -n '/^=====*$/,$p' "$tmp/${child_stems[$i]}.out" | head -n 200 | sed 's/^/    /'
   else
     cat "$tmp/${child_stems[$i]}.out"
