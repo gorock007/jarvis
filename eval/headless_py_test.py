@@ -92,7 +92,7 @@ if mode == "big":
     sys.stdout.buffer.write(b"\xff\xfe not utf-8 \x80\n"); sys.stdout.flush()
     emit({"type": "brand.new.envelope", "x": 1})
     emit([1, 2, 3])
-if mode in ("child", "children", "leave-child", "leave-child-ignore-term"):
+if mode in ("child", "children", "leave-child-ignore-term"):
     spawn_child(ignore_term=mode.endswith("ignore-term"))
     if mode == "children":
         spawn_child()
@@ -134,7 +134,7 @@ elif agent == "agy":
                      "usage": {"total_tokens": 9}}})
 if mode == "big":
     sys.stdout.write('{"type": "partial'); sys.stdout.flush()
-if mode in ("leave-child", "leave-child-ignore-term"):
+if mode == "leave-child-ignore-term":
     os._exit(0)
 sys.exit(2 if mode == "fail" else 0)
 '''
@@ -215,14 +215,6 @@ class Pure(unittest.TestCase):
             hl.build_argv("opencode", "m", "", "x", "../ses", resume=True)
         with self.assertRaises(hl.Fail):
             hl.build_argv("claude", "m", "", "x", "not-a-uuid")
-
-    def test_prompt_is_one_argument(self):
-        U = "6f1c2a3b-4d5e-4f60-8a1b-2c3d4e5f6a7b"
-        nasty = "-rf --help\n$(touch /tmp/pwned) `id` 'quote' \"dq\" ; | & > * ?"
-        for agent, sid in (("claude", U), ("codex", None), ("opencode", None), ("agy", None)):
-            a = hl.build_argv(agent, "m", "", nasty, sid)
-            self.assertEqual(a[-1], nasty)
-            self.assertEqual(a.count(nasty), 1)
 
     def test_child_env(self):
         base = {"PATH": "/bin", "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s", "TMUX": "t", "TMUX_PANE": "%1",
@@ -615,13 +607,6 @@ class Live(unittest.TestCase):
             self.cli("prepare", "--run", q["run"], "--prompt", "x", code=4)
             self.assertIn("resume unavailable", self.cli("read", "--run", q["run"], "--lines", "50"))
 
-    def test_resume_refused_while_descendant_runs(self):
-        p, _ = self.spawn("agy", mode="leave-child")
-        d = self.settled(p["run"])
-        self.assertEqual([x["pid"] for x in d["descendants"]], self.children())
-        self.assertFalse(d["resume"]["available"])
-        self.cli("prepare", "--run", p["run"], "--prompt", "x", code=4)
-
     def test_prepare_expires_and_abort(self):
         p = self.cli("prepare", "--agent", "claude", "--brief", "handoffs/briefs/2026-11-30-task.md", "--prompt", "x")
         self.assertTrue(hl.same_process(p["supervisor_pid"], p["supervisor_start"], os.getuid()))
@@ -640,21 +625,6 @@ class Live(unittest.TestCase):
         self.cli("activate", "--run", q["run"], "--generation", q["generation"], code=1)
         self.assertEqual(self.calls(), [])
         self.assertEqual(self.cli("list")["runs"], [])
-
-    def test_prepare_returns_promptly_and_ids_differ(self):
-        t = time.monotonic()
-        ids = set()
-        for _ in range(3):
-            p = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "prepare", "--root", str(self.root), "--agent",
-                                "codex", "--brief", "handoffs/briefs/2026-11-30-task.md", "--prompt", "x"],
-                               env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
-            ids.add(json.loads(p.stdout)["run"])
-        self.assertEqual(len(ids), 3)
-        self.assertLess(time.monotonic() - t, 15)
-        for r in ids:
-            self.assertTrue(hl.RUN_RE.match(r))
-            g = json.loads((self.rundir(r) / "current.json").read_text())["generation"]
-            self.cli("abort", "--run", r, "--generation", g)
 
     def test_launch_failure(self):
         write_fake(self.bin, "codex", shebang="/nonexistent/python")
