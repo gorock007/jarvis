@@ -180,8 +180,6 @@ def claude_bin_ids():
         f = os.path.realpath(f)
         try:
             with open(f, "rb") as fh:
-                if os.fstat(fh.fileno()).st_size == 0:
-                    continue
                 with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
                     found = set(_CLAUDE_ID.findall(mm))
         except (OSError, ValueError):
@@ -336,8 +334,6 @@ def refresh(ctx, tmap):
         err(LOCK_BUSY)
         return 1, lst
     try:
-        if not os.path.exists(seen_path(ctx)):
-            touch(seen_path(ctx))
         write_seen(ctx, fold(tmap, lst, read_seen(ctx)))
         touch(os.path.join(ctx.state, "models.checked"))
     finally:

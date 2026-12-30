@@ -27,10 +27,3 @@ def crc(data):
         c = ((c << 8) & 0xFFFFFFFF) ^ _T[(c >> 24) ^ (n & 0xFF)]
         n >>= 8
     return (~c) & 0xFFFFFFFF
-
-
-def cksum(data):
-    """cksum's whole output line, less the newline: "<crc> <length>"."""
-    if isinstance(data, str):
-        data = data.encode("utf-8", "surrogateescape")
-    return "%d %d" % (crc(data), len(data))

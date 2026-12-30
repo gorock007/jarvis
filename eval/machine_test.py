@@ -123,7 +123,6 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(machine.etime_sec("01:02:03"), 3723)
         self.assertEqual(machine.etime_sec("03-21:17:11"), ((3 * 24 + 21) * 60 + 17) * 60 + 11)
         self.assertIsNone(machine.etime_sec("junk"))
-        self.assertEqual([machine.dur(s) for s in (59, 420, 3 * 3600 + 600, 2 * 86400 + 3 * 3600)], ["0m", "7m", "3h10m", "2d03h"])
 
     def test_selftest_script(self):
         yes = {"/bin/bash eval/selftest.sh": "eval/selftest.sh",

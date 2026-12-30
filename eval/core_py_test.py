@@ -373,7 +373,7 @@ class CksumTest(unittest.TestCase):
         inputs += [bytes(rnd.getrandbits(8) for _ in range(rnd.randint(1, 5000))) for _ in range(40)]
         for data in inputs:
             out = subprocess.run([exe], input=data, stdout=subprocess.PIPE, check=True).stdout.decode().split()
-            self.assertEqual(cksum.cksum(data), "%s %s" % (out[0], out[1]), "%d bytes" % len(data))
+            self.assertEqual([str(cksum.crc(data)), str(len(data))], out[:2], "%d bytes" % len(data))
         self.assertEqual(cksum.crc("1|x"), cksum.crc(b"1|x"))
 
 
@@ -392,8 +392,6 @@ class ContextTest(unittest.TestCase):
         self.assertEqual(c.envkeys, ["JARVIS_ROLE", "JARVIS_HOME"])
         self.assertEqual(context.Context.from_env(self.env(JARVIS_CORE_OPEN="/abs/OPEN.x.md")).open, "/abs/OPEN.x.md")
         self.assertEqual(c.config.int("JARVIS_STALL_MIN"), 15)
-        self.assertEqual(c.config.words("JARVIS_FASTPATH"), ["trust", "edit", "nudge"])
-        self.assertFalse(c.config.has("JARVIS_CORE_ROOT"))
         self.assertIsNone(c.config.raw("JARVIS_NOPE"))
         with self.assertRaises(Die) as e:
             c.config.int("JARVIS_BAD")
@@ -616,7 +614,7 @@ class BinJarvisTest(Temp):
         self.assertEqual(env["JARVIS_FOO"], self.env["JARVIS_FOO"])
         cfg = context.Context.from_env(env).config
         self.assertEqual(cfg.int("JARVIS_WATCH_SEC"), 60)
-        self.assertEqual(cfg.words("JARVIS_FASTPATH"), ["trust", "edit", "nudge"])
+        self.assertEqual(textio.words(cfg.raw("JARVIS_FASTPATH")), ["trust", "edit", "nudge"])
         # the bridge's environment is the caller's: its own JARVIS_* and nothing of the snapshot
         self.assertEqual(set(textio.words(env["JARVIS_CORE_ENVKEYS"])), {k for k in self.env if k.startswith("JARVIS_")})
         context.restore_env(env)  # as cli.main does first: the shim's python coerced LC_CTYPE too
@@ -1111,7 +1109,7 @@ class GitioTest(Temp):
         git(r, "mv", "old.txt", "new name.txt")               # staged rename: R  new\0old\0
         os.rename(os.path.join(r, "plain-old.txt"), os.path.join(r, "plain new.txt"))  # a plain mv: D + ??
         write(os.path.join(r, "keep.txt"), "changed\n")
-        got = gitio.changed_paths(r)
+        got = [p for _, p, _ in gitio.status_entries(r)]
         self.assertEqual(sorted(got), sorted(names + ["new name.txt", "plain-old.txt", "plain new.txt", "keep.txt"]))
         self.assertNotIn("old.txt", got)
         self.assertIn(("R ", "new name.txt", "old.txt"), gitio.status_entries(r))
@@ -2055,7 +2053,6 @@ class RunsBinTest(ProcTemp):
         self.assertEqual(self.fake_log(), [])
         self.write("handoffs/.jarvis/runs/t-run1", "run: t-run1\nbrief: handoffs/briefs/b.md\nstate: running\nspawned: 5\n")
         self.assertEqual(self.jarvis("_core", "runs", "of", "handoffs/briefs/b.md"), (0, "t-run1\n", ""))
-        self.assertEqual(self.jarvis("_core", "runs", "brief-runs", "handoffs/briefs/b.md"), (0, "t-run1\n", ""))
         self.assertEqual(self.jarvis("_core", "runs", "resolve", "t-r"), (0, "t-run1\n", ""))
         self.assertEqual(self.jarvis("_core", "runs", "after-end", "Sun_Dec_6_17:27:00_2026", "1")[0], 0)
         self.assertEqual(self.jarvis("_core", "runs", "after-end", "Sun_Dec_6_17:27:00_2026", "")[0], 1)

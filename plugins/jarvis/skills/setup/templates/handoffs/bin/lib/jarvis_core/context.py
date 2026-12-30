@@ -1,7 +1,7 @@
 """What bash resolved for this run, read from the environment core_env (lib/core.sh) set:
 JARVIS_CORE_* for the checkout and the runner, and every JARVIS_* setting as bash holds it
 after defaults.sh, jarvis.conf, jarvis.local.conf and the caller's environment. The core
-never sources a file and keeps no default of its own: defaults.sh stays the one source."""
+never sources a file, and has no default of its own for anything defaults.sh sets."""
 import os
 import re
 import time
@@ -36,9 +36,6 @@ class Config:
     def from_env(cls, env):
         return cls((k, v) for k, v in env.items() if k.startswith("JARVIS_") and not k.startswith("JARVIS_CORE_"))
 
-    def has(self, name):
-        return name in self.values
-
     def raw(self, name, default=None):
         """The value as bash held it; default when unset (only for settings defaults.sh may leave unset)."""
         return self.values.get(name, default)
@@ -53,9 +50,6 @@ class Config:
         if not _INT.fullmatch(v):
             raise Die("%s=%s: give a whole number" % (name, v))
         return int(v)
-
-    def words(self, name):
-        return textio.words(self._need(name))
 
 
 class Context:

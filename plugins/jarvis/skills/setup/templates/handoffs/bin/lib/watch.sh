@@ -149,9 +149,9 @@ watch_running() { # a `jarvis watch` loop for this checkout is alive
   ps -p "$p" -o command= 2>/dev/null | grep -q "jarvis watch"
 }
 
-# One "<UTC time>\t<woke|cleared|nojarvis|auto>\t<reasons>\t<n events>" line per wake/action in
+# One "<UTC time>\t<what>\t<reasons>\t<n events>" line per wake/action in
 # watch.log; reasons are the sorted kinds from the tick's events (`jarvis usage` counts them).
-watch_log() { # $1 = woke | cleared | nojarvis | auto, $2 = kinds, one per event/action
+watch_log() { # $1 = what happened (woke, cleared, ...), $2 = kinds, one per event/action
   local k
   k=$(printf '%s\n' $2 | sort -u | paste -sd, -)
   mkdir -p "$STATE" && printf '%s\t%s\t%s\t%s\n' \

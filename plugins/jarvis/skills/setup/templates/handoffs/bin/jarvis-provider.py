@@ -251,7 +251,7 @@ def tap_state(events, reading, file_error, now, stale=30, damaged=False, lead=No
 
 def local_context(events, now, tm):
     """Local lifecycle supplies roles and validated lead activity, never quota color.
-    run.start lead rows can only be written after Phase A's binding validation.
+    run.start lead rows can only be written after the lead binding is validated.
     """
     groups = {}
     starts = []

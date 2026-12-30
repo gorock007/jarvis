@@ -1,6 +1,5 @@
 """The run registry (handoffs/.jarvis/runs/<run>, one record per spawn) and the commands that
-end a run: lib/runs.sh's queries, stop_run, jarvis close (lib/merge.sh's cmd_close) and
-_run-set, their output, audit lines and exit codes unchanged. A headless run (hl-…) is closed
+end a run: lib/runs.sh's queries, stop_run, jarvis close and _run-set. A headless run (hl-…) is closed
 by its helper, jarvis-headless.py, run as a command (never imported); a terminal through the
 host, over the bridge. `_core runs <op>` serves the bash modules that still ask (runs.sh's
 wrappers)."""
@@ -591,8 +590,6 @@ def cmd_runs(ctx, args):
         print(run_resolve(ctx, arg(0)))
     elif op == "of":
         _lines(runs_of(ctx, arg(0), arg(1)))
-    elif op == "brief-runs":
-        _lines(brief_runs(ctx, arg(0)))
     elif op == "claude-here":
         _lines(procs.claude_here(ctx))
     elif op == "run-by-start":
@@ -601,14 +598,13 @@ def cmd_runs(ctx, args):
         return 0 if procs.after_end(arg(0), arg(1)) else 1
     elif op == "agent-procs":
         _lines(agent_procs(ctx, arg(0)))
-    elif op == "reap-left":  # <run> <brief> [lines]: the lines from stdin when not given
-        lines = a[2] if len(a) > 2 else textio.decode(sys.stdin.buffer.read())
-        _lines(procs.reap_left(ctx.state, lines, arg(0), arg(1)))
+    elif op == "reap-left":  # <run> <brief> <lines>
+        _lines(procs.reap_left(ctx.state, arg(2), arg(0), arg(1)))
     elif op == "stop-run":  # <run> <merged|closed|…> <why> [handoff]
         ok, out = stop_run(ctx, arg(0), arg(1), arg(2), arg(3))
         print(out)
         return 0 if ok else 1
     else:
-        raise Die("_core runs: no op %s (resolve, of, brief-runs, claude-here, run-by-start, after-end, agent-procs, "
+        raise Die("_core runs: no op %s (resolve, of, claude-here, run-by-start, after-end, agent-procs, "
                   "reap-left, stop-run)" % (op or "given"), 2)
     return 0

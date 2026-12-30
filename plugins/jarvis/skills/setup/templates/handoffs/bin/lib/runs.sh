@@ -182,5 +182,3 @@ audit() { # $1 action, $2 run, $3 brief, $4 target (terminal=… | pid=… procs
 reap_left() { core_py runs reap-left "$2" "$3" "$1"; } # $2 run, $3 brief
 
 stop_run() { core_py runs stop-run "$@"; } # $1 = run, $2 = merged | closed, $3 = why, $4 = the merged handoff: one fragment of the caller's line; fails when the close did
-
-brief_runs() { core_py runs brief-runs "$1"; } # $1 = brief: every worker terminal of it that may still be open

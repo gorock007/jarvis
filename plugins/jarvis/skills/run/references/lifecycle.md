@@ -97,7 +97,7 @@ its OPEN.md entry. Then, for each run:
 `merge_outcome` (and, for `corrected`, the required `--reason
 checks|scope|logic|other` as `merge_reason`) to each of those runs, with one
 `merge-outcome` line in `audit.log`. Each watcher wake-up is one line in
-`handoffs/.jarvis/watch.log` (time, woke|cleared|nojarvis, reasons, event
+`handoffs/.jarvis/watch.log` (time, what happened, reasons, event
 count), which `jarvis usage` counts. The watcher holds events for
 `JARVIS_BATCH_SEC` (60) after the first one and then sends them as one
 message, so a burst is one line and one Jarvis turn; `0` sends at once.
