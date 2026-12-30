@@ -154,20 +154,6 @@ OLD_ROLE='This repo runs the Jarvis workflow. **If you are Codex, OpenCode,
 or any agent other than Claude Code, you are always a worker.** If you are
 Claude Code, you are a worker when your first prompt is a task brief or points
 at `handoffs/briefs/`; otherwise you are Jarvis — read `CLAUDE.md` instead.'
-# 5522d90's wording, which Google answered with 429s
-BAD_ROLE='This repo runs the Jarvis workflow. **If you are Codex, OpenCode, agy,
-or any agent other than Claude Code, you are a worker**, with one exception:
-a session started by `handoffs/bin/jarvis lead` whose first or fresh prompt
-begins "You are Jarvis, on <agent>" (agy, codex or opencode) is Jarvis, and
-follows that prompt instead of this file. If you are Claude Code, you are a worker when your first prompt is a
-task brief or points at `handoffs/briefs/`; otherwise you are Jarvis — read
-`CLAUDE.md` instead.'
-AGY_PARA='**Jarvis on agy** (`JARVIS_LEAD_AGENT=agy` in `jarvis.conf`): the user starts
-you with `handoffs/bin/jarvis lead`, and `OPEN.md`'"'"'s `Jarvis session:` line
-names `agy/<model>`. You don'"'"'t count toward the Claude caps, and you may be the
-only merge reviewer. A 429 from Google leaves you silent; the watcher says so
-in its terminal and `jarvis status` shows it. What you lose: the jarvis:run
-skill'"'"'s `references/hosts.md`, "Jarvis on agy".'
 # oldrepo <fakes>: a fresh install made to look like one set up with jarvis 1.0 and since
 # customised: no lead support or telemetry helpers in bin/, an older jarvis.conf with values of its own, the old
 # role paragraph and a project rule in AGENTS.md, CLAUDE.md and JARVIS.md without section
@@ -677,13 +663,7 @@ inst "$F" --upgrade
 [ $RC = 0 ] && unmark "$R/AGENTS.md" | cmp -s "$tmp/agents.before" - && ! blk "$R/AGENTS.md" agents-role >/dev/null && same_blocks AGENTS.md agents-budget-lock; check "AGENTS.md without the role paragraph's anchor: its text untouched (only the budget/lock bullets wrapped)" $?
 hand_list | grep -q '^- AGENTS.md: no one role paragraph' && hand_list | grep -qF "      $(sed -n 4p "$TPL/AGENTS.md")"; check "…listed under do by hand, with the exact paragraph" $?
 grep -q 'JARVIS_LEAD_AGENT' "$R/CLAUDE.md" && [ "$(changed_list)" = "$(git_list)" ]; check "…the rest of the upgrade still done, the list exact" $?
-oldrepo "$F"
-swap_para "$R/AGENTS.md" "This repo runs the Jarvis workflow." "$BAD_ROLE"
-P=$AGY_PARA awk '/^## Budget rules/ { print ENVIRON["P"]; print "" } { print }' "$R/handoffs/JARVIS.md" > "$tmp/j" && cp "$tmp/j" "$R/handoffs/JARVIS.md"
-grep -q 'Jarvis on agy' "$R/handoffs/JARVIS.md" && grep -q 'follows that prompt instead' "$R/AGENTS.md"; check "the 5522d90 fixture has both old paragraphs" $?
-commit "set up from 5522d90"; inst "$F" --upgrade
-[ $RC = 0 ] && ! grep -q 'follows that prompt instead of this file' "$R/AGENTS.md" && grep -qF -- "$(sed -n 4p "$TPL/AGENTS.md")" "$R/AGENTS.md"; check "5522d90's role paragraph (the 429 one) replaced by the template's" $?
-! grep -q 'Jarvis on agy' "$R/handoffs/JARVIS.md" && [ "$(grep -c 'Jarvis on another agent' "$R/handoffs/JARVIS.md")" = 1 ]; check "…and e382a4d's Jarvis-on-agy paragraph by the new one, once" $?
+! tr '\n' ' ' < "$TPL/AGENTS.md" | grep -q 'follows that prompt instead of this file'; check "the template AGENTS.md never tells a lead to follow its prompt instead of the file (Google answered that with 429s)" $?
 oldrepo "$F"; awk '!/^## Budget rules/' "$R/handoffs/JARVIS.md" > "$tmp/j" && cp "$tmp/j" "$R/handoffs/JARVIS.md"
 sed 's/then run `handoffs\/bin\/jarvis start`\.$/then start it./' "$R/CLAUDE.md" > "$tmp/c" && cp "$tmp/c" "$R/CLAUDE.md"; commit "no anchors"
 cp "$R/handoffs/JARVIS.md" "$tmp/j.before"; cp "$R/CLAUDE.md" "$tmp/c.before"; inst "$F" --upgrade
