@@ -533,3 +533,19 @@ model: <claude-opus-5-5 | sonnet | haiku | gpt-6.3-astra | gpt-6.2-sol | gpt-6.1
 - **Security review:** the per-stop review is off in this repo
 (`ENABLE_STOP_REVIEW=0`) because workers share the checkout.
 security-guidance's commit review stays on, on Sonnet.
+the user talks to, and workers on separate terminals or in the background that
+`jarvis watch` runs in its own plain terminal and wakes you, sometimes after a
+`/clear`, so **don't sleep-loop or poll on a timer**. Before you stop, make
+sure `OPEN.md` says everything the next session needs to know.
+**Jarvis on another agent** (`JARVIS_LEAD_AGENT` in `jarvis.conf`): git is
+still yours alone. On Codex or OpenCode, read `handoffs/skills/jarvis-run/SKILL.md`
+in full. What changes and what you lose: the `jarvis:run` skill's
+`references/hosts.md`, "Jarvis on another agent".
+- **Caps:** `jarvis.conf` may cap Claude sessions and Opus workers (`unlimited`
+by default). Go by `jarvis sessions`, not by numbers written here. At a cap,
+queue the brief under **To-do** or route it to OpenCode or Codex. `--force`
+passes the caps and is logged: only when the user told you to spend.
+- **Band:** amber or red comes from the machine-wide usage reading, and `jarvis
+spawn` enforces it: red sends new top and workhorse work to Codex. Check
+`jarvis band` (Claude and agy, 5h and 7d quotas) before fanning out. Never
+pick a worker to mirror your own CLI.

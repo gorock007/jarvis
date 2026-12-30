@@ -13,7 +13,7 @@ when you need to know what a file is for, or what a step must leave behind.
   it.
 - `handoffs/OPEN.md` (Jarvis's pending list), `briefs/`, `merged/`, `log/`
   (`jarvis log`'s month files: finished notes, read by nothing at session
-  start), and the brief and handoff templates.
+  start), and the brief template.
 - `handoffs/jarvis.conf`: settings (caps, band, budgets, Fable, Vision, the lead
   and its handover), each documented beside its key; most are commented defaults.
 - `handoffs/bin/jarvis`: `start`, `lead`, `handover`, `status`, `log`, `lessons`,

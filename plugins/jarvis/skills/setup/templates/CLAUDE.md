@@ -1,7 +1,7 @@
 # Working in {{PROJECT_NAME}}
 
 {{APP_DIR_NOTE}} This repo runs the **Jarvis workflow**: one main agent (Jarvis)
-the user talks to, and workers on separate terminals (Superset or tmux) that
+the user talks to, and workers on separate terminals or in the background that
 do the building, all in one shared checkout.
 
 - **Worker** — your first prompt is a task brief, says you're a Jarvis

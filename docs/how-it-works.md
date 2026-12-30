@@ -119,7 +119,6 @@ Two rules keep the shared checkout safe:
 | `handoffs/log/` | `jarvis log`'s month files (`YYYY-MM.md`): finished notes and session logs, committed by `jarvis merge`, read by nothing at session start |
 | `handoffs/LESSONS.md` | Short, reviewed lessons from merged handoffs, each tied to path globs and the evidence behind it. `jarvis lessons propose` drafts changes with one Sonnet call; nothing is added until Jarvis runs `apply`. Jarvis pastes the relevant ones into briefs and reads them at review (`jarvis lessons select`). Missing file = no lessons. Its store, `handoffs/.jarvis/lessons/`, is git-ignored. |
 | `handoffs/bin/jarvis-lessons.py` | The engine behind `jarvis lessons` (needs `python3`), with its trusted prompt `lessons-prompt.txt` beside it |
-| `handoffs/TEMPLATE.md` | Handoff format |
 | `handoffs/briefs/` | Briefs Jarvis writes, plus `TEMPLATE.md` |
 | `handoffs/merged/` | Reviewed handoffs, committed together with the work they describe |
 | `handoffs/bin/jev.sh` | Optional Jev helper. Does nothing without a `TYPESAFE_API_KEY`. Its log, `handoffs/.jev/`, is git-ignored. |
