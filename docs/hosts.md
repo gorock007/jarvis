@@ -61,7 +61,7 @@ claude --model claude-opus-5-5 --effort high 'You are Jarvis. Use the jarvis:run
 
 Or open an ADE in the repo root and send the same first message. On headless, `jarvis start` writes `Jarvis session: external · <agent>/<model>` in `OPEN.md`, workers run as supervised background processes (needing `python3`, `perl` and `jq`), and `handoffs/bin/jarvis watch --start` runs the watcher as a background job (stop it with `handoffs/bin/jarvis watch --stop`). Because nothing can type into an arbitrary terminal or ADE, Jarvis is **not** woken or idle-cleared automatically: watcher alerts queue in an inbox shown by `handoffs/bin/jarvis status` with a token, and `handoffs/bin/jarvis watch --ack <token>` clears that batch once handled (if new alerts arrived meanwhile, the batch is kept).
 
-On Superset, Araniko and tmux, Jarvis starts the watcher (`handoffs/bin/jarvis watch --start`) in a terminal of its own. It's a plain loop with no model, so it costs no tokens, and it wakes Jarvis automatically when a handoff lands, or when a worker hits a usage limit, sits at a prompt, or freezes. On headless, `watch --start` runs that same loop in the background and queues those alerts for `jarvis status` / `jarvis watch --ack <token>`.
+On Superset, Araniko and tmux, Jarvis starts the watcher (`handoffs/bin/jarvis watch --start`) in a terminal of its own. It's a plain loop with no model, so it costs no tokens, and it wakes Jarvis automatically when a handoff lands, or when a worker hits a usage limit, sits at a prompt, or freezes. Headless runs that same loop.
 
 ## Jarvis on another agent
 

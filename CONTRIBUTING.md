@@ -13,33 +13,12 @@ Jarvis session, so leave out generic advice.
 ## Repository layout
 
 ```
-.agent-marketplace.json              Superset marketplace manifest
-.claude-plugin/marketplace.json      Claude Code marketplace manifest
-plugins/jarvis/
-  install.sh                         standalone installer and --upgrade script (no Claude Code required)
-  plugin.json                        Superset plugin manifest
-  .claude-plugin/plugin.json         Claude Code plugin manifest
-  skills/
-    setup/
-      SKILL.md                       jarvis:setup: interview + install
-      templates/                     CLAUDE.md, AGENTS.md, .claude/, handoffs/ (JARVIS.md, jarvis.conf,
-                                     bin/jarvis, bin/lib/, bin/jarvis-lock.pl, bin/jarvis-lessons.py,
-                                     bin/jarvis-verify.py, bin/jarvis-scope.py, bin/lead-opencode.mjs,
-                                     bin/jev.sh, bin/cc_usage_audit.py, bin/lessons-prompt.txt)
-    run/
-      SKILL.md                       jarvis:run: the operating playbook
-      references/
-        hosts.md                     Superset, Ultron and tmux hosts, agent launch lines, Jarvis on another agent
-        model-routing.md             routing table and reasoning
-        handoffs.md                  brief and handoff formats, review steps
-        efficiency.md                where tokens go and how to spend fewer
-        lifecycle.md                 run registry, verified close, jarvis doctor, jarvis lock
-        jev.md                       the optional Jev helper and the shadow-routing rule
-docs/                                guides for people: install, hosts, routing, usage, lifecycle,
-                                     teams (docs/teams.md), Fable, Jev, FAQ, how it works, benchmarks/
-eval/                                offline test suites (selftest.sh, installtest.sh, verifytest.sh,
-                                     locktest.sh, captest.sh, budgettest.sh, fabletest.sh, usagetest.sh),
-                                     labelled briefs and terminal tails, run.sh (live Jev suite)
+.agent-marketplace.json, .claude-plugin/  Superset and Claude Code marketplace manifests
+plugins/jarvis/                      the plugin: its manifests and install.sh (standalone installer and --upgrade)
+plugins/jarvis/skills/setup/         jarvis:setup: interview, install, and the templates/ it copies into repos
+plugins/jarvis/skills/run/           jarvis:run: the operating playbook and its references/
+docs/                                guides for people, with benchmarks/
+eval/                                offline test suites, labelled briefs and terminal tails, run.sh (live Jev suite)
 eval/jarvis-model/                   compares Jarvis on fable/high vs claude-opus-5-5/high vs /xhigh
 eval/lessons/                        offline tests and replay harness for jarvis lessons
 eval/models/                         model comparison harness (run.sh, blind.sh, score.sh, test.sh)
