@@ -161,8 +161,8 @@ watch_log() { # $1 = what happened (woke, cleared, ...), $2 = kinds, one per eve
 # The batch the watcher holds before waking Jarvis: "opened: <epoch>" (when its first
 # event arrived), "kinds: ...", "events: ..." and "nojarvis: 1" once that's logged.
 # For an external Jarvis (headless) the batch stays until the lead acknowledges it:
-# "told: <token>" once its delivery-needed line was logged. The core writes it (watch.py's
-# pending_put, under watch.pending.lock); status reads it here.
+# "told: <token>" once its delivery-needed line was logged. The core writes it (watch_pending.py's
+# put, under watch.pending.lock); status reads it here.
 PENDING="$STATE/watch.pending"
 
 pending_get() { # $1 = key

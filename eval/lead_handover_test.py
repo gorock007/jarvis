@@ -3267,7 +3267,7 @@ class WatchTemp(SupTemp):
 
     def pending_bytes(self):
         try:
-            with open(watch.pending_path(self.state), "rb") as f:
+            with open(watch_pending.path(self.state), "rb") as f:
                 return f.read()
         except FileNotFoundError:
             return None

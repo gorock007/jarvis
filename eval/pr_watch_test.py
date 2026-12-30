@@ -1073,7 +1073,7 @@ class PendingTest(Temp):
             return fh.read()
 
     def test_legacy_bytes_unchanged(self):
-        watch.pending_put(self.state, "17", " stall", " a;", "", "")
+        watch_pending.put(self.state, "17", " stall", " a;", "", "")
         self.assertEqual(self.text(), "opened: 17\nkinds:  stall\nevents:  a;\nnojarvis: \ntold: \n")
         p = watch_pending.read(self.state)
         self.assertEqual((p.meta, p.raw, p.bad), (None, None, False))
@@ -1103,7 +1103,7 @@ class PendingTest(Temp):
         tok = watch.pending_token(self.state)
         self.assertEqual(tok, str(cksum.crc("90|" + p.events)))
         meta = dict(p.meta, hold="red", due_at=5)
-        watch.pending_put(self.state, p.opened, p.kinds, p.events, p.nojarvis, p.told, meta)
+        watch_pending.put(self.state, p.opened, p.kinds, p.events, p.nojarvis, p.told, meta)
         self.assertEqual(watch.pending_token(self.state), tok, "hold and due time never change the token")
         # all items retired: back to the plain five lines
         meta = copy.deepcopy(watch_pending.read(self.state).meta)
@@ -1112,7 +1112,7 @@ class PendingTest(Temp):
         self.assertEqual(self.text(), "opened: 100\nkinds:  stall\nevents:  worker w1 stalled;\nnojarvis: \ntold: \n")
 
     def test_bad_meta_is_held(self):
-        watch.pending_put(self.state, "1", " pr-comment", " x;", "", "", "{not json")
+        watch_pending.put(self.state, "1", " pr-comment", " x;", "", "", "{not json")
         p = watch_pending.read(self.state)
         self.assertTrue(p.bad)
         self.assertEqual(p.raw, "{not json")
@@ -1555,7 +1555,7 @@ class LoopTest(LoopBase):
         self.assertEqual(len(self.br.sends()), 1)
 
     def test_bad_meta_held_until_ack(self):
-        watch.pending_put(self.state, "1", " pr-comment", " x;", "", "", "{broken")
+        watch_pending.put(self.state, "1", " pr-comment", " x;", "", "", "{broken")
         self.tick()
         self.tick()
         self.assertEqual(self.br.sends(), [])
@@ -1567,7 +1567,7 @@ class LoopTest(LoopBase):
 
     def test_ack_of_bad_meta_brings_the_outbox_back_once(self):
         self.seed_outbox()
-        watch.pending_put(self.state, "1", " pr-comment", " x;", "", "", "{broken")
+        watch_pending.put(self.state, "1", " pr-comment", " x;", "", "", "{broken")
         self.tick()
         self.assertEqual(self.br.sends(), [], "held for the ack")
         with contextlib.redirect_stdout(io.StringIO()):
@@ -1592,7 +1592,7 @@ class LoopTest(LoopBase):
         self.assertFalse(any(ord(c) < 32 or 127 <= ord(c) < 160 for c in sends[0]), repr(sends[0]))
         meta = watch_pending.new_meta(None)
         meta["urgent"] = {"opened": 1, "kinds": " blocked stall", "events": " one;\n two;"}
-        watch.pending_put(self.state, "1", " blocked stall", " one; two;", "", "", meta)
+        watch_pending.put(self.state, "1", " blocked stall", " one; two;", "", "", meta)
         self.br.band = "red"  # urgent only: the aggregate as it was written
         self.tick()
         self.assertEqual(self.br.sends()[1][0], "[jarvis watch] one;\n two;", "the newlines between events stay")

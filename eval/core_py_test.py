@@ -37,7 +37,7 @@ MAIN = LIB / "jarvis_core/__main__.py"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(LIB))
 
-from jarvis_core import Die, bridge, budget, caps, cksum, context, fsutil, gitio, handoff, lead_state, locks, logs, merge, models, openmd, procs, prompt_guard, records, runs, textio, watch  # noqa: E402
+from jarvis_core import Die, bridge, budget, caps, cksum, context, fsutil, gitio, handoff, lead_state, locks, logs, merge, models, openmd, procs, prompt_guard, records, runs, textio, watch, watch_pending  # noqa: E402
 
 # this machine's real load and leftover selftest servers stay out of the watcher's ticks (eval/machine_test.py covers them)
 watch.machine.watch_events = lambda *a, **k: []
@@ -3996,28 +3996,28 @@ class WatchEventTest(WatchBase):
 
 class WatchPendingTest(WatchBase):
     def pending(self):
-        with open(watch.pending_path(self.state), encoding="utf-8") as fh:
+        with open(watch_pending.path(self.state), encoding="utf-8") as fh:
             return fh.read()
 
     def test_put_get_token_parity(self):
         self.assertEqual(watch.pending_token(self.state), self.sh("pending_token").stdout.decode().strip())
-        self.assertTrue(watch.pending_put(self.state, "1700000000", "prompt stall", "worker a — waiting;\nworker b: café;", "", ""))
+        self.assertTrue(watch_pending.put(self.state, "1700000000", "prompt stall", "worker a — waiting;\nworker b: café;", "", ""))
         self.assertEqual(self.pending(), "opened: 1700000000\nkinds: prompt stall\nevents: worker a — waiting; worker b: café;\nnojarvis: \ntold: \n")
-        self.assertEqual(stat.S_IMODE(os.stat(watch.pending_path(self.state)).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(watch_pending.path(self.state)).st_mode), 0o600)
         self.assertEqual(sorted(os.listdir(self.state)), ["watch.pending"])
         for key in ("opened", "kinds", "events", "nojarvis", "told", "missing"):
             self.assertEqual(watch.pending_get(self.state, key), self.sh('pending_get "$1"', key).stdout.decode().rstrip("\n"), key)
         tok = watch.pending_token(self.state)
         self.assertEqual(tok, self.sh("pending_token").stdout.decode().strip())
         self.assertEqual(tok, str(cksum.crc("1700000000|worker a — waiting; worker b: café;")))
-        os.unlink(watch.pending_path(self.state))
+        os.unlink(watch_pending.path(self.state))
         self.sh('pending_put "$@"', "17", "limit", "one\ntwo\n", "1", "123")
         for key in ("opened", "kinds", "events", "nojarvis", "told"):
             self.assertEqual(watch.pending_get(self.state, key), self.sh('pending_get "$1"', key).stdout.decode().rstrip("\n"), key)
         self.assertEqual(watch.pending_get(self.state, "events"), "one two ")
         self.assertEqual(watch.pending_token(self.state), self.sh("pending_token").stdout.decode().strip())
         bash_text = self.pending()
-        watch.pending_put(self.state, "17", "limit", "one\ntwo\n", "1", "123")
+        watch_pending.put(self.state, "17", "limit", "one\ntwo\n", "1", "123")
         self.assertEqual(self.pending(), bash_text, "the same bytes as bash's pending_put")
 
     def test_lock_shape(self):
@@ -4047,7 +4047,7 @@ class WatchPendingTest(WatchBase):
         return res[1]
 
     def test_ack_parity(self):
-        put = lambda: watch.pending_put(self.state, "100", "prompt stall prompt", "a; b;", "1", "")  # noqa: E731
+        put = lambda: watch_pending.put(self.state, "100", "prompt stall prompt", "a; b;", "1", "")  # noqa: E731
         tok = str(cksum.crc("100|a; b;"))
         r = self.ack_both(put, tok)
         self.assertEqual(r, ((0, "acknowledged the alerts (%s)\n" % tok, ""), ["watch.log"], ["T\tacked\tprompt,stall\t3"]))
@@ -4061,7 +4061,7 @@ class WatchPendingTest(WatchBase):
         self.assertEqual(r[1], ["watch.pending"])
 
     def test_ack_lock(self):
-        watch.pending_put(self.state, "100", "prompt", "a;", "", "")
+        watch_pending.put(self.state, "100", "prompt", "a;", "", "")
         tok = watch.pending_token(self.state)
         lk = os.path.join(self.state, "watch.pending.lock")
         os.mkdir(lk)
@@ -4069,11 +4069,11 @@ class WatchPendingTest(WatchBase):
         watch.pending_lock = lambda state: locks.MkdirLock(os.path.join(state, "watch.pending.lock"), 30, tries=3, interval=0.01)
         try:
             self.assertEqual(self.py_ack(tok), (1, "", "jarvis: can't lock handoffs/.jarvis/watch.pending.lock: try again\n"))
-            self.assertTrue(os.path.isfile(watch.pending_path(self.state)) and os.path.isdir(lk), "a held lock: nothing touched")
+            self.assertTrue(os.path.isfile(watch_pending.path(self.state)) and os.path.isdir(lk), "a held lock: nothing touched")
             old = time.time() - 31
             os.utime(lk, (old, old))
             self.assertEqual(self.py_ack(tok), (0, "acknowledged the alerts (%s)\n" % tok, ""), "a 30 s old lock is stale")
-            self.assertFalse(os.path.exists(lk) or os.path.exists(watch.pending_path(self.state)))
+            self.assertFalse(os.path.exists(lk) or os.path.exists(watch_pending.path(self.state)))
         finally:
             watch.pending_lock = orig
 
@@ -4081,7 +4081,6 @@ class WatchPendingTest(WatchBase):
     def test_pr_meta_line_parity(self):
         """A batch with PR alerts: bash's pending_get and pending_token read its five lines as
         before (the sixth is invisible to them), and the token is still cksum("opened|events")."""
-        from jarvis_core import watch_pending
         meta = watch_pending.new_meta(None)
         watch_pending.add(meta, " stall", " worker w1 stalled;", [], 100)
         meta["items"] = [{"id": "a" * 64, "seq": 1, "repo": "github.com/o/r", "number": 7, "kind": "pr-comment", "object_id": 9,
@@ -4099,7 +4098,7 @@ class WatchPendingTest(WatchBase):
         self.assertEqual(tok, str(cksum.crc("90|" + watch.pending_get(self.state, "events"))))
         r = self.py_ack(tok)
         self.assertEqual(r[0], 0)
-        self.assertFalse(os.path.exists(watch.pending_path(self.state)))
+        self.assertFalse(os.path.exists(watch_pending.path(self.state)))
 
 class WatchRunningTest(WatchBase):
     def owner(self, pid, start):
@@ -4330,7 +4329,7 @@ class TickBase(WatchBase):
         return watch.pending_get(self.state, key)
 
     def has_pending(self):
-        return os.path.isfile(watch.pending_path(self.state))
+        return os.path.isfile(watch_pending.path(self.state))
 
     def audit(self):
         return audit_lines(self.state)
@@ -4420,7 +4419,7 @@ class WatchTickTest(TickBase):
         real = watch.deliver
 
         def deliver(t, term, events, kinds):
-            watch.pending_put(self.state, self.pending("opened"), kinds + " prompt", events + " worker w9 waits;")
+            watch_pending.put(self.state, self.pending("opened"), kinds + " prompt", events + " worker w9 waits;")
             return real(t, term, events, kinds)
         with unittest.mock.patch.object(watch, "deliver", deliver):
             self.tick()
@@ -4440,12 +4439,12 @@ class WatchTickTest(TickBase):
         self.handoff(name="2026-12-06-1001-w.md")
         self.assertIn("(due in", self.tick())
         self.assertEqual(self.pending("kinds"), " handoff handoff")
-        watch.pending_put(self.state, str(self.now - 700), self.pending("kinds"), self.pending("events"))
+        watch_pending.put(self.state, str(self.now - 700), self.pending("kinds"), self.pending("events"))
         out = self.tick()
         self.assertEqual(self.br.sends("jt"), [("[jarvis watch] handoff handoffs/2026-12-06-1000-w.md (done); handoff handoffs/2026-12-06-1001-w.md (done);",)])
         self.assertEqual(watch_log_lines(self.state)[-1], "T\twoke\thandoff\t2")
         self.assertFalse(self.has_pending())
-        watch.pending_put(self.state, "garbage", "", "")
+        watch_pending.put(self.state, "garbage", "", "")
         self.tick()
         self.assertFalse(self.has_pending(), "an unreadable opened is due now; with no events the batch just goes")
 
@@ -4736,31 +4735,31 @@ class WatchTickTest(TickBase):
         self.config(JARVIS_WAKE_VERIFY_SEC="1")
         with unittest.mock.patch.object(watch.time, "sleep", lambda s: None):
             self.br.queue["jt"] = ["before", "before", "after"]
-            self.assertTrue(watch.send_jarvis(self.ctx, self.br, "jt", "hello"))
+            self.assertEqual(watch._send(self.ctx, self.br, "jt", "hello"), 0)
             self.assertEqual(self.br.reads("jt"), ["40", "40", "40"])
             self.br.queue["jt"] = ["same"]
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                self.assertFalse(watch.send_jarvis(self.ctx, self.br, "jt", "hello"))
+                self.assertNotEqual(watch._send(self.ctx, self.br, "jt", "hello"), 0)
             self.assertRegex(out.getvalue(), r"^[0-9:]{5} sent to Jarvis \(jt\), but its screen hasn't changed in 1s: the wake didn't arrive\n$")
             self.assertEqual(len(self.br.reads("jt")), 3 + 1 + 2, "before, then sec * 2 polls")
             self.assertEqual(watch_log_lines(self.state)[-1], "T\twake-failed\tunchanged\t1")
             self.br.queue["jt"] = [""]
-            self.assertTrue(watch.send_jarvis(self.ctx, self.br, "jt", "x"), "an unreadable screen: the send decides")
+            self.assertEqual(watch._send(self.ctx, self.br, "jt", "x"), 0, "an unreadable screen: the send decides")
             self.br.fail = lambda term, args: True
-            self.assertFalse(watch.send_jarvis(self.ctx, self.br, "jt", "x"))
+            self.assertNotEqual(watch._send(self.ctx, self.br, "jt", "x"), 0)
             self.assertEqual(watch_log_lines(self.state)[-1], "T\twake-failed\tsend\t1")
             self.br.fail = lambda term, args: False
             for v in ("0", "", "x", "-1"):
                 self.config(JARVIS_WAKE_VERIFY_SEC=v)
                 n = len(self.br.reads("jt"))
-                self.assertTrue(watch.send_jarvis(self.ctx, self.br, "jt", "x"))
+                self.assertEqual(watch._send(self.ctx, self.br, "jt", "x"), 0)
                 self.assertEqual(len(self.br.reads("jt")), n, "verification off: %r" % v)
             self.config(JARVIS_WAKE_VERIFY_SEC="1")
             hl = "hl-0123456789abcdef"
             self.record(hl, host="headless")
             n = len(self.br.reads(hl))
-            self.assertTrue(watch.send_jarvis(self.ctx, self.br, hl, "x"))
+            self.assertEqual(watch._send(self.ctx, self.br, hl, "x"), 0)
             self.assertEqual(len(self.br.reads(hl)), n, "a headless run has no screen")
         self.assertEqual(len([s for s in self.br.sends("jt") if s == ("hello",)]), 2, "typed once per call")
 
@@ -4970,7 +4969,7 @@ class WatchPrTest(TickBase):
         self.config(JARVIS_BATCH_SEC="600", **self.PR)
         self.handoff(status="blocked", brief="handoffs/briefs/other.md")
         self.tick()
-        with open(watch.pending_path(self.state)) as fh:
+        with open(watch_pending.path(self.state)) as fh:
             text = fh.read()
         self.assertEqual(len(text.splitlines()), 5, "no PR alert: the plain batch")
         self.assertNotIn("pr_meta", text)
