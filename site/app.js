@@ -92,7 +92,6 @@
   const RIDE = 1.1;
   const REVIEW = 1.5;
   const ease = (x) => (x < 0.5 ? 2 * x * x : 1 - (2 - 2 * x) ** 2 / 2);
-  const clamp01 = (x) => Math.min(1, Math.max(0, x));
   const bandOf = (n) => (n >= 75 ? "red" : n >= 50 ? "amber" : "green");
 
   let clock = 0;
@@ -225,15 +224,15 @@
     const tokens = BRIEFS.map((_, i) => {
       const g = el("g", {}, svg);
       const dot = el("circle", { r: 14, fill: "#fff", stroke: "#0d1f18", "stroke-width": 4 }, g);
-      const num = el("text", { y: 5.5, "text-anchor": "middle", "font-size": 15, "font-weight": 800 }, g, i + 1);
-      return { g, dot, num };
+      el("text", { y: 5.5, "text-anchor": "middle", "font-size": 15, "font-weight": 800 }, g, i + 1);
+      return { g, dot };
     });
 
     // Commits stop on main in the order they land, first one furthest along.
     const room = flow - join;
     const step = Math.min(36, (room - 34) / 4);
     const slot = (n) => flow - (across ? 26 : 34) - n * step;
-    geo = { across, routes, tokens, boxes, lamp, slot, P };
+    geo = { routes, tokens, boxes, lamp, slot, P };
     render();
   }
 
@@ -264,7 +263,7 @@
       const end = route.at[4] + (geo.slot(landed.indexOf(i)) - route.pts[4][0]);
       let pos = 0;
       if (s.stage === "riding") pos = route.berth * ease(s.k);
-      else if (s.stage === "review") pos = route.berth + (end - route.berth) * ease(clamp01(s.k));
+      else if (s.stage === "review") pos = route.berth + (end - route.berth) * ease(s.k);
       else if (s.stage === "committed") pos = end;
       else if (s.stage !== "queued") pos = route.berth;
 

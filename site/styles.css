@@ -20,7 +20,6 @@
   --ink: #0d1f18;
   --ink-soft: #274036;
   --unlit: #456456;
-  --lit: #fff;
   --lamp-green: #3be08a;
   --lamp-amber: #ffb81c;
   --lamp-red: #ff5a4a;
@@ -149,9 +148,8 @@ h3 { font-weight: 800; font-size: 1.375rem; line-height: 1.2; letter-spacing: -.
 .papers figure + figure { border-left: 2px dashed var(--enamel-line); }
 .papers figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; padding: 0 24px 14px; font-size: 1.0625rem; }
 .papers figcaption span { font-family: var(--mono); font-size: .875rem; color: var(--ink-soft); }
-.papers pre { overflow-x: auto; font-size: .875rem; line-height: 1.7; padding-bottom: 8px; }
+.papers pre { overflow-x: auto; font-size: .875rem; line-height: 1.7; padding-bottom: 8px; padding-inline: 24px; }
 .papers pre:focus-visible { outline-offset: -3px; }
-.papers pre { padding-inline: 24px; }
 mark { background: var(--enamel); color: inherit; box-shadow: 0 0 0 3px var(--enamel); }
 
 .rules { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px clamp(24px, 3vw, 48px); padding: 36px 24px 0; }
@@ -229,7 +227,6 @@ tbody th span { display: block; font-weight: 400; font-size: 1rem; }
 @media (max-width: 1239px) {
   .panel { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto; grid-template-areas: "talk usage" "diagram diagram" "board board" "controls controls"; gap: 24px 36px; }
   .board { grid-area: board; padding-right: var(--gutter); }
-  .talk { grid-template-columns: 1fr; }
   .usage { grid-template-columns: 1fr; justify-content: stretch; align-content: start; }
   .usage p { text-align: left; }
   /* The $1 label turns to face left before it can reach the page edge. */
