@@ -19,17 +19,16 @@ The driver is $HL_FAKE_DIR (the test's own folder):
   kids/<slug>.<name>     "<pid> <start>" of every process a turn leaves behind
 
 Modes: ok · handoff <done|blocked|partial> · hold · silent (no output at all, holds) · fail (a structured quota error,
-exit 1) · crash (exit 2, no quota wording) · prose (assistant text about limits and prompts,
-exit 0) · permission (a Claude permission denial) · ignore-int (ignores SIGINT, holds) ·
+exit 1; claude and agy only) · crash (exit 2, no quota wording) · prose (assistant text about limits and prompts,
+exit 0) · permission (a Claude permission denial) ·
 child-hold (a child, then holds) · leave-children (two children, one in its own process
 group, a handoff declaring that one, exit 0) · detached (a double-forked grandchild in a new
 session, never a recorded descendant) · big (a 1.5 MiB line, invalid UTF-8, an unknown
 envelope, a partial last line) · interleave (stdout and stderr in turns) · badsession (a
-malformed id) · conflict (two contradictory ids) · nosession (no id at all) · probe (records
-whether its run and OPEN.md line were written before it started). Any mode also takes
-"exit=<n>". Help and version return at once and record nothing.
+malformed id) · conflict (two contradictory ids) · nosession (no id at all; codex only) · probe
+(records whether its run and OPEN.md line were written before it started). Help and version return at once and record nothing.
 """
-import json, os, re, signal, subprocess, sys, time, uuid
+import json, os, signal, subprocess, sys, time, uuid
 
 AGENTS = ("claude", "codex", "opencode", "agy")
 TRAILER = "\n\n[jarvis headless] Your scratch folder for this turn: "
@@ -222,8 +221,7 @@ def start_records(agent, sid, mode):
                 emit({"type": "thread.started", "thread_id": "11111111-2222-4333-8444-555555555555"})
         emit({"type": "turn.started"})
     elif agent == "opencode":
-        emit({"type": "step_start", "sessionID": sid, "part": {}} if mode != "nosession"
-             else {"type": "step_start", "part": {}})
+        emit({"type": "step_start", "sessionID": sid, "part": {}})
     else:
         emit({"event": "init", "conversation_id": sid})
 
@@ -241,19 +239,12 @@ def end_records(agent, sid, mode):
                 r["permission_denials"] = [{"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}}]
             emit(r)
     elif agent == "codex":
-        if mode == "fail":
-            emit({"type": "turn.failed", "error": {"message": "You've hit your usage limit"}})
-        else:
-            emit({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}})
+        emit({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}})
     elif agent == "opencode":
         emit({"type": "step_finish", "sessionID": sid, "part": {"tokens": {"input": 1}, "cost": 0}})
-        if mode == "fail":
-            emit({"type": "error", "sessionID": sid, "error": {"name": "APIError",
-                                                              "data": {"message": "rate limit exceeded"}}})
-        else:
-            emit({"type": "step_start", "sessionID": sid, "part": {}})
-            say(agent, sid, "fake opencode second step")
-            emit({"type": "step_finish", "sessionID": sid, "part": {"tokens": {"input": 2}, "cost": 0}})
+        emit({"type": "step_start", "sessionID": sid, "part": {}})
+        say(agent, sid, "fake opencode second step")
+        emit({"type": "step_finish", "sessionID": sid, "part": {"tokens": {"input": 2}, "cost": 0}})
     else:
         status = "error" if mode == "fail" else "success"
         r = {"response": "fake agy turn done", "status": status, "usage": {"input_tokens": 3}}
@@ -300,8 +291,8 @@ def detach(fd, slug):
         f.write("%d %s\n" % (g, lstart(g)))
 
 
-def hold(fd, slug, sec=60):
-    end = time.time() + sec
+def hold(fd, slug):
+    end = time.time() + 60
     path = os.path.join(fd, "release", slug)
     while time.time() < end and not os.path.exists(path):
         time.sleep(0.05)
@@ -342,10 +333,6 @@ def turn(agent, argv):
             break
     words = spec.split() or ["ok"]
     mode, opts = words[0], words[1:]
-    code = 0
-    for w in opts:
-        if w.startswith("exit="):
-            code = int(w[5:])
     rec = {"agent": agent, "slug": slug, "invocation": inv, "argv": argv, "cwd": os.getcwd(), "pid": os.getpid(),
            "mode": mode}
     s0 = os.fstat(0)
@@ -399,7 +386,7 @@ def turn(agent, argv):
     if not o["resume"] and not os.path.exists(spath):
         with open(spath, "w") as f:
             f.write(sid + "\n")
-    signal.signal(signal.SIGINT, signal.SIG_IGN if mode == "ignore-int" else lambda s, f: os._exit(130))
+    signal.signal(signal.SIGINT, lambda s, f: os._exit(130))
     if mode != "silent":
         start_records(agent, sid, mode)
     if mode == "big":
@@ -416,7 +403,7 @@ def turn(agent, argv):
     if mode == "prose":
         say(agent, sid, "Reading about the usage limit, rate limit and quota exceeded wording in the docs.")
         say(agent, sid, "Do you want to proceed? (y/n) — 1. Yes  2. No — that prompt is only quoted here.")
-    if mode in ("hold", "ignore-int", "child-hold"):
+    if mode in ("hold", "child-hold"):
         say(agent, sid, "fake %s is working" % agent)
     if mode == "child-hold":
         kid(fd, slug, "child", ignore_term="stubborn" in opts)   # stubborn: the child ignores TERM
@@ -427,13 +414,13 @@ def turn(agent, argv):
         handoff(slug, "done", inv, declared=a, work=True)
     if mode == "detached":
         detach(fd, slug)
-    if mode in ("hold", "silent", "ignore-int", "child-hold"):
+    if mode in ("hold", "silent", "child-hold"):
         hold(fd, slug)
     if mode == "handoff":
-        handoff(slug, opts[0] if opts and not opts[0].startswith("exit=") else "done", inv)
+        handoff(slug, opts[0] if opts else "done", inv)
     if mode == "crash":
         sys.stderr.write("fake %s: protocol broken, giving up\n" % agent)
-        return code or 2
+        return 2
     if mode != "silent":
         say(agent, sid, "fake %s did invocation %s" % (agent, inv))
         end_records(agent, sid, mode)
@@ -441,8 +428,8 @@ def turn(agent, argv):
         sys.stdout.write("{\"type\": \"partial")
         sys.stdout.flush()
     if mode == "fail":
-        return code or 1
-    return code
+        return 1
+    return 0
 
 
 def main(argv):
