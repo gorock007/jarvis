@@ -176,38 +176,32 @@ still() { # $1 pid, $2 pgid, $3 command: is that PID still the process that was 
   [ "$(ps -ww -o command= -p "$1" 2>/dev/null | sed 's/[[:space:]]*$//')" = "$3" ]
 }
 
+# Runs a command with each PID in $1 (owned_procs lines) appended, only if `still`
+# confirms it right before; prints the PIDs where the command succeeded.
+each_still() {
+  local list=$1 pid pgid cmd
+  shift
+  while read -r _ pid pgid _ _ _ cmd; do
+    [ -n "$pid" ] && still "$pid" "$pgid" "$cmd" && "$@" "$pid" 2>/dev/null && echo "$pid"
+  done <<EOF
+$list
+EOF
+}
+
 # Stop the processes in $1 (owned_procs lines), except every process group
 # holding a PID in $2. Each one is checked again right before it's signalled, so
 # a PID reused since the listing is left alone. TERM, then KILL after 10 s.
 # Prints "<stopped> <needed KILL>", counting a browser's helpers that exit with it.
 stop_procs() {
-  local list pid pgid cmd n=0 hard=0 i=0 alive
+  local list n hard i=0
   list=$(drop_declared "$1" "$2")
-  while read -r _ pid pgid _ _ _ cmd; do
-    [ -n "$pid" ] && still "$pid" "$pgid" "$cmd" && n=$((n + 1))
-  done <<EOF
-$list
-EOF
-  while read -r _ pid pgid _ _ _ cmd; do
-    [ -n "$pid" ] && still "$pid" "$pgid" "$cmd" && kill -TERM "$pid" 2>/dev/null
-  done <<EOF
-$list
-EOF
+  n=$(each_still "$list" true | grep -c .)
+  each_still "$list" kill -TERM >/dev/null
   while [ $n -gt 0 ] && [ $i -lt 10 ]; do
-    alive=0
-    while read -r _ pid pgid _ _ _ cmd; do
-      [ -n "$pid" ] && still "$pid" "$pgid" "$cmd" && alive=1
-    done <<EOF
-$list
-EOF
-    [ $alive = 0 ] && break
+    [ -n "$(each_still "$list" true)" ] || break
     sleep 1; i=$((i + 1))
   done
-  while read -r _ pid pgid _ _ _ cmd; do
-    [ -n "$pid" ] && still "$pid" "$pgid" "$cmd" && kill -KILL "$pid" 2>/dev/null && hard=$((hard + 1))
-  done <<EOF
-$list
-EOF
+  hard=$(each_still "$list" kill -KILL | grep -c .)
   echo "$n $hard"
 }
 

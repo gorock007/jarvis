@@ -1491,6 +1491,20 @@ class ProcsTest(ProcTemp):
         self.assertFalse(procs.same_proc(p.pid, st))
         p.wait()
 
+    def test_stop_procs_signals_only_what_was_listed(self):
+        """lib/leftovers.sh's stop_procs: a listed PID that now runs something else, or in another group, is left alone."""
+        mine, stubborn = self.spawn("sleep", "30", start_new_session=True), \
+            self.spawn("sh", "-c", 'trap "" TERM; echo ready; exec sleep 30', ready=True, start_new_session=True)
+        other, regrouped, kept = (self.spawn("sleep", "30", start_new_session=True) for _ in range(3))
+        time.sleep(0.1)  # stubborn's exec
+        row = lambda p, cmd="sleep 30", pgid=0: "r %d %d 1 00:01 0.0 %s" % (p.pid, pgid or p.pid, cmd)  # noqa: E731
+        rows = [row(mine), row(stubborn), row(other, "sleep 31"), row(regrouped, pgid=os.getpgid(0)), row(kept)]
+        out = bash_fn('. "$L/runs.sh"; . "$L/leftovers.sh"; sleep() { command sleep 0.1; }; stop_procs "$1" "$2"',
+                      "\n".join(rows), str(kept.pid)).stdout.decode()
+        self.assertEqual(out, "2 1\n")
+        self.assertEqual((mine.wait(5), stubborn.wait(5)), (-signal.SIGTERM, -signal.SIGKILL))
+        self.assertEqual([p.poll() for p in (other, regrouped, kept)], [None] * 3)
+
     def test_start_epoch_and_after_end(self):
         st = procs.lstart_of(os.getpid())
         e = procs.start_epoch(st)
