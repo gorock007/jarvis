@@ -115,7 +115,7 @@ def main():
             g = grade_review(ans, json.load(open(os.path.join(HERE, "review", ev["fixture"], "expected.json"))))
         g.update(fixture=ev["fixture"], rep=ev["rep"], cost=rec.get("total_cost_usd") or 0.0,
                  tokens=tokens(rec), output=(rec.get("usage") or {}).get("output_tokens", 0),
-                 seconds=(rec.get("duration_ms") or 0) / 1000, error=rec.get("is_error"))
+                 seconds=(rec.get("duration_ms") or 0) / 1000)
         c = by_config.setdefault(ev["config"], {"model": ev["model"], "effort": ev["effort"],
                                                 "routing": [], "review": []})
         c[ev["task"]].append(g)

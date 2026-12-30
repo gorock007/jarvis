@@ -24,7 +24,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
@@ -37,7 +36,6 @@ BUDGET = 20.0
 REVIEW_MODEL = "claude-opus-5-5"
 # Exclusion boundary from the brief: anything from here on lists the targets.
 CUTOFF_LOCAL = dt.datetime(2026, 11, 7, 21, 0, tzinfo=SYDNEY)
-M2_DESIGN = "2026-11-07-2127-m2-lessons-pass-design.md"
 POLICY = ["plugins/jarvis/skills/run/SKILL.md", "plugins/jarvis/skills/run/references/handoffs.md"]
 
 # Chronological. extra = whole files at C, identical in both arms (the brief's two exceptions).
@@ -161,10 +159,7 @@ def build_history(f, work):
     for p in sorted((REPO / "handoffs/merged").glob("*.md")):
         text = p.read_text(encoding="utf-8")
         hb = re.search(r"(?m)^brief:[ \t]*(\S+)", text)
-        if p.name == M2_DESIGN or handoff_time(p.name) >= CUTOFF_LOCAL:
-            skipped["after_cutoff"] += 1
-            continue
-        if handoff_time(p.name) >= ct:
+        if handoff_time(p.name) >= min(ct, CUTOFF_LOCAL):
             skipped["after_cutoff"] += 1
             continue
         if "handoffs/merged/" + p.name == f["handoff"] or (hb and hb[1] == f["brief"]):
@@ -229,16 +224,9 @@ def review_cost(nbytes, extra=0):
     return tokens * 4 / 1e6 + 4000 * 20 / 1e6
 
 
-def policy_and_files(f):
-    parts = []
-    for rel in POLICY:
-        parts.append("=== HISTORICAL REVIEW POLICY: %s (as at the commit before the change) ===\n%s" % (rel, git("show", f["parent"] + ":" + rel)))
-    return parts
-
-
 def packet(f, lessons_text):
-    redactions = 0
-    parts = policy_and_files(f)
+    parts = ["=== HISTORICAL REVIEW POLICY: %s (as at the commit before the change) ===\n%s" % (rel, git("show", f["parent"] + ":" + rel))
+             for rel in POLICY]
     parts.append("=== BRIEF the worker was given: %s ===\n%s" % (f["brief"], (REPO / f["brief"]).read_text(encoding="utf-8")))
     parts.append("=== HANDOFF the worker wrote: %s ===\n%s" % (f["handoff"], (REPO / f["handoff"]).read_text(encoding="utf-8")))
     parts.append("=== git diff %s %s ===\n%s" % (f["parent"][:7], f["id"], git("diff", f["parent"], f["commit"])))
@@ -287,10 +275,10 @@ def cmd_main(args):
     if total > BUDGET:
         print("estimate exceeds the budget: stop, spend nothing", file=sys.stderr)
         return 2
-    return freeze(args, work, facts, summaries, labels)
+    return freeze(work, facts, summaries)
 
 
-def freeze(args, work, facts, summaries, labels):
+def freeze(work, facts, summaries):
     fx = HERE / "fixtures"
     res = HERE / "results"
     res.mkdir(exist_ok=True)
@@ -305,7 +293,6 @@ def freeze(args, work, facts, summaries, labels):
         for attempt in (1, 2):
             proc = lessons_cmd(root, "propose", work=work)
             runs = run_records(root)
-            cost = sum(r.get("total_cost_usd") or 0 for r in runs)
             info["attempts"].append({"returncode": proc.returncode, "stderr": proc.stderr.strip()[:300],
                                      "exit_state": runs[-1].get("exit_state") if runs else None})
             if proc.returncode == 0:
@@ -392,9 +379,9 @@ def blind():
     cases = json.loads((HERE / "cases.json").read_text())
     raw = HERE / "results/raw"
     rng = random.SystemRandom()
-    key, out, used = {}, ["# Blind review outputs", "",
-                          "Arms are hidden. For each output, list which labels in labels.json it catches (mechanism and causal",
-                          "failure, not just the file) in results/annotations.json, then run score.py.", ""], set()
+    key, out = {}, ["# Blind review outputs", "",
+                    "Arms are hidden. For each output, list which labels in labels.json it catches (mechanism and causal",
+                    "failure, not just the file) in results/annotations.json, then run score.py.", ""]
     template = {}
     for c in cases["cases"]:
         files = sorted(raw.glob("%s.*.json" % c["id"]))
@@ -405,9 +392,8 @@ def blind():
         for p in files:
             _, arm, rep = p.stem.split(".")
             ident = secrets.token_hex(4)
-            while ident in used:
+            while ident in key:
                 ident = secrets.token_hex(4)
-            used.add(ident)
             key[ident] = {"fixture": c["id"], "arm": arm, "rep": int(rep[1:])}
             template[ident] = {"caught": [], "false_blocking": 0, "new_genuine": 0, "note": ""}
             data = json.loads(p.read_text())["structured_output"]

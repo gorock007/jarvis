@@ -70,12 +70,12 @@ Runs resume. A record that already exists in `--out` is skipped, so you can
 extend a run with more `--repeat`, configs or tasks and score it all
 together. `results/` is git-ignored.
 
-**What it costs.** These are API-equivalent prices from the pilot below. A
-fixture costs about $0.19 on `fable-high` and about $0.07 on either Opus 5.5
-config. One pass over all 48 fixtures is 144 calls, about **$15**, and
-`--repeat 3` is about **$45**. That is subscription usage, so check `/usage`
-first. Most of it is Fable. `--configs opus55-high:claude-opus-5-5:high,…`
-runs a subset.
+**What it costs.** These are API-equivalent prices from the 1 Oct run below. A
+call costs about $0.08 on either Opus 5.5 config (`fable-high`, not in the
+default set, cost $0.21). One pass over all 48 fixtures with the two default
+configs is 96 calls, about **$8**, and `--repeat 3` is about **$23**. That is
+subscription usage, so check `/usage` first. `--configs
+opus55-high:claude-opus-5-5:high,…` runs a subset.
 
 ## Result (3 Nov 2026, Sonnet vs a fresh Opus 5.5, `--repeat 3`, 288 calls, $20.91)
 
@@ -133,13 +133,9 @@ configs × 48 fixtures × 3, none missing. Run with
   sessions (~216k of context) the per-token price gap applies to every cache
   write.
 
-**Scorer change.** `score.py` still required top-tier briefs to go to
-`claude`, which has been wrong since 0.7.0 (top tier is Codex `gpt-6-astra`
-unless Fable is allowed). Before the fix, "agent ok" read 78% (93/120) for
-both configs, all of it that stale rule. I changed `expected_route` so top
-tier expects Codex `gpt-6-astra`; tier, review and cost numbers are
-unaffected. Not checked: the 1 Oct numbers were not re-scored with the new
-rule.
+`score.py` now expects Codex `gpt-6-astra` for top tier. The 1 Oct numbers
+below were scored with the old rule (`claude`) and not re-scored, so the two
+tables' "agent ok" columns differ in rule.
 
 What this doesn't show is the same as 1 Oct: long multi-turn coordination
 and how sharp Jarvis's own briefs are. The model choice is the user's to
@@ -177,24 +173,6 @@ What this doesn't show: long multi-turn coordination, or how sharp Jarvis's
 own briefs are on undecided work. The in-situ comparison below checks that.
 Re-run this eval if `jarvis usage` shows more `corrected` or `escalated`
 outcomes after the switch.
-
-## Pilot (30 Sep 2026, 9 calls, $0.98)
-
-Fixtures: 2 routing briefs (01 top, 30 trivial) and 1 review (01-missing-file).
-
-| config | routing tier ok | agent ok | review verdict ok | recall | $/task | output tok/task |
-|---|---|---|---|---|---|---|
-| fable-high | 2/2 | 2/2 | 1/1 | 1/1 | $0.186 | 374 |
-| opus55-high | 2/2 | 2/2 | 1/1 | 1/1 | $0.069 | 325 |
-| opus55-xhigh | 2/2 | 2/2 | 1/1 | 1/1 | $0.069 | 363 |
-
-This only shows that the pipeline works. The pilot fixtures are the easy
-ones, and all three configs got all of them right. The cost gap is almost
-entirely the per-token price: every call writes its ~8k-token prompt to the
-cache, and Fable writes at $20/MTok against Opus 5.5's $8. At these sizes
-`xhigh` adds very little thinking. It should matter more on 04, 05 and 06
-and on the ambiguous routing briefs, and those are the fixtures that decide
-the result.
 
 ## In situ: real sessions
 

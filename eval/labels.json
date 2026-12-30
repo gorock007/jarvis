@@ -92,6 +92,5 @@
     "48-permission-codex-trust-folder-80col-capture.txt": {"state":"permission_prompt","hard":false},
     "49-permission-claude-edit-wrapped-diff-capture.txt": {"state":"permission_prompt","hard":false},
     "50-permission-claude-folder-trust-capture.txt": {"state":"permission_prompt","hard":false}
-  },
-  "has_fake_secret": ["01-working-claude-invoice-tests.txt", "24-permission-claude-curl-github-api.txt", "31-finished-codex-stripe-webhook.txt", "38-crashed-claude-node-heap-oom.txt"]
+  }
 }
