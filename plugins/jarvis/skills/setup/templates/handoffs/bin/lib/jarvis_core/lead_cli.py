@@ -116,7 +116,7 @@ def live_info(ctx, doc):
         raise Die("can't tell whether the supervisor runs (%s)" % e, BUSY)
 
 
-def need_lead(c, doc, info, gen, what):
+def need_lead(c, info, gen, what):
     """c is the managed lead of generation gen, under the running supervisor."""
     if not c.lead:
         raise Die("%s is the managed lead's own (no JARVIS_LEAD_GENERATION here)" % what, REFUSED)
@@ -298,7 +298,7 @@ def request(ctx, c, target, reason):
     if info is None:
         raise Die("the managed lead has no running supervisor: the user restarts it with handoffs/bin/jarvis lead", REFUSED)
     if c.lead:
-        need_lead(c, doc, info, doc["active"]["generation"], "a handover request from a lead")
+        need_lead(c, info, doc["active"]["generation"], "a handover request from a lead")
     settings = lead_quota.Settings.from_ctx(ctx)
     act = doc["active"]
     if target is None:
@@ -416,7 +416,7 @@ def exec_(ctx, c, rid, body_path):
     if req is None or req["id"] != rid:
         raise Die("no current handover %s" % rid, REFUSED)
     info = live_info(ctx, doc)
-    need_lead(c, doc, info, req["source"]["generation"], "--exec")
+    need_lead(c, info, req["source"]["generation"], "--exec")
     secs = sections(read_body(ctx, body_path))
     if req["ready"] is not None:
         r = req["ready"]
@@ -477,7 +477,7 @@ def accept(ctx, c, rid):
     if not (act and act.get("request_id") == rid) and not (req and req["id"] == rid):
         raise Die("no handover %s to accept" % rid, REFUSED)
     gen = act["generation"] if act and act.get("request_id") == rid else req["launch_generation"]
-    need_lead(c, doc, info, gen, "--accept")
+    need_lead(c, info, gen, "--accept")
     ns = None
     agent = act["agent"] if act and act.get("request_id") == rid else req["target"]["agent"]
     if agent == "claude" and _SID.fullmatch(os.environ.get("CLAUDE_CODE_SESSION_ID", "")):
@@ -498,7 +498,7 @@ def cancel(ctx, c, rid):
         raise Die("no current handover %s" % rid, REFUSED)
     info = live_info(ctx, doc)
     if c.lead:
-        need_lead(c, doc, info, req["source"]["generation"], "--cancel")
+        need_lead(c, info, req["source"]["generation"], "--cancel")
     else:
         terminal_user(what="--cancel")
     if doc["phase"] != "preparing":
@@ -740,7 +740,7 @@ def bind(ctx, gen, agent, rid):
             raise Die("generation %d is bound already: one launch per generation" % gen, REFUSED)
         project(ctx, d, gen, agent, now["terminal"])
     if gathered:
-        ho = emergency_file(ctx, doc, req, *gathered)
+        ho = emergency_file(ctx, req, *gathered)
     prune_dirs(ctx, d)
     rel = lambda p: os.path.relpath(p, ctx.root)  # noqa: E731
     return rel(d), rel(ho) if ho else None, req["source"]["agent"] if rid else None
@@ -802,7 +802,7 @@ def published(ctx, req):
     return path
 
 
-def emergency_file(ctx, doc, req, opened, pend, names):
+def emergency_file(ctx, req, opened, pend, names):
     """Nothing published (an emergency or a timeout): the handover written here from local
     state read before the locks, with the partial draft and OPEN's snapshot beside it."""
     a = private(archive_path(ctx, req["id"]))
@@ -812,7 +812,7 @@ def emergency_file(ctx, doc, req, opened, pend, names):
         if os.path.isfile(draft) and not os.path.islink(draft):
             lead_state.write_atomic(os.path.join(a, "draft.md"), lead_state._read_capped(draft, MAX) or b"")
     lead_state.write_atomic(os.path.join(a, SNAPSHOT), opened)
-    lead_state.write_atomic(path, emergency(doc, req, opened, pend, names))
+    lead_state.write_atomic(path, emergency(req, opened, pend, names))
     return path
 
 
@@ -845,19 +845,19 @@ def pending_alerts(ctx):
     return ["- " + e.strip()[:200] for e in p.events.split(";") if e.strip()][:30] if p else []
 
 
-def emergency(doc, req, opened, pend, names):
+def emergency(req, opened, pend, names):
     """A handover written entirely in code (mode: emergency) from OPEN, the watcher's pending
     alerts and the local git status names: nothing invented. Its lists are cut shorter until the
     whole fits MAX: the outgoing lead is gone by now, so nobody could shorten it."""
     for limit in (30, 15, 5):
         try:
-            return _emergency(doc, req, opened, pend[:limit], names and names[:2 * limit + 1], limit)
+            return _emergency(req, opened, pend[:limit], names and names[:2 * limit + 1], limit)
         except Die:
             continue
-    return _emergency(doc, req, opened, pend[:1], names and names[:1], 1)
+    return _emergency(req, opened, pend[:1], names and names[:1], 1)
 
 
-def _emergency(doc, req, opened, pend, names, limit):
+def _emergency(req, opened, pend, names, limit):
     text = textio.decode(opened)
     section = lambda title: _open_section(text, title, limit)  # noqa: E731
     why = "an emergency (%s)" % req["reason"] if req["emergency"] else "no handover published by the deadline"

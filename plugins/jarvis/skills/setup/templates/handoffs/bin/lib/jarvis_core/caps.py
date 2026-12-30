@@ -134,16 +134,9 @@ def dur(seconds):
     return "%dm" % (s // 60)
 
 
-def _read_lines(path):
-    try:
-        return textio.read_lines(path)
-    except OSError:
-        return []
-
-
 def rec_get(path, key):
     """core.sh's rec_get: the first "key: " line's value, "" without one."""
-    v = records.value_of(_read_lines(path), key)
+    v = records.value_of(textio.lines_or_empty(path, OSError), key)
     return "" if v is None else v
 
 
@@ -161,7 +154,7 @@ def _session_id(path):
 
 
 def _running(path):
-    return "state: running" in _read_lines(path)
+    return "state: running" in textio.lines_or_empty(path, OSError)
 
 
 # ---------------------------------------------------------------- transcripts
@@ -259,7 +252,7 @@ def _jar(ctx):
     if lead_is_claude(ctx):
         t = openmd.jarvis_terminal(ctx.open)
         if t:
-            jar.update(_read_lines(os.path.join(ctx.state, "sessions", t)))
+            jar.update(textio.lines_or_empty(os.path.join(ctx.state, "sessions", t), OSError))
         jar.update(_session_id(os.path.join(ctx.state, "session.json")))
     st = runs.store(ctx)
     for r in runs._files(st.dir):
@@ -267,7 +260,7 @@ def _jar(ctx):
         if not (os.path.isfile(f) and _running(f)):
             continue
         m = (textio.words(st.get(r, "model")) or [""])[0]
-        for sid in textio.words("\n".join(_read_lines(os.path.join(ctx.state, "sessions", r)))):
+        for sid in textio.words("\n".join(textio.lines_or_empty(os.path.join(ctx.state, "sessions", r), OSError))):
             jar.add(sid)
             regm.setdefault(sid, m)
     jar.discard("")
@@ -322,28 +315,13 @@ def claude_active(ctx):
     win = ctx.config.int("JARVIS_ACTIVE_MIN") * 60000
     t = now() * 1000
     rows = []
-    if recs:
-        uid = str(os.getuid())
-        for line in procs._ps(["-axww", "-o", "pid=,uid=,stat=,lstart=,command="]):
-            f = line.split()
-            if len(f) < 8 or f[1] != uid or f[0] not in sid or f[2].startswith("Z"):
-                continue
-            p = f[0]
-            if start[p]:
-                if start[p] != " ".join(f[3:8]):
-                    continue
-            else:
-                c = line
-                for _ in range(8):
-                    c = procs._FIELD.sub("", c, count=1)
-                if not procs._CLAUDE.search(c):
-                    continue
-            why = ("busy" if st[p] == "busy" else "recent" if up[p] >= t - win
-                   else "jarvis" if sid[p] in jar else "idle")
-            m = "-"
-            if why != "idle":
-                m = canon_or_unknown(regm.get(sid[p], "") or sess_model(ctx, cwd[p], sid[p]))
-            rows.append((p, sid[p], proj_of(ctx, cwd[p]), m, why, str(born[p]), str(up[p])))
+    for p, _ in procs.verified(start):
+        why = ("busy" if st[p] == "busy" else "recent" if up[p] >= t - win
+               else "jarvis" if sid[p] in jar else "idle")
+        m = "-"
+        if why != "idle":
+            m = canon_or_unknown(regm.get(sid[p], "") or sess_model(ctx, cwd[p], sid[p]))
+        rows.append((p, sid[p], proj_of(ctx, cwd[p]), m, why, str(born[p]), str(up[p])))
     # headless Claude invocations, once each: a session record naming the same process gives way
     # to the index entry, which knows the model the run was spawned on
     hl = headless_cap_entries(ctx)
@@ -400,7 +378,7 @@ def jarvis_sids(ctx, proj):
         w = openmd._session_word(f) or ""
         if not w or w.startswith("<") or "/" in w or w.startswith("."):
             continue
-        out += textio.words("\n".join(_read_lines(os.path.join(proj, STATE, "sessions", w))))
+        out += textio.words("\n".join(textio.lines_or_empty(os.path.join(proj, STATE, "sessions", w), OSError)))
     return out + _session_id(os.path.join(proj, STATE, "session.json"))
 
 

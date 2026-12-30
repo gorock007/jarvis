@@ -3795,8 +3795,8 @@ class WatchEventTest(WatchBase):
         '{"kind":"stop","t":1040,"run":"r1"}',
     ]
 
-    def event(self, run, gen=""):
-        return watch.watch_event(self.ctx, run, gen)
+    def event(self, run):
+        return watch.watch_event(self.ctx, run)
 
     def test_events(self):
         self.record("r1", brief="handoffs/briefs/x.md", agent="claude", spawned="1000")
@@ -3804,10 +3804,6 @@ class WatchEventTest(WatchBase):
         f = os.path.join(self.state, "events/x.jsonl")
         write(f, "\n".join(self.LINES) + "\n")
         self.assertEqual(self.event("r1"), ("1015", "stop", "1000", "8"))
-        self.assertEqual(self.event("r1", "g1"), ("1000", "working", "1000", "2"))
-        self.assertEqual(self.event("r1", "g2"), ("1010", "permission", "1000", "5"))
-        self.assertEqual(self.event("r1", "g10"), ("1015", "stop", "1000", "8"))
-        self.assertIsNone(self.event("r1", "g3"))
         self.assertIsNone(self.event("r2"), "r2 has no record: no agent")
         self.record("r2", brief="handoffs/briefs/x.md", agent="codex", spawned="1001")
         self.assertEqual(self.event("r2"), ("1005", "stop", "1001", "3"))

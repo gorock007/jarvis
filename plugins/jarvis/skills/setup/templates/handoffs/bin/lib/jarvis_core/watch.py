@@ -129,11 +129,10 @@ def _brief_slug(brief):
     return name[:-3] if name.endswith(".md") and name != ".md" else name
 
 
-def watch_event(ctx, run, generation=""):
+def watch_event(ctx, run):
     """The run's last hook event since it was spawned: (t, kind, turn, line), each as bash
     printed it (turn: its last working event, else the spawn; line: the event's line number),
-    or None. Only its own run's lines count, and with generation only that headless
-    invocation's, so a respawn or a resume starts clean."""
+    or None. Only its own run's lines since it was spawned count, so a respawn starts clean."""
     rs = records.RecordStore(ctx.state)
     if rs.get(run, "agent") not in EVENT_AGENTS:
         return None
@@ -147,7 +146,6 @@ def watch_event(ctx, run, generation=""):
         lines = textio.read_lines(f)
     except OSError:
         return None
-    gen = ',"generation":"%s"' % generation
     last = turn = None
     for n, line in enumerate(lines, 1):
         m = _EVENT.match(line)
@@ -155,8 +153,6 @@ def watch_event(ctx, run, generation=""):
             continue
         t, k, r = m.groups()
         if r != run or int(t) < sp or k not in EVENT_KINDS:
-            continue
-        if generation and gen not in line:
             continue
         if k == "working":
             turn = t
@@ -1616,7 +1612,7 @@ def _settle(t, new, new_kinds, pr=None, send=True):
     with_pr = False
     try:
         p = watch_pending.read(state)
-        items = _pr_collect(t, pr, p) if lk else []
+        items = _pr_collect(pr, p) if lk else []
         with_pr = bool(items) or (p is not None and p.raw is not None)
         if with_pr:
             _pr_merge(t, new, new_kinds, p, items)
@@ -1691,7 +1687,7 @@ def _external(t):
 
 # ---------------------------------------------------------------- PR alerts in the batch
 
-def _pr_collect(t, pr, p):
+def _pr_collect(pr, p):
     """Under watch.pending.lock: a finished poll slice merged into pr-state.json, then the outbox
     records the batch doesn't hold yet. [] with polling off (queued records wait in pr-state.json,
     which isn't read), or when the batch's PR metadata is unreadable (held for a manual ack)."""

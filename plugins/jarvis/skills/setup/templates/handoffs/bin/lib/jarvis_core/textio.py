@@ -39,6 +39,14 @@ def read_lines(path):
     return split_lines(read_text(path))
 
 
+def lines_or_empty(path, errors):
+    """read_lines, [] on the given errors: the caller says which failures read as no file."""
+    try:
+        return read_lines(path)
+    except errors:
+        return []
+
+
 def words(s):
     """Split as bash splits an unquoted $var on the default IFS (space, tab, newline)."""
     return [w for w in _IFS.split(s) if w]

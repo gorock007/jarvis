@@ -72,13 +72,8 @@ def proc_info(pid, strict=False):
 
 def lstart_of(pid):
     """lstart_of: its start time as ps tells it in UTC, spaces as _; "" if gone or a zombie."""
-    if _pid(pid) is None:
-        return ""
-    for line in _ps(["-o", "stat=,lstart=", "-p", str(_pid(pid))]):
-        f = line.split()
-        if len(f) >= 6 and not f[0].startswith("Z"):
-            return "_".join(f[1:6])
-    return ""
+    info = proc_info(pid)
+    return info["start"] if info else ""
 
 
 def same_proc(pid, start, uid=None, strict=False):
@@ -164,12 +159,18 @@ def claude_here(ctx):
         sid[pid] = s
         start[pid] = re.sub(r"[ \t]+", " ", ps).strip(" ")
         st[pid] = status or "-"
-    if not sid:
-        return []
-    uid, out = str(os.getuid()), []
+    return [(p, ls.replace(" ", "_"), sid[p], st[p]) for p, ls in verified(start)]
+
+
+def verified(start):
+    """(pid, lstart) from one ps for each PID of start ({pid: its record's procStart, spaces squeezed, or ""})
+    that is still that process: ours, not a zombie, the same start time, or without one a command that runs claude."""
+    if not start:
+        return
+    uid = str(os.getuid())
     for line in _ps(["-axww", "-o", "pid=,uid=,stat=,lstart=,command="]):
         f = line.split()
-        if len(f) < 8 or f[1] != uid or f[0] not in sid or f[2].startswith("Z"):
+        if len(f) < 8 or f[1] != uid or f[0] not in start or f[2].startswith("Z"):
             continue
         ls = " ".join(f[3:8])
         if start[f[0]]:
@@ -181,8 +182,7 @@ def claude_here(ctx):
                 c = _FIELD.sub("", c, count=1)
             if not _CLAUDE.search(c):
                 continue
-        out.append((f[0], ls.replace(" ", "_"), sid[f[0]], st[f[0]]))
-    return out
+        yield f[0], ls
 
 
 def rows(lines):
