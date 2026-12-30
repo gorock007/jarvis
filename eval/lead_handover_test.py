@@ -1470,6 +1470,27 @@ class HandoverRunTest(SupTemp):
         self.assertEqual((doc["active"]["generation"], doc["active"]["request_id"]), (2, rid2))
         self.assertEqual(self.launches(), ["1", "2"])
 
+    def test_a_handover_after_a_failed_one_reads_the_row_again(self):
+        """A first handover fails after it read OPEN's row; the retried lead's jarvis start then rewrites the
+        row: the next handover goes by the new one, or it stops the lead and can't start another."""
+        self.behave(gen1="detached", gen2="accept", gen3="accept")
+        self.start_sup()
+        det = until(lambda: self.pid_of(1, "detached"), what="the detached tool")
+        rid = self.request(emergency=True)
+        self.wait_state(lambda d: d["phase"] == "failed", "failed", 30)
+        os.kill(det, signal.SIGKILL)
+        until(lambda: not alive(det), what="the leftover gone")
+        rid2 = lead_state.update(self.state, lambda d: lead_state.retry(d, rid, time.time(), 120)[0])["request"]["id"]
+        self.rpc("handover", request_id=rid2)
+        self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2", 30)
+        with open(self.open, "w") as f:  # as jarvis start does
+            f.write(OPEN_TEXT.replace("jt-1 · agy/gemini-4-neon-high", "jt-1 · claude/claude-opus-5-5 · started 10:00"))
+        self.request(emergency=True, target={"agent": "agy", "model": "gemini-4-neon-high", "effort": ""})
+        doc = self.wait_state(lambda d: d["phase"] == "failed" or (d["phase"] == "active" and d["active"]["generation"] == 3),
+                              "generation 3", 30)
+        self.assertEqual((doc["phase"], (doc["request"] or {}).get("error")), ("active", None))
+        self.only_cli(3)
+
     def test_target_no_longer_eligible(self):
         self.behave(eligible=False, reason="target red now")
         self.start_sup()

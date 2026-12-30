@@ -817,7 +817,6 @@ class Supervisor:
         self.job = self.job_done = None
         self.quiesce = self.quiesce_done = None
         self.checked = None          # the request whose target recheck passed
-        self.expect_row = None
         self.pending_prepare = None  # (request id, text) waiting for the source's next stop
         self.accept_by = None
         self.dedupe = collections.OrderedDict()
@@ -1187,7 +1186,7 @@ class Supervisor:
             return
         self._archive(closed)
         self.frozen = False
-        self.checked = self.expect_row = self.pending_prepare = None
+        self.checked = self.pending_prepare = None
         self.notice("handover %s called off (%s): this lead carries on" % (rid, why))
 
     def _archive(self, closed):
@@ -1235,18 +1234,16 @@ class Supervisor:
     def _quiesce(self, doc):
         req = doc["request"]
         rid = req["id"]
-        if self.expect_row is None:
-            row = session_row(self.open)
-            if row is None or (row.split() or [""])[0] != self.terminal:
-                return self._abort(rid, "OPEN's Jarvis session row is %r, not this terminal %s" % (row, self.terminal))
-            self.expect_row = row
+        row = session_row(self.open)  # each handover's own reading: jarvis start rewrites it
+        if row is None or (row.split() or [""])[0] != self.terminal:
+            return self._abort(rid, "OPEN's Jarvis session row is %r, not this terminal %s" % (row, self.terminal))
         self.frozen = True
         self.pending_prepare = None
         self.notice("handover %s: stopping %s generation %d" % (rid, req["source"]["agent"], req["source"]["generation"]))
         c = self.child
         if c is None or c.gen != req["source"]["generation"]:
             return self._fail(rid, "the source generation %d is not this supervisor's child" % req["source"]["generation"])
-        self._stop_child(lambda res: self._stopped(res, rid))
+        self._stop_child(lambda res: self._stopped(res, rid, row))
 
     def _stop_child(self, done):
         prot = self.protected()
@@ -1262,7 +1259,7 @@ class Supervisor:
             done(res)
         self.quiesce_done = finish
 
-    def _stopped(self, res, rid):
+    def _stopped(self, res, rid, row):
         kind, why = res
         if kind == "isolation":
             return self._abort(rid, why)
@@ -1281,10 +1278,9 @@ class Supervisor:
             return self._fail(rid, "begin_start: %s" % e)
         t = doc["request"]["target"]
         try:
-            replace_session_row(self.state, self.open, self.expect_row, "%s · %s/%s" % (self.terminal, t["agent"], t["model"]))
+            replace_session_row(self.state, self.open, row, "%s · %s/%s" % (self.terminal, t["agent"], t["model"]))
         except (lead_state.Conflict, lead_state.StateError, lead_state.Busy, OSError) as e:
             return self._fail(rid, "OPEN's session row: %s" % e)
-        self.expect_row = None
         self.notice("handover %s: starting %s/%s as generation %d" % (rid, t["agent"], t["model"], gen))
 
     def _stop_tick(self, doc):
