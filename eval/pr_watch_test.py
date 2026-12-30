@@ -1669,6 +1669,11 @@ class PrStatusTest(LoopBase):
             watch.cmd_watch(make_ctx(self.root, **dict(self.cfg, **cfg)), ["--pr-status"])
         return out.getvalue()
 
+    def test_a_cap_it_cant_take_is_said(self):
+        self.assertIn("PR polling: JARVIS_PR_MAX_COMMENT_WAKES=200: give a whole number 0-100; using 10\n",
+                      self.status(JARVIS_PR_MAX_COMMENT_WAKES="200"))
+        self.assertNotIn("MAX_COMMENT_WAKES", self.status())
+
     def test_local_summary(self):
         def no_net(*a, **k):
             raise AssertionError("--pr-status ran a process")

@@ -185,6 +185,19 @@ class LocksTest(Temp):
         self.assertTrue(m.acquire(), "models_lock: past 2 minutes is stale")
         m.release()
 
+    def test_a_stale_lock_that_cant_be_removed(self):
+        """A file in it (Finder's .DS_Store): given up after the usual tries, not spun on for ever."""
+        old = time.time() - 600
+        for make in (locks.MkdirLock.pending, locks.MkdirLock.models):
+            lk = make(self.tmp)
+            lk.tries, lk.interval = 3, 0.01
+            os.mkdir(lk.path)
+            write(os.path.join(lk.path, ".DS_Store"))
+            os.utime(lk.path, (old, old))
+            with unittest.mock.patch.object(locks.os, "rmdir", side_effect=OSError(66, "not empty")) as rm:
+                rm.side_effect = [OSError(66, "not empty")] * 10 + [KeyboardInterrupt]
+                self.assertFalse(lk.acquire(), lk.path)
+
     def test_flock_excludes_perl_flock(self):
         lk = self.path("r.write-lock")
         ready = self.path("ready")
@@ -3845,6 +3858,10 @@ class WatchHandoffTest(WatchBase):
                 self.assertIs(watch.handoff_checks_pending(f), want)
                 self.assertEqual(self.sh('handoff_checks_pending "$1"', f, check=False).returncode == 0, want)
         self.assertFalse(watch.handoff_checks_pending(os.path.join(self.root, "handoffs/none.md")))
+        for line, want in (("pytest -k check_pending: 3 passed", False), ("selftest ok; no checks pending", False),
+                           ("selftest: CHECK_PENDING.", True), ("two checks pending", True)):
+            write(f, "# t\nstatus: done\n## Checks run\n- %s\n" % line)
+            self.assertIs(watch.handoff_checks_pending(f), want, line)
 
     def since(self, value, brief="handoffs/briefs/x.md", epoch="0", status="done", name="2026-10-20-1200-h.md", ctx=None, extra=""):
         ctx = ctx or self.ctx
@@ -4375,6 +4392,35 @@ class WatchTickTest(TickBase):
     def rs_get(self, key, run=None):
         return records.RecordStore(self.state).get(run or self.RUN, key)
 
+    def test_screen_stall_beside_an_earlier_runs_handoff(self):
+        self.handoff(mtime=self.spawned - 3600)
+        self.br.screens[self.RUN] = "frozen"
+        self.tick()
+        self.age(self.scr(), 16)
+        self.tick()
+        self.assertEqual(self.br.sends(self.RUN), [(watch.NUDGE,)], "that handoff isn't this run's")
+
+    def test_machine_events_are_logged_as_the_machines(self):
+        self.br.screens[self.RUN] = "busy"
+        with unittest.mock.patch.object(watch.machine, "watch_events", return_value=[("machine-load:1", "load", " machine load 99;")]):
+            self.tick()
+        self.assertIn("T\tsource\tload:machine\t1", watch_log_lines(self.state))
+
+    def test_an_event_added_during_the_send_stays(self):
+        """jarvis watch --once beside the loop: what it adds while the loop's send runs isn't dropped with the batch sent."""
+        self.handoff()
+        real = watch.deliver
+
+        def deliver(t, term, events, kinds):
+            watch.pending_put(self.state, self.pending("opened"), kinds + " prompt", events + " worker w9 waits;")
+            return real(t, term, events, kinds)
+        with unittest.mock.patch.object(watch, "deliver", deliver):
+            self.tick()
+        self.assertEqual((self.pending("kinds"), self.pending("events")), (" prompt", " worker w9 waits;"))
+        self.tick()
+        self.assertEqual(self.br.sends("jt")[-1], ("[jarvis watch] worker w9 waits;",))
+        self.assertFalse(self.has_pending())
+
     def test_batch_hold(self):
         self.config(JARVIS_BATCH_SEC="600")
         self.handoff()
@@ -4543,10 +4589,10 @@ class WatchTickTest(TickBase):
         self.br.screens[self.RUN] = "moved"
         self.tick()
         self.age(self.scr(), 30)
-        self.handoff(mtime=1)
+        self.handoff(mtime=self.spawned + 5)
         self.tick()
         self.assertEqual([s[0] for s in self.br.sends("jt")][1:], ["[jarvis watch] handoff handoffs/2026-12-06-1000-w.md (done);"],
-                         "a handoff for the line's brief, any time: no stall")
+                         "a handoff for the line's brief since the run was spawned: no stall")
 
     def test_stale_screens(self):
         for n in ("screen-gone", "screen-" + self.RUN, ".screen-x", "screen-"):
