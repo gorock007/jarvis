@@ -313,7 +313,7 @@ cmd_report() {
   command -v jq >/dev/null 2>&1 || skip "jq not installed"
   [ -s "$LOG" ] || { echo "jev: nothing logged yet ($LOG)"; exit 0; }
   jq -rs '
-    def rank: {"trivial": 0, "light": 1, "workhorse": 2, "top": 3}[.] // null;
+    def rank: if type == "string" then {"trivial": 0, "light": 1, "workhorse": 2, "top": 3}[.] else null end;
     def tally(f): group_by(f) | map("\(.[0] | f): \(length)") | join(" · ");
     (map(select(.kind == "outcome")) | map({key: .brief, value: .outcome}) | from_entries) as $out
     | (map(select(.kind == "brief")) | group_by(.brief) | map(.[-1])
