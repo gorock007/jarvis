@@ -187,7 +187,7 @@ true
 ```
 EOF
 handoff hE bE done 'src/a.sh — modified'
-V handoffs/hE.md >/dev/null 2>&1; [ $? = 2 ]; check "a block without timeout=: exit 2" $?
+out=$(V handoffs/hE.md 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -q 'needs class=<name> and timeout=<seconds>'; check "a block without timeout=: exit 2" $?
 brief bE <<'EOF'
 ```bash verify class=light timeout=5 color=red
 true
@@ -209,7 +209,7 @@ brief bE <<'EOF'
 true
 ```
 EOF
-out=$(V handoffs/hE.md 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -q "no lock class 'nosuch'"; check "an unknown lock class: exit 2" $?
+out=$(V handoffs/hE.md 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -q "no lock class 'nosuch'" && ! printf '%s' "$out" | grep -q 'check 1/1'; check "an unknown lock class: exit 2, before any check runs" $?
 leftover; check "…none of them left anything" $?
 
 echo "5. failures, tails, pipelines, blocks"
@@ -367,7 +367,7 @@ echo "9. ## Files, strictly"
 handoff hX bA done 'src/*.sh — modified'
 V handoffs/hX.md >/dev/null 2>&1; [ $? = 2 ]; check "a glob: exit 2" $?
 handoff hX bA done '../outside — created'
-V handoffs/hX.md >/dev/null 2>&1; [ $? = 2 ]; check "a parent path: exit 2" $?
+out=$(V handoffs/hX.md 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -q 'not a plain relative path'; check "a parent path: exit 2" $?
 handoff hX bA done 'src — modified'
 V handoffs/hX.md >/dev/null 2>&1; [ $? = 2 ]; check "a directory: exit 2" $?
 handoff hX bA done 'src/a.sh — modified' 'src/a.sh — deleted'
@@ -672,7 +672,8 @@ bg_in "$r" perl -e 'use Fcntl ":flock"; open(my $l, ">>", $ARGV[0]) or die; floc
   "$r/handoffs/.jarvis/run-locks/term-X.write-lock" "$tmp/locked-X"; holder=$bgpid
 waitfor 5 test -e "$tmp/locked-X"
 handoffs/bin/jarvis _run-set term-X verify_status running & w=$!
-waitfor 5 sh -c '[ "$(ps -ww -A -o command= | grep -c "[r]un-locks/term-X.write-lock")" -ge 2 ]'
+waitfor 5 sh -c 'ps -ww -A -o command= | grep -q "[_]_main__.py run-set term-X"' && sleep 0.5 && kill -0 "$w" 2>/dev/null
+check "_run-set waits while another holds the record's lock" $?
 rm -f handoffs/.jarvis/runs/term-X
 stop "$holder"
 wait "$w"; rc=$?

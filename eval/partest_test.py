@@ -60,9 +60,19 @@ class PartestTest(unittest.TestCase):
         self.assertIn("no fixture", out)
 
     def test_side_by_side_and_the_default(self):
-        body = "class T(unittest.TestCase):\n    pass\nfor i in range(4):\n    setattr(T, 'test_%d' % i, lambda self: time.sleep(0.5))\n"
-        self.assertIn("(4 side by side)", self.go(body, env={"PARTEST_JOBS": "4"})[1])
-        self.assertIn("(1 side by side)", self.go(body, env={"PARTEST_JOBS": "1"})[1])
+        body = ("class T(unittest.TestCase):\n    pass\nfor i in range(4):\n"
+                "    setattr(T, 'test_%d' % i, lambda self: (print('in', os.getpid(), flush=True), time.sleep(0.5)))\n")
+        for jobs, at_once in (("4", True), ("1", False)):
+            out = self.go(body, env={"PARTEST_JOBS": jobs})[1]
+            self.assertIn("(%s side by side)" % jobs, out)
+            pids = {x for x in out.splitlines() if x.startswith("in ")}
+            self.assertEqual(len(pids) > 1, at_once, out)
+
+    def test_zz_classes_wait_for_all_the_others(self):
+        rc, out = self.go("class A(unittest.TestCase):\n    def test_a(self):\n        time.sleep(0.5)\n        open('left', 'w').close()\n"
+                          "class ZZLast(unittest.TestCase):\n    def test_z(self): self.assertTrue(os.path.exists('left'))\n", "-j", "2")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Ran 2 tests", out)
 
     def test_a_name_goes_to_unittest(self):
         rc, out = self.go("class T(unittest.TestCase):\n    def test_a(self): pass\n    def test_b(self): self.fail()\n", "T.test_a", "-v")

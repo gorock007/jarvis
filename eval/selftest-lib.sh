@@ -21,8 +21,10 @@ unset REX_BLOCK REX_BIN SUPERSET_WORKSPACE_ID SUPERSET_TERMINAL_ID ULTRON_SESSIO
   JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN JARVIS_HOST JARVIS_OWNER JARVIS_OPEN JARVIS_OVERLAP JARVIS_PUSH \
   JARVIS_VERIFY_CONTEXT JARVIS_SPAWN_LEASE JARVIS_SPAWN_RAN JARVIS_HEADLESS_JOB ANTIGRAVITY_AGENT \
   JARVIS_LOCK_DIR JARVIS_LOCKS_HELD JARVIS_LOCK_NOINHERIT \
-  CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT
-export JARVIS_MODELS_REFRESH_H=0   # jarvis status lists the real agent CLIs' models in the background otherwise
+  CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT \
+  JARVIS_PR_POLL_MIN JARVIS_GH_BIN JARVIS_PR_REPO JARVIS_PR_WARM_SEC JARVIS_PR_COLD_SEC JARVIS_PR_AMBER_MIN JARVIS_PR_IGNORE_AUTHORS
+export JARVIS_MODELS_REFRESH_H=0 JARVIS_AGY_QUOTA_REFRESH_MIN=0   # jarvis status lists the real agent CLIs' models, and reads agy's quota, in the background otherwise
+export JARVIS_LOAD_WARN=0   # the watcher and status would warn about this machine's real load
 fails=0
 ok() { echo "  ok    $1"; }
 bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
@@ -41,6 +43,14 @@ need() {
     command -v "$t" >/dev/null 2>&1 || { echo "$st_name: skipped ($t not installed)"; echo "$st_name: all passed"; exit 0; }
   done
 }
+# body_done <its output> <its status>: after a suite's `( … ) | tee <out>`, count the checks that
+# failed in it. One that stopped partway (a failed cd, an unbound variable) prints no FAIL for
+# the checks it never reached: its status says so, so a body ends on a command that succeeds.
+body_done() {
+  [ "$2" = 0 ] || stopped "$2" | tee -a "$1"
+  fails=$((fails + $(grep -c '^  FAIL' "$1")))
+}
+stopped() { echo "  FAIL  stopped before its end (exit $1): the checks after the last one above never ran"; }
 st_done() { echo; [ "$fails" = 0 ] && echo "$st_name: all passed" || { echo "$st_name: $fails failed"; exit 1; }; }
 
 # The fake `superset` the bin/jarvis suites and spawn overlap drive

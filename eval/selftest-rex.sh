@@ -183,7 +183,7 @@ EOF
     [ "$(tr -d '\n' < "$rx/wide.pieces")" = "$wide" ] \
       && [ "$(wc -l < "$rx/wide.pieces")" -gt 1 ] \
       && LC_ALL=C awk 'length($0) > 256 {bad = 1} END {exit bad}' "$rx/wide.pieces" \
-      && while IFS= read -r p; do printf '%s' "$p" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || exit 1; done < "$rx/wide.pieces" \
+      && iconv -f UTF-8 -t UTF-8 < "$rx/wide.pieces" >/dev/null 2>&1 \
       && cmp -s "$rx/wide.C.log" "$rx/wide.en_US.UTF-8.log" \
       && [ "$(grep -c "^rex send-key -b block:$W enter" "$rx/wide.C.log")" = 1 ] \
       && [ "$(tail -n 1 "$rx/wide.C.log")" = "rex send-key -b block:$W enter" ]
@@ -225,7 +225,7 @@ EOF
     check "watch --start launches the watcher in a Rex tab" $?
 
     doc=$(R doctor 2>/dev/null)
-    printf '%s' "$doc" | grep -q '^terminals on rex:' && ! printf '%s' "$doc" | grep -q '99999999'
+    printf '%s' "$doc" | grep -q '^terminals on rex:' && printf '%s\n' "$doc" | grep -q '^  22222222 · ' && ! printf '%s' "$doc" | grep -q '99999999'
     check "doctor lists only terminal blocks on rex (filters non-terminal blocks)" $?
 
     env -u JARVIS_ROLE -u JARVIS_BRIEF -u SUPERSET_TERMINAL_ID -u ULTRON_SESSION_ID \
@@ -241,7 +241,7 @@ EOF
       && grep -q "rex block close block:$W" "$REX_LOG"
     check "merge closes the worker's Rex block" $?
   ) | tee "$tmp/rex.out"
-  n=$(grep -c '^  FAIL' "$tmp/rex.out"); fails=$((fails + n))
+  body_done "$tmp/rex.out" "${PIPESTATUS[0]}"
 st_done
 exit # inside the group: bash never reads past it
 }

@@ -226,11 +226,24 @@ fails=0
 ok() { echo "  ok    $1"; }
 bad() { echo "  FAIL  $1"; fails=$((fails + 1)); echo "  FAIL  $1" >> "$tmp/failed"; }
 check() { if [ "$2" = 0 ]; then ok "$1"; else bad "$1"; fi; }
+# body_done <its output> <its status>: after a section's `( … ) | tee <out>`, count the checks that
+# failed in it. One that stopped partway prints no FAIL for the checks it never reached.
+body_done() {
+  [ "$2" = 0 ] || echo "  FAIL  stopped before its end (exit $2): the checks after the last one above never ran" | tee -a "$1"
+  fails=$((fails + $(grep -c '^  FAIL' "$1"))); grep '^  FAIL' "$1" >> "$tmp/failed"
+}
 
 if want "caller env cleared"; then
   echo "caller env cleared"
   [ -z "${JARVIS_ROLE:-}${JARVIS_BRIEF:-}${JARVIS_RUN:-}${REX_BLOCK:-}${TMUX:-}${TMUX_PANE:-}${SUPERSET_TERMINAL_ID:-}${JARVIS_LOCK_DIR:-}${JARVIS_LOCKS_HELD:-}" ]
   check "no JARVIS_ROLE/BRIEF/RUN, REX_BLOCK, TMUX, SUPERSET_* or an outer lock's JARVIS_LOCK_DIR reaches the tests" $?
+fi
+
+if want "checks read their own status"; then
+  echo "checks read their own status"
+  # check "… $(cmd) …" $? passes cmd's status, not the test's, so it can't fail: keep the status first (rc=$?)
+  n=$(grep -nE 'check "([^"]*[^"\\])?\$\([^(].*\$\?$' "$here"/*.sh "$here"/*/*.sh "$here"/*/*/*.sh); [ -z "$n" ]
+  check "no check runs a command in its name and then reads \$?${n:+: $(printf '%s\n' "$n" | cut -d: -f1,2 | tr '\n' ' ')}" $((${#n} > 0))
 fi
 
 if want "selftest --list and --filter"; then
@@ -289,12 +302,13 @@ if want "fail-open"; then
   out=$(env -u TYPESAFE_API_KEY "$jev" brief "$brief" 2>&1); rc=$?
   [ $rc = 0 ] && printf '%s' "$out" | grep -q '^jev: skipped'; check "brief without a key skips, exit 0" $?
   out=$(env -u TYPESAFE_API_KEY "$jev" triage --file "$term" 2>&1); rc=$?
-  [ $rc = 0 ] && [ -n "$out" ]; check "triage without a key falls back to the raw tail, exit 0" $?
+  [ $rc = 0 ] && printf '%s\n' "$out" | grep -qF "$(grep . "$term" | tail -n 1)"; check "triage without a key falls back to the raw tail, exit 0" $?
   start=$(date +%s)
   out=$(TYPESAFE_API_KEY=selftest TYPESAFE_API_URL=http://127.0.0.1:9/ "$jev" brief "$brief" 2>&1); rc=$?
   [ $rc = 0 ] && printf '%s' "$out" | grep -q '^jev: skipped'; check "brief with the API unreachable skips, exit 0" $?
   [ $(( $(date +%s) - start )) -le 20 ]; check "…and gives up within 20s" $?
-  out=$(env -u TYPESAFE_API_KEY "$jev" outcome "$brief" clean 2>&1); check "outcome needs no key" $?
+  out=$(env -u TYPESAFE_API_KEY "$jev" outcome "$brief" clean 2>&1); rc=$?
+  [ $rc = 0 ] && ! printf '%s' "$out" | grep -q 'TYPESAFE_API_KEY not set'; check "outcome needs no key" $?
   [ ! -e "$JEV_LOG_DIR/log.jsonl" ] || ! grep -q '"kind":"brief"' "$JEV_LOG_DIR/log.jsonl"; check "skipped calls log no verdict" $?
 fi
 
@@ -400,7 +414,7 @@ if want "merge filename safety"; then
     check "…exactly the listed files, the rename's both sides and the handoff" $?
     [ "$(git status --porcelain)" = '?? bystander.txt' ]; check "…and leaves the bystander alone, nothing else pending" $?
   ) | tee "$tmp/mf.out"
-  n=$(grep -c '^  FAIL' "$tmp/mf.out"); fails=$((fails + n)); grep '^  FAIL' "$tmp/mf.out" >> "$tmp/failed"
+  body_done "$tmp/mf.out" "${PIPESTATUS[0]}"
 fi
 
 # A helper of bin/jarvis, run on its own from the template's source: the OpenCode plugin's
@@ -426,7 +440,7 @@ if want "launch URL"; then
       [ "$got" = "$ROOT/$STATE/launch/opencode-events.js|function" ]
       check "opencode plugin URL: a checkout path with a space, #, ? and % loads the plugin file" $?
     ) | tee "$tmp/ocurl.out"
-    n=$(grep -c '^  FAIL' "$tmp/ocurl.out"); fails=$((fails + n)); grep '^  FAIL' "$tmp/ocurl.out" >> "$tmp/failed"
+    body_done "$tmp/ocurl.out" "${PIPESTATUS[0]}"
   else
     echo "  (plugin URL check skipped: no node)"
   fi
@@ -438,7 +452,7 @@ if want "launch URL"; then
       && [ "$(url_path "/a${lf}b")" = "/a%0Ab" ] && [ "$(url_path "/a b#c?d%e")" = "/a%20b%23c%3Fd%25e" ]
     check "url_path: a tab, CR and LF are percent-encoded, % first (no %25 of the new %0A)" $?
   ) | tee "$tmp/up.out"
-  n=$(grep -c '^  FAIL' "$tmp/up.out"); fails=$((fails + n)); grep '^  FAIL' "$tmp/up.out" >> "$tmp/failed"
+  body_done "$tmp/up.out" "${PIPESTATUS[0]}"
 fi
 
 # bin/jarvis sources lib/ from beside its real file: called through symlinks that live
@@ -481,7 +495,7 @@ if want "lib/ beside bin/jarvis"; then
     err=$(echo '{"prompt":"hi"}' | "$BASH" handoffs/bin/jarvis hook prompt 2>&1 >/dev/null); rc=$?
     [ $rc = 1 ] && printf '%s' "$err" | grep -q 're-run jarvis:setup$'; check "no lib/: hook prompt exits 1, the message on stderr" $?
   ) | tee "$tmp/lib.out"
-  n=$(grep -c '^  FAIL' "$tmp/lib.out"); fails=$((fails + n)); grep '^  FAIL' "$tmp/lib.out" >> "$tmp/failed"
+  body_done "$tmp/lib.out" "${PIPESTATUS[0]}"
 fi
 
 if want "brief template"; then
@@ -511,7 +525,7 @@ print_child() {
   echo "${child_names[$i]}"
   if [ "${child_scripts[$i]%.py}" != "${child_scripts[$i]}" ]; then  # a python unittest suite: its own summary
     tail -n 3 "$tmp/${child_stems[$i]}.out" | sed 's/^/  /'
-    [ "$rc" = 0 ] && grep -qx 'OK' "$tmp/${child_stems[$i]}.out"; check "python3 -I -B eval/${child_scripts[$i]} passes" $?
+    [ "$rc" = 0 ] && grep -Eqx 'OK( \(skipped=[0-9]+\))?' "$tmp/${child_stems[$i]}.out"; check "python3 -I -B eval/${child_scripts[$i]} passes" $?
     [ "$rc" = 0 ] || sed -n '/^=====*$/,$p' "$tmp/${child_stems[$i]}.out" | head -n 200 | sed 's/^/    /'
   else
     cat "$tmp/${child_stems[$i]}.out"
@@ -581,7 +595,7 @@ suite "watch wake delivery (eval/waketest.sh)" waketest.sh wake                 
 suite "tmux host (eval/selftest-tmux.sh)" selftest-tmux.sh tmux                                   # [20]
 suite "jarvis models (fake CLIs) (eval/selftest-models.sh)" selftest-models.sh models             # [15]
 suite "jarvis lock (eval/locktest.sh)" locktest.sh lock                                           # [10]
-suite "groups of a shell suite (eval/groupstest.sh)" groupstest.sh groups                        # [10]
+suite "what the shell suites share (eval/groupstest.sh)" groupstest.sh groups                        # [10]
 suite "bin/jarvis team mode (eval/selftest-team.sh)" selftest-team.sh team                        # [10]
 suite "rex host (fake rex) (eval/selftest-rex.sh)" selftest-rex.sh rex                            # [5]
 suite "jarvis usage (eval/usagetest.sh)" usagetest.sh usage                                       # [5]
@@ -619,9 +633,11 @@ if want "skill size limits"; then
   # every worker reads these at launch: keep them small
   [ "$(wc -c < "$tpl/AGENTS.md")" -lt 8192 ]; check "templates/AGENTS.md is under 8192 bytes" $?
   [ "$(wc -c < "$tpl/handoffs/briefs/TEMPLATE.md")" -lt 4096 ]; check "handoffs/briefs/TEMPLATE.md is under 4096 bytes" $?
-  # spawn.sh's own prompt lines, run for the longest case (agy, with --after, a 60-char brief path)
+  # spawn.sh's own prompt lines, run with --after and a 60-char brief path for each worker with a sentence of its own
   prompt_src=$(sed -n '/^  prompt="You are a Jarvis worker/,/Put every question in one first handoff/p' "$tpl/handoffs/bin/lib/spawn.sh")
-  prompt_len=$(brief=$(printf 'handoffs/briefs/%042d.md' 0) after=$(printf 'handoffs/%047d.md' 0) worker=agy bash -c "$prompt_src"'; printf %s "$prompt" | wc -c' | tr -d ' ')
+  prompt_len=$(for w in agy claude; do
+    brief=$(printf 'handoffs/briefs/%042d.md' 0) after=$(printf 'handoffs/%047d.md' 0) worker=$w perms=auto bash -c "$prompt_src"'; printf %s "$prompt" | wc -c'
+  done | tr -d ' ' | sort -n | tail -n 1)
   [ -n "$prompt_src" ] && [ "${prompt_len:-9999}" -gt 100 ] && [ "$prompt_len" -lt 512 ]; check "the worst-case worker launch prompt is under 512 bytes ($prompt_len)" $?
 fi
 

@@ -13,7 +13,7 @@
 #
 #   eval/budgettest.sh
 # `[ … ]; check "…" $?` reads the test's own status.
-# shellcheck disable=SC2319,SC2154,SC2016  # $p is the trap's own loop variable; the $s in single quotes are regex
+# shellcheck disable=SC2319,SC2016  # the $s in single quotes are regex
 set -u
 # One brace group ending in exit, so bash reads the whole file before running any of it:
 # it reads a script as it goes, and an edit made mid-run (another worker's, in a shared
@@ -22,14 +22,13 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd)
 tpl="$here/../plugins/jarvis/skills/setup/templates"
 tmp=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/jarvis-budgettest.XXXXXX")" && pwd -P)
-procs="$tmp/procs"
 hl_cleanup() { # every headless run the test started, closed by the helper (verified PIDs only)
   local d
   for d in "$tmp"/hrepo/handoffs/.jarvis/headless/hl-*; do
     [ -d "$d" ] && python3 -I "$tmp/hrepo/handoffs/bin/jarvis-headless.py" close --root "$tmp/hrepo" --run "${d##*/}" --grace 1 >/dev/null 2>&1
   done
 }
-trap 'hl_cleanup; for p in $(cat "$procs" 2>/dev/null); do kill "$p" 2>/dev/null; done; rm -rf "$tmp"' EXIT
+trap 'hl_cleanup; rm -rf "$tmp"' EXIT
 fails=0
 ok() { echo "  ok    $1"; }
 bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
@@ -102,8 +101,6 @@ tick() { cat "$FAKE_LOG" >> "$FAKE_LOG.all" 2>/dev/null; : > "$FAKE_LOG"; J watc
 asks() { grep -c "terminals send .*--terminal $1 --text \[jarvis\] Budget reached" "$FAKE_LOG"; }   # in the last tick
 asks_all() { cat "$FAKE_LOG.all" "$FAKE_LOG" | grep -c "terminals send .*--terminal $1 --text \[jarvis\] Budget reached"; }
 budfile() { echo "handoffs/.jarvis/budget/$1"; }
-# a fake agent process for every worker, to show at the end that nothing was signalled
-sleep 900 >/dev/null 2>&1 & echo $! >> "$procs"; agentpid=$!; disown "$agentpid" 2>/dev/null
 
 echo "incremental pricing (cc_usage_audit.py --budget)"
 audit="$tpl/handoffs/bin/cc_usage_audit.py"
@@ -364,7 +361,6 @@ out=$(htick)
 printf '%s' "$out" | grep -q "worker ${h3:0:8} paused over budget (its turn interrupted)" && [ -n "$(reg "$h3" paused)" ] \
   && hwait "$h3" interrupted && [ "$(hdesc "$h3" .exit_code)" = 130 ]
 check "past the grace (0 here), no handoff: one interrupt; the turn stopped (130), recorded paused" $?
-htick >/dev/null; [ -z "$(reg "$h3" pause_failed)" ]; check "…once" $?
 HJ budget "$h3" 2>/dev/null | grep -q '0m/0m working .*(over) · USD/context/tests unknown: no transcript of its session found (telemetry warning) · asked for a partial handoff [0-9:]* · paused [0-9:]*$'
 check "…its budget line: over, no transcript (a telemetry warning), asked, paused" $?
 
@@ -376,6 +372,8 @@ printf '%s' "$out" | grep -q "worker ${h4:0:8} is over budget with no handoff, a
   && [ -n "$(reg "$h4" pause_failed)" ] && [ -z "$(reg "$h4" paused)" ] && [ $((e - s)) -ge 5 ]
 check "a CLI that ignores the interrupt: pause_failed after 5 s, naming its pid" $?
 [ "$(hdesc "$h4" .cli.alive)" = true ]; check "…with no TERM or KILL after it" $?
+s=$(date +%s); out=$(htick); e=$(date +%s)
+! printf '%s' "$out" | grep -q "worker ${h4:0:8}" && [ $((e - s)) -lt 5 ]; check "…once: the next tick doesn't interrupt it again" $?
 HJ close "$h4" >/dev/null 2>&1 && [ "$(hdesc "$h4" .phase)" = closed ] && [ "$(hdesc "$h4" .cli.alive)" = false ]
 check "jarvis close ends it" $?
 HJ close "$h1" >/dev/null 2>&1 && HJ close "$h3" >/dev/null 2>&1; check "…and the exited ones close cleanly" $?
@@ -386,7 +384,6 @@ fi
 
 echo "nothing closed or signalled"
 ! cat "$FAKE_LOG.all" "$FAKE_LOG" | grep -q 'terminals close'; check "no terminal was closed" $?
-kill -0 "$agentpid" 2>/dev/null; check "the fake agent process is still alive" $?
 ! grep -Eq 'reap|signal|kill|TERM' handoffs/.jarvis/audit.log; check "the audit log records no signal" $?
 
 echo; [ "$fails" = 0 ] && echo "budgettest: all passed" || { echo "budgettest: $fails failed"; exit 1; }

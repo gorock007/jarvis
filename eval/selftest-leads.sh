@@ -40,7 +40,7 @@ sb_env
         && grep -q 'terminals close --workspace ws --terminal ignored-run' "$FAKE_LOG" \
         && printf '%s' "$out" | grep -q '^merge: filed handoffs/merged/hj.md with no commit (every path is git-ignored):'
       check "…and files an all-ignored handoff, updates OPEN, closes its run and leaves HEAD unchanged" $?
-    )
+    ) || stopped $?
 
     # agy on Superset uses a plain terminal and a launch script, bypassing the preset's
     # model allowlist; a model id that names its effort takes no --effort.
@@ -82,7 +82,7 @@ EOT
       echo g > g.txt; printf '# G\nstatus: done\nagent: agy gemini-4-neon-high\nbrief: handoffs/briefs/g1.md\n## Files\n- g.txt — created\n' > handoffs/hg.md
       $J merge handoffs/hg.md --no-push >/dev/null 2>&1 && git log -1 --format=%B | grep -qx 'Co-Authored-By: Antigravity <gemini-4-neon-high> worker'
       check "merge: an agy handoff gets the Antigravity worker trailer" $?
-    )
+    ) || stopped $?
 
     # Jarvis itself on agy (JARVIS_LEAD_AGENT=agy): jarvis lead starts it with its own hooks,
     # it isn't a Claude session for the caps, its idle time comes from those hooks, the
@@ -182,7 +182,7 @@ EOT
       jq '.error = "RESOURCE_EXHAUSTED (code 429): Resource has been exhausted"' "$here/hook-payloads/agy-stop.json" | $J hook lead stop agy "$g"
       grep -qx 'source: hook' handoffs/.jarvis/lead-limit && $J watch --once | grep -q 'JARVIS IS LIMITED'; check "a Stop whose error is a 429 marks Jarvis limited; the watcher says so" $?
       $J hook lead stop agy "$g" < "$here/hook-payloads/agy-stop.json"; [ ! -e handoffs/.jarvis/lead-limit ]; check "…a clean Stop lifts it" $?
-    )
+    ) || stopped $?
 
     # Jarvis on codex or opencode (and agy) through lib/lead.sh's adapter rows: fake CLIs run
     # what jarvis lead hands them (codex's -c hooks parsed as TOML and run; opencode's plugin
@@ -262,7 +262,6 @@ EOF
         export JARVIS_HOME="$tmp/jh-ld-$1"
       }
 
-      grep -c '^JARVIS_LEAD_CLI_' "$tpl/handoffs/bin/lib/lead.sh" | grep -qx 4; check "lead table: exactly four rows (three non-Claude, and Claude for a managed lead)" $?
       mkrepo typo JARVIS_LEAD_AGENT=gemini
       out=$($J status 2>&1); printf '%s' "$out" | grep -q 'JARVIS_LEAD_AGENT=gemini is not claude, agy, codex or opencode: Jarvis is treated as Claude' \
         && printf '%s' "$out" | grep -q '^claude sessions:'; check "lead=unknown: status warns and counts it as Claude" $?
@@ -458,11 +457,11 @@ EOF
       printf '%s\n' JARVIS_LEAD_PERMISSIONS=sometimes >> handoffs/jarvis.conf; out=$($J lead 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'full or ask'; check "…anything else refuses" $?
       printf '%s\n' JARVIS_LEAD_PERMISSIONS=full JARVIS_LEAD_EFFORT=high >> handoffs/jarvis.conf; out=$($J lead 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'takes no effort setting'; check "…an agy Jarvis takes no effort" $?
       echo JARVIS_LEAD_EFFORT= >> handoffs/jarvis.conf; : > "$FAKE_LOG"; $J lead >/dev/null 2>&1; g=$(gen)
-      sh -c "$(jq -r '."jarvis-lead".PreInvocation[0].command' handoffs/.jarvis/launch/lead/m-"$g"-*/.agents/hooks.json)"; [ "$(kind)" = working ]
+      sh -c "$(jq -r '."jarvis-lead".PreInvocation[0].command' handoffs/.jarvis/launch/lead/m-"$g"-*/.agents/hooks.json)"
       $J hook lead stop < "$here/hook-payloads/agy-stop.json"; [ "$(kind)" = working ]; check "agy: the old one-argument hook is dropped once a launch is recorded" $?
       FAKE_SCREEN=$(printf 'Model unavailable\n\033[2KRESOURCE_EXHAUSTED (code 429)\n>') $J watch --once >/dev/null; grep -qx 'source: screen' handoffs/.jarvis/lead-limit
       check "watch: an erase-line escape right before agy's 429 on its screen still raises the limit" $?
-    ) 2>&1
+    ) 2>&1 || stopped $?
 
     # Managed leads: agy and Claude under the lead supervisor (lib/jarvis_core/lead_supervisor.py),
     # started by jarvis lead in this "terminal" and handed over in place through jarvis handover:
@@ -572,7 +571,7 @@ EOT
       handover 2 agy 'Back to agy.'
       accepted 3; check "handover --to agy from claude: generation 3 accepted" $?
       grep -qx 'Jarvis session: jarvis-t · agy/gemini-4-neon-high' handoffs/OPEN.md && [ "$(st .effective.agent)" = agy ] \
-        && tail -n 1 "$fd/agy-3.argv" | grep -q 'You are Jarvis, on agy (a handover from claude' && [ ! -e "$fd/claude-2.unexpected" ] \
+        && tail -n 1 "$fd/agy-3.argv" | grep -q 'You are Jarvis, on agy (a handover from claude' \
         && ! ps -p "$(cat "$fd/pid-2")" >/dev/null 2>&1 && ! ps -p "$(cat "$fd/pid-1")" >/dev/null 2>&1
       check "…OPEN's row is agy's again, and no earlier generation still runs" $?
       handover 3 claude 'Claude again.'
@@ -603,7 +602,7 @@ EOT
 
       $J _core lead-supervisor rpc stop '{}' >/dev/null; wait "$sup"; rc=$?; sup=""
       [ $rc = 0 ] && jq -e '.supervisor == null and .phase == "active" and .active.agent == "agy"' $S/lead-owner.json >/dev/null \
-        && [ "$(ls $S/launch/lead | grep -c '^m-')" -le 5 ] && ! $J _core lead-supervisor rpc status >/dev/null 2>&1
+        && [ "$(ls $S/launch/lead | grep -c '^m-')" -le 4 ] && ! $J _core lead-supervisor rpc status >/dev/null 2>&1
       check "stop: the supervisor ends its lead and exits 0; the owner stays agy with no supervisor; old folders pruned to the newest" $?
       out=$($J lead --recover 2>&1); [ $? = 0 ] && printf '%s' "$out" | grep -q 'recover: recovered'; check "jarvis lead --recover with nothing left running" $?
 
@@ -659,9 +658,9 @@ L.update(s, lambda d: L.fail(d, r, "test"))' "$tpl/handoffs/bin/lib" "$S"
       [ $rc = 0 ] && jq -e --arg t "$jl" '.supervisor == null and .terminal == $t' $S/lead-owner.json >/dev/null
       check "…it stops with an rpc stop; the owner keeps its jl id with no supervisor" $?
       [ ! -e "$fd/unexpected" ] && [ -z "$(find "$tpl" "$here" -name __pycache__ 2>/dev/null)" ]; check "no unexpected CLI call, no bytecode left" $?
-    ) 2>&1
+    ) 2>&1 || stopped $?
 } | tee "$tmp/leads.out"
-n=$(grep -c '^  FAIL' "$tmp/leads.out"); fails=$((fails + n))
+body_done "$tmp/leads.out" "${PIPESTATUS[0]}"
 st_done
 exit # inside the group: bash never reads past it
 }

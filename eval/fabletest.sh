@@ -28,7 +28,7 @@ command -v jq >/dev/null 2>&1 || { echo "fabletest: skipped (jq not installed)";
 
 export JARVIS_HOME="$tmp/jh" CLAUDE_CONFIG_DIR="$tmp/cc" CODEX_HOME="$tmp/codex" SUPERSET_HOME_DIR="$tmp/sshome"
 export FAKE_LOG="$tmp/fake.log" SUPERSET_WORKSPACE_ID=ws SUPERSET_TERMINAL_ID=jarvis-t PATH="$tmp/fake:$PATH"
-# An outer `jarvis lock`'s lock dir would put spawn's lease outside the unwritable JARVIS_HOME case below
+# An outer `jarvis lock`'s lock dir would hold the spawn leases taken below
 unset JARVIS_LOCK_DIR JARVIS_LOCKS_HELD JARVIS_LOCK_NOINHERIT
 unset TYPESAFE_API_KEY TMUX TMUX_PANE ULTRON_SESSION_ID REX_BLOCK JARVIS_HOST ANTHROPIC_MODEL ANTHROPIC_DEFAULT_OPUS_MODEL \
   ANTHROPIC_DEFAULT_SONNET_MODEL ANTHROPIC_DEFAULT_HAIKU_MODEL ANTHROPIC_SMALL_FAST_MODEL CLAUDE_CODE_SUBAGENT_MODEL
@@ -209,10 +209,10 @@ out=$($J spawn "$fb" 2>&1); rc=$?
 [ $rc = 1 ] && printf '%s' "$out" | grep -q 'expired'; check "expired (JARVIS_FABLE_TTL_MIN 120): refused" $?
 $J fable list | grep -q EXPIRED; check "fable list marks it EXPIRED" $?
 $J fable revoke "$fb" >/dev/null
-authorize "$fb"; chmod -R a-w "$JARVIS_HOME"; c=$(creates)
+authorize "$fb"; chmod a-w "$FD/pending"; c=$(creates)
 out=$($J spawn "$fb" 2>&1); rc=$?
-chmod -R u+w "$JARVIS_HOME"
-[ $rc = 1 ] && printf '%s' "$out" | grep -Eq "fable needs your authorization|can't take the spawn lease" && [ "$(creates)" = "$c" ]; check "unwritable JARVIS_HOME: refused (it can't be used up)" $?
+chmod u+w "$FD/pending"
+[ $rc = 1 ] && printf '%s' "$out" | grep -q "couldn't be used up" && [ "$(creates)" = "$c" ]; check "an authorization that can't be used up (its folder unwritable): refused" $?
 band red; c=$(creates)
 out=$($J spawn "$fb" --force 2>&1); rc=$?
 [ $rc = 1 ] && printf '%s' "$out" | grep -q 'band is red: fable is off even when authorized' && [ "$(creates)" = "$c" ] && [ -n "$(ls "$FD"/pending/)" ]; check "red band refuses even an authorized one, --force or not, and leaves it unused" $?

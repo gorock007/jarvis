@@ -96,9 +96,9 @@ ub=${ULTRON_BIN:-$(command -v ultron 2>/dev/null)}
     U watch --once | grep -q 'cleared Jarvis' && ultron events --json 2>/dev/null | grep -q 'session.cleared'; check "after a long idle the watcher clears Jarvis with term clear" $?
     rm -f handoffs/hb.md
     U merge handoffs/hu.md --no-push | grep -q 'closed' && [ "$(ultron term get "$W" --json | jq -r .state)" = exited ]; check "merge closes the worker's session" $?
-    ultron daemon stop --json >/dev/null 2>&1
+    ultron daemon stop --json >/dev/null 2>&1 || :
   ) | tee "$tmp/ultron.out"
-  n=$(grep -c '^  FAIL' "$tmp/ultron.out"); fails=$((fails + n))
+  body_done "$tmp/ultron.out" "${PIPESTATUS[0]}"
 st_done
 exit # inside the group: bash never reads past it
 }

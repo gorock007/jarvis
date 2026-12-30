@@ -265,7 +265,11 @@ class RecordsTest(Temp):
         for key in ("state", "empty", "zeta", "missing", "run"):
             want = bash_fn('STATE=$1; . "$L/runs.sh"; run_get r1 "$2"', self.tmp, key).stdout.decode()
             self.assertEqual(r.get("r1", key) + ("\n" if want else ""), want, key)
+        with open(self.path("x"), "w") as fh:  # there to be read: only the name keeps it out
+            fh.write(RECORD)
         self.assertEqual(r.get("../x", "state"), "")
+        with self.assertRaises(ValueError):
+            r.update("../x", [("k", "v")])
         self.assertFalse(records.run_ok("a/b") or records.run_ok("..") or records.run_ok(""))
         self.assertTrue(records.run_ok("hl-0123abcd%2.x_y"))
 
@@ -811,7 +815,8 @@ class ModelsSeenTest(Temp):
     def test_status_line(self):
         checked = self.path("handoffs/.jarvis/models.checked")
         self.seen("codex\ta\tnew\ncodex\tb\tnew\nagy\tc\tgone\ngarbage\n\n")
-        out, calls = self.status()
+        with unittest.mock.patch.dict(os.environ, {"JARVIS_CORE_DEPTH": "1"}):
+            out, calls = self.status()
         self.assertEqual(out, "models: 2 new, 1 gone — jarvis models check\n")
         # no models.checked: a refresh through bin/jarvis, detached, without the core's own environment
         self.assertEqual(len(calls), 1)
@@ -1054,6 +1059,8 @@ class GitioTest(Temp):
         self.assertTrue(gitio.is_tracked(r, "*.md"))
         self.assertFalse(gitio.is_tracked(r, "x.md"))
         self.assertFalse(gitio.is_tracked(r, "-dash.md"))
+        git(r, "add", "x.md")
+        write(os.path.join(r, "x.md"), "changed\n")  # what *.md would match too, as a pattern
         st = gitio.diff_stat(r, ["*.md"])
         self.assertIn("*.md", st)
         self.assertIn("1 file changed", st)  # the literal *.md only, not every .md
@@ -1084,8 +1091,9 @@ class GitioTest(Temp):
         head = git(r, "rev-parse", "HEAD")
         self.assertEqual(gitio.diff_stat(r, []), "")  # not the whole checkout's stat
         self.assertTrue(gitio.add(r, []))
-        self.assertFalse(gitio.commit(r, "m", []))
         self.assertEqual(git(r, "status", "--porcelain"), " M keep.txt\n?? bystander.txt\n", "nothing staged")
+        git(r, "add", "keep.txt")
+        self.assertFalse(gitio.commit(r, "m", []), "not even what is staged")
         self.assertEqual(git(r, "rev-parse", "HEAD"), head)
 
     def test_catch_up(self):
@@ -1515,7 +1523,8 @@ class ProcsTest(ProcTemp):
         rec("2.json", {"pid": bad.pid, "sessionId": "sid-bad", "cwd": root, "procStart": "Mon Jan 1 00:00:00 2001"})
         rec("3.json", {"pid": nostart.pid, "sessionId": "sid-nostart", "cwd": root})
         rec("4.json", {"pid": str(claude.pid), "sessionId": "sid-c", "cwd": ctx.rootp, "procStart": None, "status": ""})
-        rec("5.json", {"pid": elsewhere.pid, "sessionId": "sid-e", "cwd": self.path("other")})
+        rec("5.json", {"pid": elsewhere.pid, "sessionId": "sid-e", "cwd": self.path("other"),
+                       "procStart": ls[elsewhere.pid].replace("_", " ")})
         rec("6.json", "{not json")
         rec("7.json", "[1, 2]")
         rec("8.json", {"sessionId": "no-pid", "cwd": root})
@@ -2476,10 +2485,11 @@ class CapsHelpersTest(CapsBase):
         self.need_jq()
         R, O = self.root, self.other
         for f, t in (("OPEN.md", "jt-1"), ("OPEN.alice.md", "jt-2 · claude/opus"), ("OPEN.bob.md", "<terminal id>"),
-                     ("OPEN.x.md", "../evil"), ("OPEN.y.md", ".hidden"), ("OPEN.z.md", "")):
+                     ("OPEN.w.md", "x/evil"), ("OPEN.x.md", "../evil"), ("OPEN.y.md", ".hidden"), ("OPEN.z.md", "")):
             self.put(R, "handoffs/" + f, "# n\nJarvis session: %s\n" % t)
         self.put(R, "notes/open.md", "Jarvis session:\tjt-3\n")
-        for t, s in (("jt-1", "a1\na2 a3\n"), ("jt-2", "b1\n"), ("jt-3", "c1\n"), ("evil", "zz\n"), ("../evil", "zz\n")):
+        for t, s in (("jt-1", "a1\na2 a3\n"), ("jt-2", "b1\n"), ("jt-3", "c1\n"), ("evil", "zz\n"), ("../evil", "zz\n"),
+                     ("x/evil", "zz\n"), (".hidden", "zz\n")):
             self.put(R, "handoffs/.jarvis/sessions/" + t, s)
         self.put(R, "handoffs/.jarvis/session.json", '{"terminal": "jt-1", "session_id": "d1"}')
         self.put(O, "handoffs/OPEN.md", "Jarvis session: jt-9\n")
@@ -4035,8 +4045,8 @@ class WatchRunningTest(WatchBase):
         os.replace(f + ".new", f)
         os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
         self.assertNotEqual(b["cli.py"], watch.pkg_stamps(pkg)["cli.py"], "replaced with the same mtime and size")
-        write(os.path.join(pkg, "budget.py"))
-        self.assertIn("budget.py", watch.pkg_stamps(pkg))
+        write(os.path.join(pkg, "added.py"))
+        self.assertIn("added.py", watch.pkg_stamps(pkg), "a module an upgrade adds")
 
 
 _PATTERNS = []
@@ -5273,10 +5283,9 @@ class WatchLoopTest(TickBase):
             self.assertEqual(self.audit()[-1], "T watch-stop run=- brief=- job=jb-1 result=stopped")
             p = self.spawn("sleep", "30")
             write(os.path.join(self.state, "watch.owner.json"), json.dumps({"job": "jb-2", "pid": p.pid, "start": procs.lstart_of(p.pid)}))
-            self.assertEqual(self.run_cmd(["--start"]), (0, "jarvis watch is already running (pid )\n", ""))
             n = len(self.hl_calls)
-            self.hl_calls.append(None)
-            self.assertEqual(len(self.hl_calls), n + 1)
+            self.assertEqual(self.run_cmd(["--start"]), (0, "jarvis watch is already running (pid )\n", ""))
+            self.assertEqual(len(self.hl_calls), n, "no second job")
 
     def test_headless_start_failure(self):
         self.ctx.host = "headless"

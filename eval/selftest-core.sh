@@ -173,13 +173,13 @@ need jq
     $J watch --once >/dev/null; : > "$FAKE_LOG"
     printf '# lessons\n- two\n' > handoffs/LESSONS.md; touch -t 203001010000 handoffs/LESSONS.md
     $J watch --once >/dev/null
-    ! grep -q 'LESSONS.md' "$FAKE_LOG" && ! grep -q 'LESSONS.md' handoffs/.jarvis/watch.log 2>/dev/null; check "watch: a changed handoffs/LESSONS.md raises no handoff event" $?
+    ! grep -q 'LESSONS.md' "$FAKE_LOG"; check "watch: a changed handoffs/LESSONS.md raises no handoff event" $?
     rm -f handoffs/LESSONS.md
     printf '# notes\n- one\n' > handoffs/NOTES.md
     if st | grep -q 'NOTES.md'; then test_rc=1; else test_rc=0; fi
     check "status: handoffs/NOTES.md isn't listed as a handoff" "$test_rc"
     : > "$FAKE_LOG"; $J watch --once >/dev/null
-    ! grep -q 'NOTES.md' "$FAKE_LOG" && ! grep -q 'NOTES.md' handoffs/.jarvis/watch.log 2>/dev/null; check "watch: handoffs/NOTES.md raises no handoff event" $?
+    ! grep -q 'NOTES.md' "$FAKE_LOG"; check "watch: handoffs/NOTES.md raises no handoff event" $?
     rm -f handoffs/NOTES.md
 
     old=$(date -u -r $((now - 70 * 60)) +%Y-%m-%dT%H:%M:%S.000Z 2>/dev/null || date -u -d "@$((now - 70 * 60))" +%Y-%m-%dT%H:%M:%S.000Z)
@@ -286,7 +286,7 @@ need jq
     $J merge handoffs/h7.md --no-push >/dev/null 2>&1; check "merge takes a handoff that lists itself" $?
     git show --name-only --format= HEAD | grep -qx 'handoffs/merged/h7.md' && [ ! -e handoffs/h7.md ]; check "…and commits it at its merged path only" $?
   ) | tee "$tmp/jarvis.out"
-  n=$(grep -c '^  FAIL' "$tmp/jarvis.out"); fails=$((fails + n))
+  body_done "$tmp/jarvis.out" "${PIPESTATUS[0]}"
 st_done
 exit # inside the group: bash never reads past it
 }

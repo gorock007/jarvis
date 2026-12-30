@@ -183,7 +183,7 @@ class LoadTest(Temp):
             ps_line(P + 7, 1, "03:00", "/bin/bash eval/selftest.sh"),                          # cwd unknown
             ps_line(P + 8, 1, "1-02:00:00", "python3 -I -B %s/eval/machine_test.py" % self.root, uid=UID + 1),  # not ours
             ps_line(P + 9, 1, "00:30", "/bin/bash eval/selftest.sh", stat="Z"))                # a zombie
-        self.fake.lsof({P + 2: self.root, P + 6: self.other})
+        self.fake.lsof({P + 2: self.root, P + 6: self.other, P + 9: self.root})
         lines = machine.status_lines(self.ctx(), 32.0, 11)
         self.assertEqual(lines, ["machine load 32.0 (5-min average) on 11 cores, over 11.0 (JARVIS_LOAD_WARN=1.0)"
                                  " · selftests here: pid %d eval/selftest.sh up 9m" % (P + 2)])

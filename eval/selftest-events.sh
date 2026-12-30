@@ -44,8 +44,8 @@ sb_env
       want=$(printf 'Done: "ok" in a\\b next line %s' "$xs"); want=${want:0:200}
       for p in "$PATH" "$tmp/nojq"; do
         n=$(evn); out=$(printf '%s\n' "$stp" | PATH="$p" W stop 2>&1); rc=$?
-        [ $rc = 0 ] && [ -z "$out" ] && [ "$(evn)" = $((n + 1)) ] && [ "$(tail -n 1 "$evf" | jq -r 'select(.kind == "stop") | .detail')" = "$want" ]
-        check "hook event stop: its last_assistant_message, one line, 200 chars, as the detail ($( [ "$p" = "$PATH" ] && echo jq || echo 'no jq'))" $?
+        [ $rc = 0 ] && [ -z "$out" ] && [ "$(evn)" = $((n + 1)) ] && [ "$(tail -n 1 "$evf" | jq -r 'select(.kind == "stop") | .detail')" = "$want" ]; rc=$?
+        check "hook event stop: its last_assistant_message, one line, 200 chars, as the detail ($( [ "$p" = "$PATH" ] && echo jq || echo 'no jq'))" $rc
       done
       n=$(evn); out=$(W stop </dev/null 2>&1); rc=$?
       [ $rc = 0 ] && [ -z "$out" ] && [ "$(evn)" = $((n + 1)) ] && evlast stop ""; check "hook event stop: no message, an empty detail" $?
@@ -56,8 +56,8 @@ sb_env
         for p in "$PATH" "$tmp/nojq"; do
           n=$(evn); out=$(printf '{"session_id":"s","transcript_path":"/t.jsonl","cwd":"/c","hook_event_name":"SessionEnd","reason":"%s"}' "$1" | PATH="$p" W ended 2>&1); rc=$?
           if [ "$2" = - ]; then [ $rc = 0 ] && [ -z "$out" ] && [ "$(evn)" = "$n" ]
-          else [ $rc = 0 ] && [ -z "$out" ] && [ "$(evn)" = $((n + 1)) ] && evlast ended "$1"; fi
-          check "hook event ended: reason $1 → $( [ "$2" = - ] && echo 'no event (the terminal goes on)' || echo "ended, detail $1") ($( [ "$p" = "$PATH" ] && echo jq || echo 'no jq'))" $?
+          else [ $rc = 0 ] && [ -z "$out" ] && [ "$(evn)" = $((n + 1)) ] && evlast ended "$1"; fi; rc=$?
+          check "hook event ended: reason $1 → $( [ "$2" = - ] && echo 'no event (the terminal goes on)' || echo "ended, detail $1") ($( [ "$p" = "$PATH" ] && echo jq || echo 'no jq'))" $rc
         done
       done
       echo '{"session_id":"s","hook_event_name":"SessionEnd"}' | W ended; evlast ended ""; check "hook event ended: no reason → ended, empty detail" $?
@@ -67,8 +67,8 @@ sb_env
         for p in "$PATH" "$tmp/nojq"; do
           n=$(evn)
           printf '{\n  "session_id": "s",\n  "hook_event_name": "Notification",\n  "message": "m",\n  "notification_type": "%s"\n}\n' "$1" | PATH="$p" W notification >/dev/null 2>&1
-          if [ "$2" = - ]; then [ "$(evn)" = "$n" ]; else [ "$(evn)" = $((n + 1)) ] && evlast "$2" "$1"; fi
-          check "hook event notification: $1 → $( [ "$2" = - ] && echo 'no event' || echo "$2") ($( [ "$p" = "$PATH" ] && echo jq || echo 'no jq'))" $?
+          if [ "$2" = - ]; then [ "$(evn)" = "$n" ]; else [ "$(evn)" = $((n + 1)) ] && evlast "$2" "$1"; fi; rc=$?
+          check "hook event notification: $1 → $( [ "$2" = - ] && echo 'no event' || echo "$2") ($( [ "$p" = "$PATH" ] && echo jq || echo 'no jq'))" $rc
         done
       done
       n=$(evn); echo 'not json {"' | W notification >/dev/null 2>&1; echo '{"message":"m"}' | W notification >/dev/null 2>&1
@@ -207,7 +207,7 @@ sb_env
       ev_setup claude; ev_at 30 working; ev_handoff handoffs/briefs/ev.md.old; ev_at 0 ended; ev_tick; ev_woke 'ended without a handoff'; check "…while another brief's (ev.md.old) doesn't" $?
     )
 } | tee "$tmp/events.out"
-n=$(grep -c '^  FAIL' "$tmp/events.out"); fails=$((fails + n))
+body_done "$tmp/events.out" "${PIPESTATUS[0]}"
 st_done
 exit # inside the group: bash never reads past it
 }

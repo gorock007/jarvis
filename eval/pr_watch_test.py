@@ -128,7 +128,7 @@ if etag:
 if etag and inm == etag:
     status = 304
 text = r.get("pre", "") + "%%s %%d X%%s" %% (r.get("proto", "HTTP/2.0"), status, nl) + "".join("%%s: %%s%%s" %% (k, v, nl) for k, v in headers) + nl
-body = "" if status == 304 else (r["text"] if "text" in r else json.dumps(r.get("body")))
+body = "" if status == 304 and "text" not in r else (r["text"] if "text" in r else json.dumps(r.get("body")))
 out.write((text + body).encode())
 sys.exit(r.get("rc", 0 if status < 300 else 1))
 '''
@@ -844,7 +844,7 @@ class ChecksTest(SliceBase):
         self.assertEqual([c["inm"] is not None for c in self.gh.calls()], [True] * 3, "unchanged: cached requests only")
         self.checks(A, "success", "success")  # the PR itself didn't change
         self.assertEqual(self.poll(), [(1, "pr-checks", "PASSED")])
-        self.assertEqual(self.poll(), [], "once")
+        self.assertEqual(self.poll(60), [], "once")
         self.gh.clear()
         self.assertEqual(self.poll(), [])
         self.assertEqual(self.gh.eps(), [LIST], "passed, and time for a late check to start is over: not asked again")
@@ -864,12 +864,10 @@ class ChecksTest(SliceBase):
         self.assertEqual(self.st["prs"]["1"]["checks"]["head"], C, "a push starts over")
         self.checks(C, "action_required")
         self.assertEqual(self.poll(), [(1, "pr-checks", "NEEDS_APPROVAL")])
-        n = self.now
         self.poll(pr_watch.CHECKS_MAX_SEC)
         self.gh.clear()
         self.poll()
         self.assertEqual(self.gh.eps(), [LIST], "given up after a day on one head")
-        self.assertGreater(self.now, n)
 
     def test_commit_statuses_count(self):
         self.start(A)

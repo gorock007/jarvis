@@ -277,9 +277,9 @@ sb="$tmp/sb"; mkdir -p "$sb"
     ! printf '%s' "$out" | grep -q 'the worker left these running' && sleep 1 && alive "$pg13"; check "…and so does merge's reap" $?
     $J leftovers handoffs/briefs/d14.md --stop | grep -q 'stopped 2' && { wait_until 5 gone "$pg14"; ! alive "$pg14"; }; check "…which still stops the finished worker's" $?
     kill "$pd1" "$pnw" "$pjv" "$pd8" "$pd9" "$pd10" "$pd11" "$pd12" "$pd13" "$pd14" "$pd15" 2>/dev/null
-    kill -- "-$pg13" "-$pg15" 2>/dev/null
+    kill -- "-$pg13" "-$pg15" 2>/dev/null || :
   ) | tee "$tmp/reap.out"
-  n=$(grep -c '^  FAIL' "$tmp/reap.out"); fails=$((fails + n))
+  body_done "$tmp/reap.out" "${PIPESTATUS[0]}"
 st_done
 exit # inside the group: bash never reads past it
 }

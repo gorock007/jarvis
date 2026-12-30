@@ -7,6 +7,7 @@ then OK or FAILED. Any other argument goes to unittest.main() unchanged, in one 
 (a test's name, -v, -k…). PARTEST_JOBS=N sets the default; 1 is one process, in order.
 
 Only for tests that share nothing: each needs its own temp dir, socket and processes.
+A class named ZZ… runs once all the others are done: it checks what they left behind.
 """
 import os
 import pickle
@@ -55,39 +56,41 @@ def _worker(tests, turns, out):
 def run(tests, jobs):
     """True when every test ran and passed."""
     start, jobs = time.monotonic(), max(1, min(jobs, len(tests)))
-    turns, w = os.pipe()
-    os.write(w, b"".join(i.to_bytes(2, "big") for i in range(len(tests))))  # far under a pipe's 16 KiB
-    os.close(w)
+    done, bad, skipped, died = [], [], 0, []
     with tempfile.TemporaryDirectory(prefix="partest.") as d:
-        pids = {}
-        for k in range(jobs):
-            sys.stdout.flush()
-            sys.stderr.flush()
-            pid = os.fork()
-            if not pid:
-                rc = 1
+        for last in (False, True):
+            group = [i for i, t in enumerate(tests) if type(t).__name__.startswith("ZZ") == last]
+            turns, w = os.pipe()
+            os.write(w, b"".join(i.to_bytes(2, "big") for i in group))  # far under a pipe's 16 KiB
+            os.close(w)
+            pids = {}
+            for k in range(min(jobs, len(group))):
+                sys.stdout.flush()
+                sys.stderr.flush()
+                pid = os.fork()
+                if not pid:
+                    rc = 1
+                    try:
+                        _worker(tests, turns, os.path.join(d, "%d.%d" % (last, k)))
+                        rc = 0
+                    except BaseException:  # noqa: B902 - a worker that dies is reported by the parent, not by unwinding into it
+                        import traceback
+                        traceback.print_exc()
+                    finally:
+                        sys.stdout.flush()
+                        sys.stderr.flush()
+                        os._exit(rc)
+                pids[pid] = k
+            os.close(turns)
+            for pid, k in pids.items():
+                st = os.waitpid(pid, 0)[1]
                 try:
-                    _worker(tests, turns, os.path.join(d, str(k)))
-                    rc = 0
-                except BaseException:  # noqa: B902 - a worker that dies is reported by the parent, not by unwinding into it
-                    import traceback
-                    traceback.print_exc()
-                finally:
-                    sys.stdout.flush()
-                    sys.stderr.flush()
-                    os._exit(rc)
-            pids[pid] = k
-        os.close(turns)
-        done, bad, skipped, died = [], [], 0, []
-        for pid, k in pids.items():
-            st = os.waitpid(pid, 0)[1]
-            try:
-                with open(os.path.join(d, str(k)), "rb") as f:
-                    a, b, c = pickle.load(f)
-            except (OSError, EOFError, pickle.UnpicklingError):
-                died.append("process %d of %d ended (status %d) before it reported" % (k + 1, jobs, st))
-                continue
-            done, bad, skipped = done + a, bad + b, skipped + c
+                    with open(os.path.join(d, "%d.%d" % (last, k)), "rb") as f:
+                        a, b, c = pickle.load(f)
+                except (OSError, EOFError, pickle.UnpicklingError):
+                    died.append("process %d of %d ended (status %d) before it reported" % (k + 1, len(pids), st))
+                    continue
+                done, bad, skipped = done + a, bad + b, skipped + c
     ran = {i for i, _ in done}
     lost = [str(t) for i, t in enumerate(tests) if i not in ran]
     for kind, name, desc, text in bad:

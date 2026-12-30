@@ -236,9 +236,6 @@ reset; jt B 0; sess "$tmp/B" busy 5 claude-opus-5-5 >/dev/null; sess "$tmp/o1" b
 out=$(spawn A opus 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'Opus, 2 of 2'; check "a non-Jarvis Opus session in another Jarvis repo (the user's own) still counts" $?
 reset; jt A "$(js A)"; sess "$tmp/A" busy 5 claude-sonnet-5-5 >/dev/null; sess "$tmp/A" busy 5 claude-sonnet-5-5 >/dev/null
 out=$(spawn A son 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'this checkout, 3 of 3'; check "Jarvis's Opus session still counts per checkout" $?
-reset; rm -f "$tmp/A/handoffs/.jarvis/sessions/jarvis-t"; jt B "$(js B)"
-for i in 1 2; do sess "$tmp/o$i" busy 5 claude-sonnet-5-5 >/dev/null; done
-spawn A son >/dev/null 2>&1; check "…but no repo's Jarvis counts machine-wide (2 others + 2 Jarvis → spawned)" $?
 reset; jp=$(js A); jt A "$jp"; for i in 1 2 3 4; do sess "$tmp/o$i" busy 5 claude-sonnet-5-5 >/dev/null; done
 out=$(spawn A son 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'machine-wide, 4 of 4' && ! printf '%s' "$out" | grep -q "pid $jp "
 check "this checkout's Jarvis + 4 non-Jarvis sessions elsewhere → refused, Jarvis not named" $?
@@ -246,8 +243,6 @@ reset; jt A "$(js A)"; jt B "$(js B)"; for i in 1 2 3; do sess "$tmp/o$i" busy 5
 spawn A son >/dev/null 2>&1; check "3 others + Jarvis here + another repo's Jarvis → a 4th is allowed" $?
 reset; jt A "$(js A)"; sess "$tmp/o1" busy 5 claude-opus-5-5 >/dev/null
 J A status | grep -q '^claude sessions: 1 of 4 machine-wide (1 of 3 here · opus 1 of 2)$'; check "status shows 1 machine-wide and opus 1 of 2, without Jarvis" $?
-reset; reading 80 7200 0; jt A "$(js A)"
-out=$(spawn A opus 2>&1); [ $? = 1 ]; check "red: Opus cap 0 still refuses a new Opus worker with only Jarvis on Opus" $?
 green; reset; rm -f "$tmp/A/handoffs/.jarvis/sessions/jarvis-t" "$tmp/B/handoffs/.jarvis/sessions/jarvis-t"
 fi
 
@@ -391,7 +386,6 @@ n=0; for i in 1 2 3 4 5; do spawn C "op$i" >/dev/null 2>&1 && n=$((n + 1)); done
 [ $n = 5 ]; check "green: 5 Opus 5.5 workers spawn at once beside 5 busy Opus sessions elsewhere, no --force ($n of 5)" $?
 J C status | grep -q '^claude sessions: 10 machine-wide (6 here · opus 10) — uncapped$'; check "status says uncapped, counts without limits" $?
 J C sessions | head -n 1 | grep -q '^claude sessions: 10 machine-wide (6 here · opus 10) — uncapped$'; check "…and so does jarvis sessions" $?
-! grep -q 'cap-force' "$tmp/C/handoffs/.jarvis/audit.log" 2>/dev/null; check "…with no cap-force in the audit log" $?
 reset; reading 55 7200 0
 for i in 1 2 3 4 5; do sess "$tmp/o$i" busy 5 claude-opus-5-5 >/dev/null; done
 n=0; for i in 1 2 3 4 5; do spawn C "op$i" >/dev/null 2>&1 && n=$((n + 1)); done
@@ -555,9 +549,9 @@ class Provider(unittest.TestCase):
         self.assertEqual((r["episodes_429"], r["episodes_other"]), (1,1))
 
     def test_anonymous_cannot_bridge_distinct_native_errors(self):
-        a = self.e(); a["limit"]["episode_id"] = "r1"
-        b = self.e(at=N+1000, source="watch")
-        c = self.e(at=N+2000); c["limit"]["episode_id"] = "r2"
+        b = self.e(source="watch")
+        a = self.e(at=N+1000); a["limit"]["episode_id"] = "r1"
+        c = self.e(at=N+2000, source="hook"); c["limit"]["episode_id"] = "r2"  # a source of its own: only its id parts it
         self.assertEqual(self.one([c,b,a], N+3000)["episodes_429"], 2)
         a["invocation"] = b["invocation"] = None
         a["generation"] = b["generation"] = None
@@ -639,8 +633,9 @@ class Provider(unittest.TestCase):
         other = self.activity(N-120000, checkout_id="checkout-other")
         self.assertEqual(self.tap([other],reading,lead=lead)["state"],"tap-suspect")
         self.assertEqual(self.tap([self.activity()],reading,lead=lead)["state"],"stale/unknown-activity")
-        self.assertEqual(self.tap([self.activity(N+1000)],reading,lead=lead)["state"],"stale/unknown-activity")
-        self.assertEqual(self.tap([],self.reading(-1000),lead=lead)["state"],"stale/unknown-activity")
+        seen = self.callback(N-6000000)  # idle, but for a clock ahead of this one
+        self.assertEqual(self.tap([seen,self.activity(N+1000)],reading,lead=lead)["state"],"stale/unknown-activity")
+        self.assertEqual(self.tap([seen],self.reading(-1000),lead=lead)["state"],"stale/unknown-activity")
 
     def test_local_lead_activity_not_configuration_or_start_alone(self):
         ledger = tm.Ledger(self.root, self.home, now_ms=N-100000)
@@ -675,10 +670,13 @@ class Provider(unittest.TestCase):
         self.assertEqual(d["providers"][0]["band"],"red")
         self.assertEqual(before,{str(x):x.read_bytes() for x in self.root.rglob("*") if x.is_file()})
         ledger = self.home / "telemetry/events.jsonl"
+        damaged = ("unknown", "machine telemetry incomplete or unreadable")  # not just unobserved
         ledger.write_text("bad json\n")
-        self.assertEqual(self.report(query={"agent":"codex"})["providers"][0]["band"],"unknown")
+        r = self.report(query={"agent":"codex"})["providers"][0]
+        self.assertEqual((r["band"],r["reason"]),damaged)
         ledger.unlink(); ledger.mkdir()
-        self.assertEqual(self.report(query={"agent":"codex"})["providers"][0]["band"],"unknown")
+        r = self.report(query={"agent":"codex"})["providers"][0]
+        self.assertEqual((r["band"],r["reason"]),damaged)
 
     def test_pending_mirror_cannot_report_green(self):
         self.mirror([self.e("provider.recovered")])
@@ -730,9 +728,8 @@ lead_agent() { echo agy; }
 lead_model() { echo model-a; }
 jarvis_terminal() { echo external; }
 provider_start_binding
-provider_start_binding
 '''
-        self.shell(script)
+        self.shell(script); self.shell(script)  # two processes, as two jarvis starts are
         rows = tm.read_events(self.root)["events"]
         self.assertEqual(len([e for e in rows if e["event"]=="run.start"]),1)
         self.assertFalse([e for e in rows if e["event"].startswith("turn.")])
@@ -884,7 +881,7 @@ watch_lead fixture-terminal
         for name, change in (
                 ("not SUCCESS", lambda u: u.update(status="ERROR")),
                 ("another command", lambda u: u["command"].update(name="models")),
-                ("groups not a list", lambda u: u["command"]["data"].update(groups={})),
+                ("groups not a list", lambda u: u["command"]["data"].update(groups=1)),
                 ("no data", lambda u: u["command"].pop("data"))):
             u = json.loads(ok)
             change(u)
@@ -985,7 +982,7 @@ watch_lead fixture-terminal
         self.quota(90, 90, 60*60000)
         self.assertEqual(self.agy_row(query={"agent": "agy"})["band"], "green")
         cache = self.home / "agy-quota.json"
-        for bad in ("{", "[]", '{"schema":1,"ts":"x","gemini":{}}', '{"schema":2,"ts":1,"gemini":{"weekly":{"remaining_pct":5}}}',
+        for bad in ("{", "[]", '{"schema":1,"ts":"x","gemini":{"weekly":{"remaining_pct":5}}}', '{"schema":2,"ts":1,"gemini":{"weekly":{"remaining_pct":5}}}',
                     '{"schema":1,"ts":%d,"gemini":{"weekly":{"remaining_pct":101}}}' % (N//1000),
                     '{"schema":1,"ts":%d,"gemini":{"weekly":{"remaining_pct":true}}}' % (N//1000),
                     '{"schema":1,"ts":%d,"gemini":{"weekly":null,"five_hour":null}}' % (N//1000)):

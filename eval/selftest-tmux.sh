@@ -81,11 +81,11 @@ need tmux jq
       cmp -s "$tw/$m.out" "$tw/$m.want" \
         && [ "$(wc -l < "$tw/$m.pieces")" -gt 1 ] \
         && LC_ALL=C awk 'length($0) > 256 {bad = 1} END {exit bad}' "$tw/$m.pieces" \
-        && [ "$(grep -c '^key ' "$tw/log")" = 1 ] && [ "$(tail -n 1 "$tw/log")" = "key Enter" ]
-      check "send ($m, $(wc -c < "$tw/$m.want" | tr -d ' ') bytes) arrives whole and in order, in pieces of at most 256 bytes, then one Enter" $?
+        && [ "$(grep -c '^key ' "$tw/log")" = 1 ] && [ "$(tail -n 1 "$tw/log")" = "key Enter" ]; rc=$?
+      check "send ($m, $(wc -c < "$tw/$m.want" | tr -d ' ') bytes) arrives whole and in order, in pieces of at most 256 bytes, then one Enter" $rc
       tmux -L "$sock" kill-pane -t "$rp" 2>/dev/null
     done
-    while IFS= read -r p; do printf '%s' "$p" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || exit 1; done < "$tw/wide.pieces"
+    iconv -f UTF-8 -t UTF-8 < "$tw/wide.pieces" >/dev/null 2>&1   # a piece per line: a cut character is invalid there
     check "…and multibyte text with no spaces is cut between characters" $?
     rm -f "$tw/log" "$tw/log.n"; rp=$(rawpane "$tw/fail.out"); sleep 0.5
     err=$(TW_FAIL_AT=2 TL send "$rp" "$long" 2>&1 >/dev/null); rc=$?
@@ -102,12 +102,14 @@ need tmux jq
       && printf '%s' "$err" | grep -q "typed but Enter wasn't pressed" && printf '%s' "$err" | grep -q "sits unsubmitted in $rp's input"
     check "an Enter that fails after the text: exit 74, the text said to sit in the input" $?
     tmux -L "$sock" kill-pane -t "$rp" 2>/dev/null
-    T close %0 >/dev/null 2>&1; [ $? = 1 ] && tmux -L "$sock" list-panes -a -F '#{pane_id}' | grep -qx %0; check "close refuses a pane Jarvis didn't open" $?
+    np=$(tmux -L "$sock" new-window -d -P -F '#{pane_id}' cat); err=$(T close "$np" 2>&1)
+    [ $? = 1 ] && printf '%s' "$err" | grep -q "$np is not a window jarvis spawn opened" && tmux -L "$sock" list-panes -a -F '#{pane_id}' | grep -qx "$np"; check "close refuses a pane Jarvis didn't open" $?
+    tmux -L "$sock" kill-pane -t "$np"
     T send %1 --keys ctrl+d && poll shows 3 'exited (0)'; check "an agent that exits leaves its window up" $?
     printf '# done\nstatus: done\nbrief: handoffs/briefs/2026-10-20-1200-tw.md\nagent: fake m1\n\n## Files\n- note.txt\n' > handoffs/htw.md
     T watch --once | grep -q 'woke Jarvis: handoff handoffs/htw.md'; check "the watcher wakes Jarvis's pane" $?
     T merge handoffs/htw.md --no-push | grep -q 'closed %1' && ! tmux -L "$sock" list-panes -a -F '#{pane_id}' | grep -qx %1; check "merge closes the worker's window" $?
-    env -u SUPERSET_WORKSPACE_ID -u TMUX -u TMUX_PANE handoffs/bin/jarvis read %1 >/dev/null 2>&1; [ $? = 1 ]; check "with no host, jarvis says so" $?
+    err=$(env -u SUPERSET_WORKSPACE_ID -u TMUX -u TMUX_PANE handoffs/bin/jarvis read %0 2>&1); [ $? = 1 ] && printf '%s' "$err" | grep -q '%0 is not a headless run id'; check "outside tmux the host is headless, and a pane id isn't one of its runs" $?
     # a Claude worker's launch script gives its hooks JARVIS_ROLE and JARVIS_BRIEF; others' don't
     # shellcheck disable=SC2016
     printf '%s\n' 'JARVIS_AGENT_claude='"'"'echo "role=$JARVIS_ROLE brief=$JARVIS_BRIEF run=$JARVIS_RUN"'"'" >> handoffs/jarvis.conf
@@ -271,7 +273,7 @@ EOF
     rc=$?; check "…its hooks reach jarvis hook event with agy's payloads: working once a turn, stop, then ended; no effort beside -high" $rc
     [ $rc = 0 ] || { [ -n "$ta" ] && T read "$ta" 40 | sed 's/^/        | /'; echo "        events: $(evs 2026-10-20-1200-ta)"; grep '^agy()' handoffs/.jarvis/launch/ta.sh | sed 's/^/        launch: /'; }
   ) | tee "$tmp/tmux.out"
-  n=$(grep -c '^  FAIL' "$tmp/tmux.out"); fails=$((fails + n))
+  body_done "$tmp/tmux.out" "${PIPESTATUS[0]}"
 st_done
 exit # inside the group: bash never reads past it
 }

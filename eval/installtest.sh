@@ -287,7 +287,7 @@ grep -q '^# Working in repo [0-9]* as a worker' "$R/AGENTS.md" && grep -q '^# Ja
 grep -qF '`package-lock.json`' "$R/handoffs/JARVIS.md" && grep -qF '`package.json`' "$R/AGENTS.md"; check "the lockfile is Jarvis-only, package.json is a shared file" $?
 grep -q 'in a browser' "$R/handoffs/JARVIS.md"; check "a dev script means the user verifies in a browser" $?
 grep -q '^install.sh set this repo up for workers on claude, codex, agy, opencode\.' "$R/handoffs/JARVIS.md"; check "JARVIS.md names every detected agent as a worker" $?
-for f in jarvis jarvis-lock.pl jarvis-headless.py jev.sh; do [ -x "$R/handoffs/bin/$f" ] || false; done; check "handoffs/bin/jarvis, jarvis-lock.pl, jarvis-headless.py and jev.sh are executable" $?
+rc=0; for f in jarvis jarvis-lock.pl jarvis-headless.py jev.sh; do [ -x "$R/handoffs/bin/$f" ] || rc=1; done; check "handoffs/bin/jarvis, jarvis-lock.pl, jarvis-headless.py and jev.sh are executable" $rc
 (cd "$TPL/handoffs" && find . -type f ! -name .DS_Store) | while IFS= read -r f; do [ -f "$R/handoffs/$f" ] || exit 1; done; check "every template file under handoffs/ is there, lib/ and the .gitkeeps included" $?
 cmp -s "$TPL/handoffs/bin/lib/lead.sh" "$R/handoffs/bin/lib/lead.sh" && cmp -s "$TPL/handoffs/bin/jarvis" "$R/handoffs/bin/jarvis"; check "…copied unchanged" $?
 rc=0; for f in jarvis-telemetry.py lib/telemetry.sh jarvis-usage.py jarvis-provider.py; do cmp -s "$TPL/handoffs/bin/$f" "$R/handoffs/bin/$f" || rc=1; done
@@ -295,7 +295,7 @@ check "…the telemetry and usage helpers too (jarvis-telemetry.py, lib/telemetr
 [ ! -e "$R/handoffs/skills" ]; check "a Claude lead gets no handoffs/skills/ copy" $?
 jq -S . "$TPL/.claude/settings.json" > "$tmp/want.json" && jq -S . "$R/.claude/settings.json" | cmp -s - "$tmp/want.json"; check ".claude/settings.json is the template (no file there before)" $?
 cmp -s "$TPL/.claude/agents/scout.md" "$R/.claude/agents/scout.md" && cmp -s "$TPL/.claude/agents/diff-reviewer.md" "$R/.claude/agents/diff-reviewer.md"; check ".claude/agents/ copied" $?
-for l in handoffs/.jev/ handoffs/.jarvis/ handoffs/jarvis.local.conf 'handoffs/bin/**/__pycache__/'; do grep -qxF "$l" "$R/.gitignore" || false; done; check ".gitignore has the three local paths and python's cache" $?
+rc=0; for l in handoffs/.jev/ handoffs/.jarvis/ handoffs/jarvis.local.conf 'handoffs/bin/**/__pycache__/'; do grep -qxF "$l" "$R/.gitignore" || rc=1; done; check ".gitignore has the three local paths and python's cache" $rc
 said "you're Jarvis" && said "claude plugin install jarvis@jarvis"; check "next step: open Claude Code and say you're Jarvis" $?
 only_listings; check "it called no agent CLI beyond tmux -V and opencode models" $?
 home_clean; check "it wrote nothing to the home folder (user config untouched)" $?
@@ -435,9 +435,9 @@ check "the telemetry and usage helpers added unchanged (jarvis-telemetry.py, lib
 [ "$(cat "$R/handoffs/bin/hosts/mine.sh")" = '# my host' ]; check "handoffs/bin/hosts/ left alone" $?
 conf JARVIS_MAX_CLAUDE=5 && conf JARVIS_MAX_OPUS=1 && conf JARVIS_AMBER=40 && conf JARVIS_RED=70 && conf JARVIS_IDLE_MIN=30 && conf JARVIS_HOST=tmux \
   && conf 'JARVIS_LOCK_e2e="host 2"   # our own suite' && conf '# JARVIS_PENDING_SEC=180       # a spawn holds its slot this long'; check "jarvis.conf: every value of its own kept, as it was" $?
-for k in $(sed -n 's/^\(# \)\{0,1\}\(JARVIS_[A-Za-z0-9_]*\)=.*/\2/p' "$TPL/handoffs/jarvis.conf" | sort -u); do
-  grep -qE "^(# )?$k=" "$R/handoffs/jarvis.conf" || { echo "    missing $k"; false; } || break
-done; check "…and every key of the template's is there now" $?
+rc=0; for k in $(sed -n 's/^\(# \)\{0,1\}\(JARVIS_[A-Za-z0-9_]*\)=.*/\2/p' "$TPL/handoffs/jarvis.conf" | sort -u); do
+  grep -qE "^(# )?$k=" "$R/handoffs/jarvis.conf" || { echo "    missing $k"; rc=1; }
+done; check "…and every key of the template's is there now" $rc
 [ "$(grep -c '^JARVIS_MAX_CLAUDE=' "$R/handoffs/jarvis.conf")" = 1 ] && [ "$(grep -cE '^(# )?JARVIS_ACTIVE_MIN=' "$R/handoffs/jarvis.conf")" = 1 ] \
   && grep -q '^# JARVIS_SPAWN_WAIT=120' "$R/handoffs/jarvis.conf" && grep -q '^# JARVIS_TIER_top_claude=' "$R/handoffs/jarvis.conf"; check "…none twice: a block it had in part gets only its missing keys" $?
 conf JARVIS_LEAD_AGENT=agy && grep -q '^JARVIS_LEAD_MODEL=gemini-4-neon-high ' "$R/handoffs/jarvis.conf" && conf "JARVIS_PLUGIN_VERSION=$VER"; check "--lead agy: lead agy/gemini-4-neon-high, and the version marker $VER" $?
@@ -688,9 +688,9 @@ if group "--upgrade: managed blocks"; then
 F=$(fakes claude agy codex opencode tmux)
 newrepo "Makefile=test:"; inst "$F" --yes --host tmux; commit "fresh"
 all_blocks; check "a fresh install: every managed block in AGENTS.md, CLAUDE.md, JARVIS.md and the brief template, valid" $?
-! grep -E "$MARK" "$R/AGENTS.md" "$R/CLAUDE.md" "$R/handoffs/JARVIS.md" "$R/handoffs/briefs/TEMPLATE.md" | grep -q '{{' \
-  && [ "$(sed -n 1p "$R/handoffs/briefs/TEMPLATE.md")" = "$(sed -n 1p "$TPL/handoffs/briefs/TEMPLATE.md")" ]; check "…no placeholder on a marker line; the brief template's title line stays first" $?
-for id in agents-role agents-budget-lock; do ! blk "$R/AGENTS.md" $id | grep -q '{{' || break; done \
+[ "$(sed -n 1p "$R/handoffs/briefs/TEMPLATE.md")" = "$(sed -n 1p "$TPL/handoffs/briefs/TEMPLATE.md")" ]; check "…the brief template's title line stays first" $?
+# --upgrade copies a block as the template has it and fills nothing in, so the template's must hold no placeholder
+! { blk "$TPL/AGENTS.md" agents-role; blk "$TPL/AGENTS.md" agents-budget-lock; } | grep -q '{{' \
   && ! blk "$R/handoffs/JARVIS.md" jarvis-merge-gate | grep -q 'Also only Jarvis'; check "…no project line inside a block" $?
 before=$(sums); inst "$F" --upgrade
 [ $RC = 0 ] && said "changed: nothing" && [ "$(sums)" = "$before" ] && hand_list | grep -qx -- '- nothing'; check "…and --upgrade right after: a no-op, nothing to do by hand" $?

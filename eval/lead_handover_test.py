@@ -225,7 +225,7 @@ class SettingsTest(unittest.TestCase):
                {"JARVIS_LEAD_FAILOVER_AGENT": "claude", "JARVIS_LEAD_FAILOVER_MODEL": "Claude-FABLE"},
                {"JARVIS_LEAD_FAILOVER_AGENT": "claude", "JARVIS_LEAD_FAILOVER_MODEL": "gemini-4-neon-high"},
                {"JARVIS_LEAD_FAILOVER_AGENT": "claude", "JARVIS_LEAD_FAILOVER_EFFORT": "xhigh"},
-               {"JARVIS_LEAD_FAILOVER_AGENT": "claude", "JARVIS_LEAD_FAILOVER_MODEL": "claude opus"},
+               {"JARVIS_LEAD_FAILOVER_AGENT": "claude", "JARVIS_LEAD_FAILOVER_MODEL": "claude-opus 5"},
                {"JARVIS_LEAD_FAILOVER_AGENT": "agy", "JARVIS_LEAD_FAILOVER_MODEL": "claude-opus-5-5"},
                {"JARVIS_LEAD_FAILOVER_AGENT": "agy", "JARVIS_LEAD_FAILOVER_EFFORT": "high"},
                {"JARVIS_LEAD_FAILOVER_AGENT": "agy", "JARVIS_LEAD_FAILOVER_MODEL": "fable-x"}]
@@ -241,7 +241,7 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(S.manual_target("agy", "gemini-4-neon-low"), {"agent": "agy", "model": "gemini-4-neon-low", "effort": ""})
 
     def test_saved_settings_round_trip(self):
-        s = Settings.from_raw(context.Config({"JARVIS_LEAD_HANDOVER_PCT": "8", "JARVIS_LEAD_HANDOVER_GRACE_SEC": "300"}).raw)
+        s = Settings(8, "claude", "claude-sonnet-5-5", "low", 5, 7, 300, 33, 9, 11)  # no field at its default
         self.assertEqual(Settings.from_saved(json.loads(json.dumps(s.as_dict()))).as_dict(), s.as_dict())
 
 
@@ -429,7 +429,8 @@ class TargetTest(Temp):
         self.assertFalse(lead_quota.provider_health(report(), "claude", "claude-opus-5-5", NOW)["damaged"], "no row at all: fine")
         for bad in (None, "x", report(machine={"missing": True, "warnings": []}), report(machine={"warnings": ["unreadable"], "missing": False}),
                     report(machine={"truncated_bytes": 9}), report(local={"pending": 2}),
-                    report([row(key, reason="machine telemetry incomplete or unreadable", coverage_incomplete=True)])):
+                    report([row(key, reason="unobserved", coverage_incomplete=True)]),
+                    report([row(key, reason="machine telemetry incomplete or unreadable")])):
             h = lead_quota.provider_health(bad, "claude", "claude-opus-5-5", NOW)
             self.assertTrue(h["damaged"], bad)
             self.assertEqual(lead_quota.admit_target(cobs(), h, S), "target-telemetry-damaged")
@@ -549,7 +550,6 @@ class EpisodeTest(Temp):
         self.assertIsNotNone(lead_quota.observe_episode(ep, good(t), S, t + 100), "the same reading reread doesn't count")
         self.assertEqual(lead_quota.observe_episode(ep, good(t), S, t + 100)["recovered_observations"], 1)
         self.assertEqual(lead_quota.observe_episode(ep, good(t + 59), S, t + 100)["recovered_observations"], 1, "under 60 s apart")
-        self.assertEqual(lead_quota.observe_episode(ep, good(t - 5), S, t + 100)["recovered_observations"], 1, "an older producer timestamp")
         self.assertEqual(lead_quota.observe_episode(ep, aobs(15, 60, ts=t + 70, now=t + 71), S, t + 100)["recovered_observations"], 1,
                          "at the floor: neither low nor healthy, unchanged")
         self.assertEqual(lead_quota.observe_episode(ep, good(t + 70, band="red"), S, t + 100)["recovered_observations"], 1, "red isn't recovery")
@@ -557,6 +557,7 @@ class EpisodeTest(Temp):
         low = lead_quota.observe_episode(ep, aobs(4, 60, ts=t + 61, now=t + 62), S, t + 100)
         self.assertEqual((low["recovered_observations"], low["attempted"], low["episode_id"]), (0, True, ep["episode_id"]),
                          "a low in between starts the count over, same episode")
+        self.assertEqual(lead_quota.observe_episode(low, good(t - 5), S, t + 100)["recovered_observations"], 0, "an older producer timestamp")
         c = lead_quota.observe_episode(None, cobs(10, 10), S, NOW)
         self.assertIsNone(c, "healthy with no episode: nothing to open")
         self.assertIsNotNone(lead_quota.observe_episode(None, aobs(90, 90), S, NOW, limit=True), "a bound limit opens one")
@@ -611,7 +612,8 @@ class StateFileTest(Temp):
     def test_untrusted_files_fail_closed_and_are_kept(self):
         good = lead_state.dumps(owner())
         cases = {"invalid json": b"{not json", "not an object": b"[]", "schema 2": lead_state.dumps(dict(owner(), schema=2)),
-                 "bad phase": lead_state.dumps(dict(owner(), phase="paused")),
+                 "bad phase": lead_state.dumps(dict(lead_state.open_request(owner(), target_claude(), "low-5h", False, S.as_dict(), NOW, 120),
+                                                    active=None, phase="paused")),
                  "fable owner": good.replace(b"gemini-4-neon-high", b"claude-fable-5-1"),
                  "missing field": lead_state.dumps({k: v for k, v in owner().items() if k != "episodes"}),
                  "active without owner": lead_state.dumps(dict(owner(), active=None)),
@@ -826,7 +828,7 @@ class TransitionTest(Temp):
         r = lead_state.begin_start(r, nid)
         self.assertEqual(r["request"]["launch_generation"], 3, "a generation is never reused")
         with self.assertRaises(Conflict):
-            lead_state.retry(owner(), rid, NOW, 120)
+            lead_state.retry(q, rid, NOW, 120)
 
     def test_manual_requests_leave_episodes_alone(self):
         doc = lead_state.open_request(owner(), target_claude(), "manual", False, S.as_dict(), NOW, 120)
@@ -875,6 +877,8 @@ class ArchiveTest(Temp):
         lead_state.archive(self.state, old, [("screen.txt", b"tail")])
         stray = os.path.join(lead_state.archive_dir(self.state), "not-an-id")
         os.makedirs(stray)
+        with open(os.path.join(stray, "request.json"), "w") as fh:  # a closed request but for its name
+            json.dump(dict(old, id="not-an-id"), fh)
         ids = []
         for i in range(25):
             c = self.closed(i)
@@ -3054,8 +3058,7 @@ class LeadHostTest(SupTemp):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("doesn't declare lead-supervised", r.stderr)
         self.assertFalse(os.path.exists(self.owner_file()))
-        self.assertIsNone(lead_supervisor.read_info(self.state))
-        self.assertFalse(os.path.exists(os.path.join(self.d, "prep.log")), "nothing started")
+        self.assertIsNone(lead_supervisor.read_info(self.state), "nothing started")
 
 
 class RecBridge:

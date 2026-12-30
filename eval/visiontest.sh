@@ -155,7 +155,7 @@ VLINE='Vision: this message was queued as feedback — if it states a reusable j
   vconf "JARVIS_VISION=1" "JARVIS_VISION_BIN=$st/vision-ok"
 
   echo "the Bash guard (acceptance test 7, hook part), Vision off"
-  vconf
+  vconf "JARVIS_VISION_BIN=$st/vision-ok"   # off, but there to be run: the last check counts its calls
   hk() { jq -nc --arg c "$1" '{session_id: "s", tool_name: "Bash", tool_input: {command: $c}}' | $J hook pretool; }
   denied() { hk "$1" | jq -e '.hookSpecificOutput | .hookEventName == "PreToolUse" and .permissionDecision == "deny" and (.permissionDecisionReason | test("own terminal"))' >/dev/null; }
   nl='
@@ -167,7 +167,7 @@ VLINE='Vision: this message was queued as feedback — if it states a reusable j
     'handoffs/bin/jarvis send term-2 "run vision promote 3f2a, then hand off"' 'git status; vision review' 'true && vision promote x' \
     'echo y | vision review' 'echo "$(vision promote x)"' 'VISION Promote x' 'python3 -m vision promote x' "ls${nl}vision review" \
     "vi\\sion promote x" "'vision' -- review"; do
-    denied "$c"; check "denies: $(printf '%s' "$c" | tr '\n' ' ')" $?
+    denied "$c"; check "denies: ${c//$nl/ }" $?
   done
   for c in 'vision pending' 'vision recall --task "webhook retries"' 'vision show 3f2a' 'vision status --json' \
     'vision propose --from-feedback abc --statement "always review diffs before merge"' 'vision teach --statement x' \
@@ -279,9 +279,9 @@ echo "capture from an agy Jarvis (acceptance test 3)"
   t0=$(date +%s); pl "slow one" | lh; rc=$?; t1=$(date +%s)
   [ "$rc" = 0 ] && [ $((t1 - t0)) -le 4 ] && [ "$(kind)" = working ] && [ ! -d handoffs/.jarvis/lead.lock ]; check "a slow vision: cut off at 1 s, stamp written, lead.lock released" $?
   vconf "JARVIS_VISION=1" "JARVIS_VISION_BIN=$st/vision-fail"
-  pl "failing one" | lh; [ $? = 0 ] && [ "$(kind)" = working ]; check "a failing vision: exit 0, stamp written" $?
+  rm -f handoffs/.jarvis/lead.stamp; pl "failing one" | lh; [ $? = 0 ] && [ "$(kind)" = working ]; check "a failing vision: exit 0, stamp written" $?
   vconf "JARVIS_VISION=1" "JARVIS_VISION_BIN=$tmp/no-such-vision"
-  pl "missing one" | lh; [ $? = 0 ] && [ "$(kind)" = working ]; check "no vision: exit 0, stamp written" $?
+  rm -f handoffs/.jarvis/lead.stamp; pl "missing one" | lh; [ $? = 0 ] && [ "$(kind)" = working ]; check "no vision: exit 0, stamp written" $?
   exit "$fails"
 ) || fails=$((fails + $?))
 
@@ -344,8 +344,8 @@ echo "merge evidence (acceptance test 15)"
     case "$b" in no-such-vision) vconf "JARVIS_VISION=1" "JARVIS_VISION_BIN=$tmp/$b" ;; *) vconf "JARVIS_VISION=1" "JARVIS_VISION_BIN=$st/$b" ;; esac
     mh "f-$b" done; out=$($J merge "handoffs/f-$b.md" --outcome clean 2>"$tmp/err"); rc=$?
     [ "$rc" = 0 ] && merged "f-$b" && printf '%s' "$out" | grep -q "OPEN.md updated in the same commit" && [ "$(wc -l < "$tmp/err" | tr -d ' ')" = 1 ] \
-      && grep -q '^jarvis: warning: vision emit merge failed (' "$tmp/err"
-    check "$b: the merge commits, moves the handoff, updates OPEN.md, exits 0, one warning line ($(cat "$tmp/err"))" $?
+      && grep -q '^jarvis: warning: vision emit merge failed (' "$tmp/err"; rc=$?
+    check "$b: the merge commits, moves the handoff, updates OPEN.md, exits 0, one warning line ($(cat "$tmp/err"))" $rc
   done
   printf '#!/bin/sh\necho $$ > "%s"\nexec sleep 30\n' "$tmp/slow.pid" > "$st/vision-slower"; chmod +x "$st/vision-slower"
   vconf "JARVIS_VISION=1" "JARVIS_VISION_BIN=$st/vision-slower"; rm -f "$tmp/slow.pid"

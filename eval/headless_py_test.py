@@ -202,7 +202,8 @@ class Pure(unittest.TestCase):
     def test_argv_options(self):
         U = "6f1c2a3b-4d5e-4f60-8a1b-2c3d4e5f6a7b"
         self.assertNotIn("--effort", hl.build_argv("agy", "gemini-4-neon-high", "low", "x"))
-        self.assertNotIn("--model", hl.build_argv("codex", "", "", "x"))
+        for m in ("", "default"):
+            self.assertNotIn("-m", hl.build_argv("codex", m, "", "x"))
         self.assertNotIn("-c", hl.build_argv("codex", "default", "", "x"))
         a = hl.build_argv("claude", "claude-fable-5-1", "high", "x", U, settings="/tmp/fable-settings.json")
         self.assertEqual(a[a.index("--settings") + 1], "/tmp/fable-settings.json")
@@ -807,8 +808,7 @@ class Live(unittest.TestCase):
 
     def test_active_time(self):
         p, _ = self.spawn("claude", mode="sleep")
-        a = wait_until(lambda: (self.describe(p["run"])["active_sec"] or 0) >= 1, 10, "active time")
-        self.assertTrue(a)
+        wait_until(lambda: (self.describe(p["run"])["active_sec"] or 0) >= 1, 10, "active time")
         t1 = self.describe(p["run"])["active_sec_total"]
         time.sleep(1.2)
         t2 = self.describe(p["run"])["active_sec_total"]
