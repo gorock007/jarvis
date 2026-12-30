@@ -1307,8 +1307,13 @@ class MergeBinTest(Temp):
     def test_awkward_names(self):
         r = self.repo
         names = ["a b.txt", "it's.md", "dir with space/x", "-dash.md", "café *.md"]
-        for n in names:
+        tracked = names[:2]  # changed rather than new: the diff stat names them too
+        for n in tracked:
             write(os.path.join(r, n))
+        git(r, "add", "--", *tracked)
+        git(r, "commit", "-q", "-m", "tracked")
+        for n in names:
+            write(os.path.join(r, n), "y\n")
         git(r, "mv", "old.txt", "new name.txt")
         write(os.path.join(r, "bystander.txt"))
         ho = self.handoff("hw.md", names + ["new name.txt", "old.txt"])
@@ -1316,7 +1321,10 @@ class MergeBinTest(Temp):
         self.assertEqual((rc, e), (0, ""), out)
         self.assertNotIn("✗", out)
         self.assertIn("  other changes in the checkout (another worker's, or missing from this list):\n    bystander.txt\n", out)
-        self.assertIn("   new: a b.txt (1 lines)\n", out)
+        self.assertEqual([x for x in out.splitlines() if x.startswith("    ")], ["    bystander.txt"])
+        for n in tracked:
+            self.assertRegex(out, r"(?m)^   %s +\| +2 \+-$" % re.escape(n))
+        self.assertIn("   new: dir with space/x (1 lines)\n", out)
         self.assertIn("   new: -dash.md (1 lines)\n", out)
         rc, out, e = self.jarvis("merge", ho, "--no-push", "--outcome", "clean")
         self.assertEqual((rc, e), (0, ""), out)
