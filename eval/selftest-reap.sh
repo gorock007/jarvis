@@ -78,10 +78,13 @@ sb="$tmp/sb"; mkdir -p "$sb"
     # a worker that ran /clear: a transcript with no spawn prompt, seen only by the prompt hook
     printf '{"session_id":"%s","transcript_path":"/nonexistent","prompt":"hi"}' "$wc" | SUPERSET_TERMINAL_ID=term-c $J hook prompt
     grep -qx "$wc" handoffs/.jarvis/sessions/term-c; check "the prompt hook records each terminal's session" $?
+    # an older brief from term-c2, whose id starts with term-c's
+    sed 's/^# lc/# l0/; s/term-c$/term-c2/' handoffs/briefs/lc.md > handoffs/briefs/l0.md
 
     out=$($J leftovers)
     printf '%s' "$out" | grep -q 'briefs/la.md (worker terminal closed)' && printf '%s' "$out" | grep -q 'briefs/lb.md' \
       && printf '%s' "$out" | grep -q 'briefs/lc.md'; check "leftovers finds each worker's processes, /clear'd one included" $?
+    ! printf '%s' "$out" | grep -q 'briefs/l0.md'; check "…never under a brief whose terminal id only starts the same" $?
     printf '%s' "$out" | grep -q "pid $orphan .*orphaned"; check "…marks the one adopted by PID 1 as orphaned" $?
     printf '%s' "$out" | grep -q "pid $pa .*+1 child"; check "…counts a parent's child processes with it" $?
     printf '%s' "$out" | grep -q '<scratch>/scratchpad/lab'; check "…and shortens the scratch path" $?

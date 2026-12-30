@@ -1594,6 +1594,15 @@ class RunsTest(RunsBase):
             runs.run_resolve(self.ctx, "term-a")
         self.assertEqual(e.exception.msg, "term-a starts 3 runs: term-ab term-abc1 term-abc2; give more of the id")
 
+    def test_brief_of_session_takes_the_whole_terminal_id(self):
+        """After /clear only sessions/<terminal> ties a session to its brief: tmux's %1 isn't %12."""
+        self.put("handoffs/.jarvis/sessions/%1", "sid-1\n")
+        self.put("handoffs/briefs/a.md", "# a\nstarted: 2026-10-19 10:00 · terminal: %12\n")
+        self.assertEqual(runs.brief_of_session(self.ctx, "sid-1"), "", "no brief was started in %1")
+        for end in ("", "\n", " \n", "\t(respawn)\n"):
+            self.put("handoffs/briefs/b.md", "# b\nstarted: 2026-10-19 10:00 · terminal: %1" + end)
+            self.assertEqual(runs.brief_of_session(self.ctx, "sid-1"), "handoffs/briefs/b.md", repr(end))
+
     def test_runs_of(self):
         self.rec("a", "brief: B\nstate: running\nspawned: 300\n")
         self.rec("b", "brief: B\nstate: merged\nspawned: 100\n")

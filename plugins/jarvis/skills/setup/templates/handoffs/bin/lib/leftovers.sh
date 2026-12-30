@@ -43,7 +43,8 @@ brief_of_session() { # the brief a session of this checkout worked from, if it w
   [ -f "$f" ] && b=$(head -n 30 "$f" | grep -o "${SPAWN_RE}$H/briefs/[^ \"\\\\]*\\.md" | head -n 1 | sed 's/.* do the task in //')
   # a worker that ran /clear has a new transcript; the prompt hook saw it in the worker's terminal
   if [ -z "${b:-}" ] && t=$(grep -lxF "$1" "$STATE"/sessions/* 2>/dev/null | head -n 1) && [ -n "$t" ]; then
-    b=$(grep -l "^started:.*terminal:[[:space:]]*$(basename "$t")" "$H"/briefs/*.md 2>/dev/null | head -n 1)
+    # the whole id: tmux's %1 isn't %12
+    b=$(grep -lE "^started:.*terminal:[[:space:]]*$(basename "$t")([[:space:]]|\$)" "$H"/briefs/*.md 2>/dev/null | head -n 1)
   fi
   [ -n "${b:-}" ] && [ -f "$b" ] && echo "$b"
 }
