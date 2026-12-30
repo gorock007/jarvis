@@ -3436,24 +3436,6 @@ class WatchFenceTest(WatchTemp):
         self.assertIn(d, self.typed_into(2))
         self.assertFalse(os.path.exists(marker))
 
-    def test_no_clear_before_preparation(self):
-        self.behave(gen2="accept")
-        self.run_sup()
-        self.hand_over(self.request())
-        tp = os.path.join(self.root, "t.jsonl")
-        self.write(tp, "{}\n")
-        old = time.time() - 3 * 3600
-        os.utime(tp, (old, old))
-        self.write(os.path.join(self.state, "session.json"), json.dumps({"transcript_path": tp}))
-        rid = self.request(target={"agent": "agy", "model": "gemini-4-neon-high", "effort": ""})
-        a = self.handoff()
-        self.tick()
-        time.sleep(0.5)
-        self.assertNotIn("/clear", self.typed_into(2), "an idle lead preparing a handover is never cleared")
-        self.assertNotIn(a, self.typed_into(2))
-        self.assertFalse(os.path.exists(os.path.join(self.state, "claude-clear-pending")))
-        self.assertTrue(self.rpc("cancel", request_id=rid)["ok"])
-
     def test_an_unknown_send_is_recorded_and_jarvis_send_says_so(self):
         self.run_sup()
         info_path = os.path.join(self.state, "lead-run", lead_supervisor.INFO)

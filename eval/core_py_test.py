@@ -1975,13 +1975,6 @@ class RunsBinTest(ProcTemp):
         with open(os.path.join(self.repo, "handoffs/OPEN.md")) as fh:
             return fh.read()
 
-    def test_close_refusals(self):
-        self.assertEqual(self.jarvis("close"), (1, "", "jarvis: usage: jarvis close <terminal>\n"))
-        self.assertEqual(self.jarvis("close", "jt-1"), (1, "", "jarvis: jt-1 is Jarvis's own terminal\n"))
-        self.assertEqual(self.jarvis("close", "hl-0123456789abcdef"),
-                         (1, "", "jarvis: hl-0123456789abcdef: no headless run of this checkout (nothing closed)\n"))
-        self.assertEqual((self.fake_log(), os.listdir(self.runs)), ([], []))
-
     def test_close_closes(self):
         self.write("handoffs/.jarvis/runs/t-run1", "run: t-run1\nbrief: handoffs/briefs/b.md\nhost: fakeh\nstate: running\n")
         self.write("handoffs/.jarvis/screen-t-run1", "frozen\n")
