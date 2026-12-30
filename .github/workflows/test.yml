@@ -83,16 +83,14 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends jq perl libio-pty-perl tmux python3 git procps curl shellcheck
+          sudo apt-get install -y --no-install-recommends jq perl libio-pty-perl tmux python3 git procps curl
       - name: Install packages (macOS)
         if: runner.os == 'macOS'
-        run: brew install jq tmux shellcheck
-      # one child suite per CPU: the default 8 at once on a 3-CPU macOS runner starves the
-      # suites' timing checks (kill grace, stall alerts, read budgets) into failing at random
+        run: brew install jq tmux
+      # one child suite per CPU, more than selftest.sh's default (half the CPUs, 2 to 4)
       - name: selftest
         run: |
-          SELFTEST_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
-          export SELFTEST_JOBS
+          export SELFTEST_JOBS=$(getconf _NPROCESSORS_ONLN)
           echo "SELFTEST_JOBS=$SELFTEST_JOBS"
           ${{ matrix.bash }} eval/selftest.sh
       # what eval/selftest.sh doesn't run: here rather than in jobs of their own, since a macOS
