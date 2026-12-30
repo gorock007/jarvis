@@ -620,23 +620,14 @@ def main():
     if a.format == "json":
         print(json.dumps(d, ensure_ascii=False, allow_nan=False))
         return
-    if a.format == "agy-summary":
+    if a.format in ("agy-summary", "agy-gate"):
         row = next((r for r in d["providers"] if r["bucket"] == AGY_KEY), None)
         q = (row or {}).get("quota")
-        if q and not q.get("stale") and q.get("band"):
-            qb = quota_band(q, limits)
-            if qb:
-                qband, tight5, tight7 = qb
-                print("agy: %s %s" % (qband, quota_summary(q, tight5, tight7, now)))
-        return
-    if a.format == "agy-gate":
-        row = next((r for r in d["providers"] if r["bucket"] == AGY_KEY), None)
-        q = (row or {}).get("quota")
-        if q and not q.get("stale") and q.get("band") == "red":
-            qb = quota_band(q, limits)
-            if qb:
-                _, tight5, tight7 = qb
-                print(quota_summary(q, tight5, tight7, now))
+        # a stale reading has no band; the gate speaks only when it is red
+        if q and q["band"] and (a.format == "agy-summary" or q["band"] == "red"):
+            qband, tight5, tight7 = quota_band(q, limits)
+            text = quota_summary(q, tight5, tight7, now)
+            print("agy: %s %s" % (qband, text) if a.format == "agy-summary" else text)
         return
     if a.format == "status":
         tap = d["claude_tap"]
