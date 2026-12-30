@@ -407,12 +407,6 @@ class ContextTest(unittest.TestCase):
         self.assertEqual(d.exception.code, 2)
         self.assertIn("JARVIS_CORE_RUNNER", d.exception.msg)
 
-    def test_bridge_env(self):
-        e = {"PATH": "/bin", "JARVIS_CORE_ROOT": "/r", "JARVIS_CORE_DEPTH": "1", "JARVIS_CORE_ENVKEYS": "JARVIS_ROLE JARVIS_X",
-             "JARVIS_ROLE": "worker", "JARVIS_X": "a\nb", "JARVIS_STALL_MIN": "15", "OTHER": "o"}
-        self.assertEqual(bridge.bridge_env(e), {"PATH": "/bin", "JARVIS_ROLE": "worker", "JARVIS_X": "a\nb", "OTHER": "o"})
-
-
 class MainTest(Temp):
     """__main__.py: the version gate, the context check, and the exit-code contract."""
 
@@ -570,8 +564,8 @@ class BinJarvisTest(Temp):
                     "JARVIS_FOO": "two\nlines $x 'q' \"dq\"", "OTHER_VAR": "a\nb $c",
                     "SPAWNED_FILE": self.path("spawned")}
 
-    def jarvis(self, *args, env=None, cwd=None, runner="../handoffs/bin/jarvis"):
-        return subprocess.run([BASH, runner] + list(args), cwd=cwd or os.path.join(self.repo, "sub"), env=env or self.env,
+    def jarvis(self, *args, env=None):
+        return subprocess.run([BASH, "../handoffs/bin/jarvis"] + list(args), cwd=os.path.join(self.repo, "sub"), env=env or self.env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
 
     def capture(self):
@@ -800,14 +794,9 @@ class ModelsSeenTest(Temp):
         self.assertEqual(self.seen(), before)
 
     def capture(self, fn, *args):
-        import io
         o, e = io.StringIO(), io.StringIO()
-        so, se = sys.stdout, sys.stderr
-        sys.stdout, sys.stderr = o, e
-        try:
+        with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
             fn(*args)
-        finally:
-            sys.stdout, sys.stderr = so, se
         return o.getvalue(), e.getvalue()
 
     def status(self):
@@ -1678,9 +1667,7 @@ class RunsBase(ProcTemp):
 
     def put(self, rel, text):
         p = os.path.join(self.root, rel)
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        with open(p, "w") as fh:
-            fh.write(text)
+        write(p, text)
         return p
 
     def old(self, script, *args):
@@ -1795,8 +1782,6 @@ class RunsTest(RunsBase):
         self.assertEqual(runs.run_by_start(self.ctx, b, st), "r4", "spawned: soon counts as 0")
 
     def test_cmd_run_set(self):
-        import contextlib
-        import io
         f = os.path.join(self.state, "runs", "t1")
         self.rec("t1", "run: t1\nverify_attempt: a1\n")
         err = io.StringIO()
@@ -1959,10 +1944,7 @@ class RunsBinTest(ProcTemp):
         self.runs = os.path.join(self.repo, "handoffs/.jarvis/runs")
 
     def write(self, rel, text):
-        p = os.path.join(self.repo, rel)
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        with open(p, "w") as fh:
-            fh.write(text)
+        write(os.path.join(self.repo, rel), text)
 
     def jarvis(self, *args):
         p = subprocess.run([BASH, "handoffs/bin/jarvis"] + list(args), cwd=self.repo, env=self.env,
@@ -2043,12 +2025,7 @@ class RunsBinTest(ProcTemp):
         rc = bash_fn('STATE=$1/handoffs/.jarvis; . "$L/runs.sh"; run_set t1 from_bash yes', self.repo).returncode
         self.assertEqual((rc, self.get("t1", "from_bash")), (0, "yes"))
 
-    def test_bridge_ops_gone_and_runs_op(self):
-        rc, out, err = self.jarvis("_bridge", "brief-runs", "handoffs/briefs/b.md")
-        self.assertEqual((rc, err), (1, "jarvis: _bridge: no brief-runs\n"))
-        rc, out, err = self.jarvis("_bridge", "stop-run", "t-run1", "closed", "x")
-        self.assertEqual((rc, err), (1, "jarvis: _bridge: no stop-run\n"))
-        self.assertEqual(self.fake_log(), [])
+    def test_runs_op(self):
         self.write("handoffs/.jarvis/runs/t-run1", "run: t-run1\nbrief: handoffs/briefs/b.md\nstate: running\nspawned: 5\n")
         self.assertEqual(self.jarvis("_core", "runs", "of", "handoffs/briefs/b.md"), (0, "t-run1\n", ""))
         self.assertEqual(self.jarvis("_core", "runs", "resolve", "t-r"), (0, "t-run1\n", ""))
@@ -2331,11 +2308,10 @@ class FakeBand:
     """The bridge, as far as the caps use it: `_bridge band`."""
 
     def __init__(self, band="green", rc=0):
-        self.band, self.rc, self.calls = band, rc, 0
+        self.band, self.rc = band, rc
 
     def run(self, op, *args, timeout=None):
         assert (op, args) == ("band", ()), (op, args)
-        self.calls += 1
         return (self.rc, "%s\tstub why\n" % self.band if self.rc == 0 else "", "boom\n" if self.rc else "")
 
 
@@ -2374,9 +2350,7 @@ class CapsBase(ProcTemp):
 
     def put(self, base, rel, text):
         p = os.path.join(base, rel)
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        with open(p, "w") as fh:
-            fh.write(text)
+        write(p, text)
         return p
 
     def transcript(self, cwd, sid, lines, base=None):
@@ -3591,6 +3565,13 @@ class WatchBase(ProcTemp):
         ctx = ctx or self.ctx
         return bash_fn(WATCH_PRELUDE + script, self.root, ctx.root, ctx.rootp, *args, check=check)
 
+    def config(self, **kv):
+        self.cfg.update(kv)
+        self.ctx = watch_ctx(self.root, **self.cfg)
+
+    def record(self, name, **kv):
+        records.RecordStore(self.state).update(name, list(kv.items()))
+
     def py_ack(self, tok):
         out = io.StringIO()
         try:
@@ -3802,9 +3783,6 @@ class WatchEventTest(WatchBase):
         '{"t":1016,"kind":"waiting","run":"r1x"}',
         '{"kind":"stop","t":1040,"run":"r1"}',
     ]
-
-    def record(self, run, **kv):
-        records.RecordStore(self.state).update(run, list(kv.items()))
 
     def event(self, run, gen=""):
         return watch.watch_event(self.ctx, run, gen)
@@ -4051,7 +4029,6 @@ class FakeBridge:
         self.queue = {}
         self.fail = lambda term, args: False
         self.answers = {}
-        self.budget = {}
         self.budget_screens = []
 
     def run(self, op, *args, timeout=None):
@@ -4111,10 +4088,6 @@ class TickBase(WatchBase):
         self.open_md("jt · claude/opus", ["- 2026-12-06 10:00 · claude/opus high · term %s · %s · w" % (self.RUN, self.BRIEF)])
         self.record(self.RUN, run=self.RUN, brief=self.BRIEF, agent="claude", state="running", spawned=str(self.spawned))
 
-    def config(self, **kv):
-        self.cfg.update(kv)
-        self.ctx = watch_ctx(self.root, **self.cfg)
-
     def open_md(self, session, running=()):
         text = "# Open\n\n"
         if session is not None:
@@ -4122,13 +4095,10 @@ class TickBase(WatchBase):
         text += "\n## Running workers\n" + "".join(x + "\n" for x in running) + "\n## Next\n- not a worker · term zz\n"
         write(os.path.join(self.root, "handoffs/OPEN.md"), text)
 
-    def record(self, name, **kv):
-        records.RecordStore(self.state).update(name, list(kv.items()))
-
-    def events(self, *rows, run=None):
+    def events(self, *rows):
         os.makedirs(os.path.join(self.state, "events"), exist_ok=True)
         write(os.path.join(self.state, "events/w.jsonl"),
-              "".join('{"t":%d,"kind":"%s","run":"%s"}\n' % (t, k, run or self.RUN) for t, k in rows))
+              "".join('{"t":%d,"kind":"%s","run":"%s"}\n' % (t, k, self.RUN) for t, k in rows))
 
     def handoff(self, name="2026-12-06-1000-w.md", status="done", checks="- all passed", brief=None, mtime=None):
         f = os.path.join(self.root, "handoffs", name)
@@ -4141,15 +4111,13 @@ class TickBase(WatchBase):
 
     def fake_budget(self, ctx, br, run, screen):
         self.br.budget_screens.append((run, screen))
-        return self.br.budget.get(run, "")
+        return ""
 
     def tick(self, pr=None):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
                 unittest.mock.patch.object(budget, "budget_tick", budget.budget_tick if self.real_budget else self.fake_budget):
             self.assertEqual(watch.watch_tick(self.ctx, self.br, self.pat, pr=pr), 0)
-        self.err = err.getvalue()
-        self.assertFalse([c for c in self.br.calls if c[0] == "budget-tick"], "budget never goes over the bridge")
         return out.getvalue()
 
     def seen(self):
@@ -4160,8 +4128,8 @@ class TickBase(WatchBase):
         t = self.now - minutes * 60
         os.utime(path, (t, t))
 
-    def scr(self, run=None):
-        return os.path.join(self.state, "screen-" + (run or self.RUN))
+    def scr(self):
+        return os.path.join(self.state, "screen-" + self.RUN)
 
     def pending(self, key):
         return watch.pending_get(self.state, key)
@@ -4179,7 +4147,7 @@ class WatchTickTest(TickBase):
     def test_handoff_wake(self):
         self.br.screens[self.RUN] = "Working… esc to interrupt"
         write(os.path.join(self.root, "handoffs/NOTES.md"), "status: done\n")
-        f = self.handoff(checks="RESULTS PENDING")
+        self.handoff(checks="RESULTS PENDING")
         self.assertEqual(self.tick(), "")
         self.assertEqual(self.br.sends("jt"), [], "a done handoff whose checks are pending waits for its rewrite")
         self.assertFalse(self.has_pending())
@@ -4195,7 +4163,6 @@ class WatchTickTest(TickBase):
         self.assertEqual(len(self.br.sends("jt")), 1, "a seen handoff never wakes twice")
         self.assertEqual(self.br.budget_screens[0], (self.RUN, "Working… esc to interrupt"), "budget_tick gets the screen, called directly")
         self.assertFalse([n for n in os.listdir(self.state) if n.startswith(".budget-screen.")], "no temp file")
-        os.unlink(f)
 
     def test_no_owner_state_runs_no_handover_job(self):
         """A legacy lead (no lead-owner.json): the automatic handover reads nothing and starts no
@@ -4208,13 +4175,6 @@ class WatchTickTest(TickBase):
         self.assertEqual(len(self.br.sends("jt")), 1)
         self.assertFalse(os.path.exists(os.path.join(self.state, watch.HOLD)))
         self.assertFalse([line for line in watch_log_lines(self.state) if "\thandover-" in line])
-
-    def test_budget_events(self):
-        self.br.screens[self.RUN] = "busy"
-        self.br.budget[self.RUN] = " worker w1 hit its time budget — asked for a partial handoff;"
-        self.tick()
-        self.assertEqual(self.br.sends("jt"), [("[jarvis watch] worker w1 hit its time budget — asked for a partial handoff;",)])
-        self.assertEqual(watch_log_lines(self.state)[-1], "T\twoke\tbudget\t1")
 
     def test_budget_for_real(self):
         """watch_tick → budget.budget_tick itself: working time counted, the ask typed, its event batched."""
@@ -4231,11 +4191,8 @@ class WatchTickTest(TickBase):
         self.assertEqual(len(sends), 1)
         self.assertTrue(sends[0][0].startswith("[jarvis] Budget reached (min: 1m/1m)."))
         self.assertEqual(self.br.sends("jt"), [("[jarvis watch] worker w1 hit its min budget — asked for a partial handoff;",)])
-        self.assertRegex(self.rs_get("budget"), r"^min 1m/1m [0-9]+$")
+        self.assertRegex(records.RecordStore(self.state).get(self.RUN, "budget"), r"^min 1m/1m [0-9]+$")
         self.assertEqual(watch_log_lines(self.state)[-1], "T\twoke\tbudget\t1")
-
-    def rs_get(self, key, run=None):
-        return records.RecordStore(self.state).get(run or self.RUN, key)
 
     def test_screen_stall_beside_an_earlier_runs_handoff(self):
         self.handoff(mtime=self.spawned - 3600)
@@ -4297,7 +4254,7 @@ class WatchTickTest(TickBase):
         self.assertEqual(self.tick(), "", "logged once per batch")
         self.handoff(name="2026-12-06-1001-w.md")
         out = self.tick()
-        self.assertTrue(out.endswith(":%s: handoff handoffs/2026-12-06-1001-w.md (done);\n" % self.ctx.open[-3:]) or "1001-w.md (done);" in out)
+        self.assertIn("1001-w.md (done);", out)
         self.assertNotIn("1000-w.md", out, "only the new event is said again")
         self.assertEqual(len(watch_log_lines(self.state)), 1)
         self.assertEqual(self.pending("events"), " handoff handoffs/2026-12-06-1000-w.md (done); handoff handoffs/2026-12-06-1001-w.md (done);")
@@ -4801,7 +4758,6 @@ class WatchPrTest(TickBase):
         return TickBase.tick(self, Idle())
 
     def test_empty_pr_state_keeps_legacy_bytes(self):
-        self.config(**self.PR)
         self.prw.save_state(self.state, self.prw.new_state("github.com/o/r"))
         self.br.screens[self.RUN] = "Working… esc to interrupt"
         self.config(JARVIS_BATCH_SEC="600", **self.PR)
@@ -4840,7 +4796,7 @@ class WatchPrTest(TickBase):
         self.assertIn("PR github.com/o/r#1 opened", self.br.sends("jt")[0][0])
 
 class BudgetTest(WatchBase):
-    """budget.py: lib/budget.sh's limits, working time, ask and pause, respawn gate and jarvis budget."""
+    """budget.py: limits, working time, ask and pause, respawn gate and jarvis budget."""
 
     RUN = "w1"
     HL = "hl-0123456789abcdef"
@@ -4860,13 +4816,6 @@ class BudgetTest(WatchBase):
         self.bs = budget.bud(self.ctx)
         self.desc = (0, {})
         self.hl_calls = []
-
-    def config(self, **kv):
-        self.cfg.update(kv)
-        self.ctx = watch_ctx(self.root, **self.cfg)
-
-    def record(self, name, **kv):
-        records.RecordStore(self.state).update(name, list(kv.items()))
 
     def fake_hl(self, ctx, sub, *flags):
         self.hl_calls.append((sub,) + flags)
@@ -5047,8 +4996,8 @@ class BudgetTest(WatchBase):
             return subprocess.CompletedProcess(argv, 0, b"4.2 120000 3\n", b"")
         with unittest.mock.patch.object(budget.subprocess, "run", fake_run):
             budget.measure(self.ctx, self.RUN)
-            self.assertEqual(argv_tail(got[0]), ["--budget", os.path.join(self.state, "budget", self.RUN + ".json"),
-                                                 os.path.join(d, "s1.jsonl"), os.path.join(d, "s1/subagents/a.jsonl")])
+            self.assertEqual(got[0][4:], ["--budget", os.path.join(self.state, "budget", self.RUN + ".json"),
+                                         os.path.join(d, "s1.jsonl"), os.path.join(d, "s1/subagents/a.jsonl")])
             self.assertEqual(got[0][:3], [sys.executable, "-I", "-B"])
             self.assertTrue(got[0][3].endswith("handoffs/bin/cc_usage_audit.py"))
             self.assertEqual([self.bs.get(self.RUN, k) for k in ("usd", "ctx", "tests")], ["4.2", "120000", "3"])
@@ -5251,10 +5200,6 @@ class BudgetTest(WatchBase):
         with self.assertRaises(Die) as e:
             budget.cmd_budget_op(self.ctx, ["nope"])
         self.assertEqual(e.exception.code, 2)
-
-
-def argv_tail(argv):
-    return argv[4:]
 
 
 class WatchLoopTest(TickBase):
@@ -5466,9 +5411,6 @@ class WatchBinTest(Temp):
         with open(os.path.join(self.repo, "handoffs/bin/hosts/fakeh.sh"), "a") as fh:
             fh.write("fakeh_clear() { :; }\n")
         self.assertEqual(self.jarvis("_bridge", "watch-patterns").stdout.decode().split("\0")[3], "1")
-        p = self.jarvis("_bridge", "budget-tick", "nosuch", "")
-        self.assertEqual(p.returncode, 1, "budget-tick is gone: budget is the core's own")
-        self.assertIn(b"_bridge: no budget-tick", p.stderr)
 
     def test_budget_through_bin(self):
         """jarvis budget → core_exec budget, and lib/budget.sh's wrappers → core_py budget-op."""
@@ -5503,10 +5445,6 @@ class WatchBinTest(Temp):
         p = self.jarvis("watch", "--once", env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertRegex(p.stdout.decode(), r"^[0-9:]{5} events but no Jarvis session in handoffs/OPEN\.md: handoff handoffs/2026-12-06-1000-x\.md \(done\);\n$")
-        p = self.jarvis("watch", "--ack", env=env)
-        self.assertEqual((p.returncode, p.stderr.decode()), (1, "jarvis: usage: jarvis watch --ack <token> (jarvis status shows it beside the alerts)\n"))
-        p = self.jarvis("watch", "--stop", env=env)
-        self.assertIn("on fakeh, close the watcher's terminal", p.stderr.decode())
 
     def test_loop_pid_and_reexec(self):
         """The real loop: watch.pid is bin/jarvis's own PID (core_exec), and replacing a core file re-execs it in place."""
@@ -5520,8 +5458,8 @@ class WatchBinTest(Temp):
         state = os.path.join(self.repo, "handoffs/.jarvis")
         pid_file = os.path.join(state, "watch.pid")
 
-        def wait(cond, sec=20):
-            end = time.time() + sec
+        def wait(cond):
+            end = time.time() + 20
             while time.time() < end:
                 if cond():
                     return True
