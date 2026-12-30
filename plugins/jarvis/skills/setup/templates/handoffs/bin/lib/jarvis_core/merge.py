@@ -128,7 +128,7 @@ def cmd_merge(ctx, args):
     if reason and outcome != "corrected":
         raise Die("--reason goes only with --outcome corrected")
     status = _first_word(handoff.field("status", at(ho)))
-    brief = _first_word(handoff.field("brief", at(ho)))
+    brief = handoff.brief_of(at(ho))
     agent = handoff.field("agent", at(ho))
     files = handoff.listed_files(at(ho))
     if not files:
@@ -142,7 +142,7 @@ def cmd_merge(ctx, args):
     changed = [p for _, p, _ in entries]
     # a staged rename (git mv) shows only its new path; its old one is a change all the same
     # (unless a new file now stands at the old path: then it is an ordinary change, added as one)
-    gone = {orig for xy, _, orig in entries if orig and xy[0] == "R"} - set(changed)
+    gone = {orig for xy, _, orig in entries if orig and "R" in xy} - set(changed)
     seen = set(changed) | gone
     bad = 0
     for f in files:
@@ -421,6 +421,7 @@ def _commit(ctx, o, ho, status, brief, agent, files, bad, push):
     except OSError as e:
         sys.stderr.write("mv: %s → %s: %s\n" % (ho, dest, e.strerror or e))
 
+    again = ". The handoff has moved to %s: once that is fixed, merge it from there: %s/bin/jarvis merge %s" % (dest, H, dest)
     sha = title = ""
     if paths:
         if skipped:
@@ -428,7 +429,7 @@ def _commit(ctx, o, ho, status, brief, agent, files, bad, push):
         if nofile:
             _say("merge: not committed (no such file): " + " ".join(nofile))
         if not gitio.add(root, [p for p in paths if p not in off]):
-            raise Die("git add failed")
+            raise Die("git add failed" + again)
         title = ""
         try:
             first = textio.read_lines(at(dest))[:1]
@@ -444,7 +445,7 @@ def _commit(ctx, o, ho, status, brief, agent, files, bad, push):
                 trailer = "Co-Authored-By: %s <%s> worker" % (name, w[1] if len(w) > 1 else "")
                 break
         if not gitio.commit(root, msg, paths, trailer):
-            raise Die("commit failed")
+            raise Die("commit failed" + again)
         sha = gitio.head_short(root)
         line = "merged %s · %d files" % (sha, len(files))
         stop_detail = "merged " + sha

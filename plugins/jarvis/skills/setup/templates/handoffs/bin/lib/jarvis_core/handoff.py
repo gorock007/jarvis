@@ -1,5 +1,5 @@
 """A handoff (or brief) read as the bash modules read it: field() from lib/core.sh and the
-`## Files` list merge commits by, kept identical to the old sed chain. `jarvis _core handoff
+`## Files` list merge commits by, the same entries jarvis-verify.py's parse_files tests. `jarvis _core handoff
 files <path>` is lib/core.sh's listed_files (status counts claimed files with it)."""
 import re
 import sys
@@ -7,8 +7,9 @@ import sys
 from jarvis_core import Die, textio
 
 _SP = "[ \t\n\v\f\r]"  # [[:space:]]
-_BULLET = re.compile("^%s*[-*] " % _SP)  # awk's on && /^[[:space:]]*[-*] /
-_STRIP = re.compile("^%s*[-*]%s+" % (_SP, _SP))
+_BULLET = re.compile("^%s*[-*+] " % _SP)
+_STRIP = re.compile("^%s*[-*+]%s+" % (_SP, _SP))
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _CUT = re.compile("%s+(—|–|--|-|\\().*$" % _SP)  # a separator: "— what", "(created)"…
 _TAIL = re.compile("%s+$" % _SP)
 
@@ -30,11 +31,36 @@ def field(key, path):
     return ""
 
 
+def brief_of(path):
+    """The brief a handoff names: its brief: field's first word, with no backticks or leading ./ around it."""
+    w = textio.words(field("brief", path))
+    b = w[0].strip("`") if w else ""
+    return b[2:] if b.startswith("./") else b
+
+
+def _unfenced(lines):
+    """The lines outside ``` and ~~~ blocks. A fence nothing closes is no block: its lines stay."""
+    out, i = [], 0
+    while i < len(lines):
+        m = _FENCE.match(lines[i])
+        end = None
+        if m:
+            end = next((j for j in range(i + 1, len(lines)) for c in [_FENCE.match(lines[j])]
+                        if c and c.group(1)[0] == m.group(1)[0] and len(c.group(1)) >= len(m.group(1))
+                        and not c.group(2).strip()), None)
+        if end is None:
+            out.append(lines[i])
+            i += 1
+        else:
+            i = end + 1
+    return out
+
+
 def listed_files(path):
-    """The paths under "## Files": each "- " or "* " item, backticks gone, cut at a separator
-    after blanks, trailing blanks dropped; the template's path/relative… line and blanks skipped."""
+    """The paths under "## Files": each "- ", "* " or "+ " item outside a fenced block, backticks gone, cut at a
+    separator after blanks, trailing blanks dropped; the template's path/relative… line and blanks skipped."""
     out, on = [], False
-    for line in _lines(path):
+    for line in _unfenced(_lines(path)):
         if line.startswith("## "):
             on = line.startswith("## Files")
             continue

@@ -26,6 +26,7 @@ import sys
 import tempfile
 import time
 import tracemalloc
+import types
 import unittest
 import unittest.mock
 
@@ -1005,6 +1006,49 @@ class HandoffParseTest(Temp):
         self.assertEqual(handoff.listed_files(self.path("missing.md")), [])
         self.assertEqual(handoff.field("status", self.path("missing.md")), "")
 
+    def test_the_verifier_reads_the_same_files(self):
+        """merge commits what merge --check --verify tests: + items count, fenced lines don't, whatever the nesting."""
+        f, v = self.path("h.md"), verify_module()
+        text = "# T\n## Files\n- a.py — modified\n+ b.py — modified\n````\n```\n- no.py — created\n```\n- no2.py\n````\n- c.py — created\n~~~\n- no3.py\n~~~\n"
+        write(f, text)
+        self.assertEqual(handoff.listed_files(f), ["a.py", "b.py", "c.py"])
+        self.assertEqual([p for p, _ in v.parse_files(text, "handoffs/h.md")], ["a.py", "b.py", "c.py"])
+        write(f, "## Files\n- a.py\n```\n- b.py\n")
+        self.assertEqual(handoff.listed_files(f), ["a.py", "b.py"], "an unclosed fence hides nothing")
+
+    def test_brief_of(self):
+        f = self.path("h.md")
+        for value in ("handoffs/briefs/x.md", "`handoffs/briefs/x.md`", "./handoffs/briefs/x.md (respawn)", "`./handoffs/briefs/x.md`"):
+            write(f, "brief: %s\n" % value)
+            self.assertEqual(handoff.brief_of(f), "handoffs/briefs/x.md", value)
+        write(f, "brief:\n")
+        self.assertEqual(handoff.brief_of(f), "")
+
+
+def verify_module():
+    spec = importlib.util.spec_from_file_location("jarvis_verify", str(TPL / "handoffs/bin/jarvis-verify.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class VerifyUnitTest(Temp):
+    def test_the_timeout_message_leaves_out_the_lease_wait(self):
+        mod = verify_module()
+        v = mod.Verify(types.SimpleNamespace(root=self.path("."), bash=BASH))
+        v.attempt = v.results = v.tree = self.path("a")
+        os.mkdir(v.attempt)
+        v.blocks = [{"n": 1, "body": "true\n", "class": "light", "timeout": 1}]
+        v.save_result = lambda **kw: None
+
+        def supervise(*args):
+            time.sleep(1.1)  # the wait for the lease
+            return None, "timeout", 0
+        v.supervise = supervise
+        with self.assertRaises(mod.Fail) as e, contextlib.redirect_stdout(io.StringIO()):
+            v.run_checks()
+        self.assertEqual((e.exception.code, e.exception.msg), (124, "check 1/1 timed out after 0s (timeout=1)"))
+
 
 def git(repo, *args):
     return subprocess.run(["git", "-C", repo] + list(args), check=True, stdout=subprocess.PIPE,
@@ -1313,6 +1357,31 @@ class MergeBinTest(Temp):
         self.assertIn("merge: not committed (no such file): typo.txt\n", out)
         self.assertEqual(git(r, "show", "--no-renames", "--name-status", "--format=", "HEAD"), "A\tb.txt\nA\thandoffs/merged/ht.md\n")
         self.assertEqual(git(r, "status", "--porcelain", "--", ".", ":!handoffs/.jarvis"), "")
+
+    def test_mv_then_git_add_n(self):
+        r = self.repo
+        os.rename(os.path.join(r, "old.txt"), os.path.join(r, "new.txt"))
+        git(r, "add", "-N", "new.txt")
+        ho = self.handoff("hn.md", ["old.txt", "new.txt"])
+        rc, out, e = self.jarvis("merge", ho, "--no-push")
+        self.assertEqual((rc, e), (0, ""), out)
+        self.assertEqual(git(r, "show", "--no-renames", "--name-status", "--format=", "HEAD"),
+                         "A\thandoffs/merged/hn.md\nA\tnew.txt\nD\told.txt\n")
+
+    def test_a_refused_commit_says_how_to_go_on(self):
+        r = self.repo
+        write(os.path.join(r, "a.txt"))
+        hook = os.path.join(r, ".git/hooks/pre-commit")
+        write(hook, "#!/bin/sh\nexit 1\n")
+        os.chmod(hook, 0o755)
+        rc, out, e = self.jarvis("merge", self.handoff("hc.md", ["a.txt"]), "--no-push")
+        self.assertEqual(rc, 1)
+        self.assertTrue(e.endswith("jarvis: commit failed. The handoff has moved to handoffs/merged/hc.md: once that is fixed, "
+                                   "merge it from there: handoffs/bin/jarvis merge handoffs/merged/hc.md\n"), e)
+        os.unlink(hook)
+        rc, out, e = self.jarvis("merge", "handoffs/merged/hc.md", "--no-push")
+        self.assertEqual((rc, e), (0, ""), out)
+        self.assertEqual(git(r, "show", "--name-status", "--format=", "HEAD"), "A\ta.txt\nA\thandoffs/merged/hc.md\n")
 
     def test_ignored_handoffs_and_only_a_git_mv_source(self):
         r = self.repo

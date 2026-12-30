@@ -40,6 +40,9 @@ need jq
     $J spawn handoffs/briefs/b1.md >/dev/null 2>&1 && $J spawn handoffs/briefs/b2.md >/dev/null 2>&1; check "spawns two Claude workers under the cap" $?
     grep -q 'terminal: term-1' handoffs/briefs/b1.md; check "spawn writes the terminal into the brief" $?
     grep -q -- '--model claude-opus-5-5 --effort high' "$FAKE_LOG"; check "spawn passes model and effort from the header" $?
+    printf '# q\nstatus: done\nbrief: `./handoffs/briefs/b1.md`\n' > handoffs/hq.md
+    out=$($J status 2>/dev/null); rm handoffs/hq.md
+    printf '%s\n' "$out" | grep -q ' b1  → handoffs/hq.md (done)$' && ! printf '%s\n' "$out" | grep -q 'not tied to a running worker: handoffs/hq.md'; check "status ties a handoff to its worker when its brief: is in backticks" $?
     # Superset's launch takes no env: the worker's hooks find its brief through the run record
     (unset JARVIS_ROLE JARVIS_BRIEF; SUPERSET_TERMINAL_ID=term-1 $J hook event stop </dev/null)
     ! grep 'agents create' "$FAKE_LOG" | grep -q JARVIS_ && grep -q '"kind":"stop"' handoffs/.jarvis/events/b1.jsonl; check "spawn on Superset: the worker's hook event lands in its brief's event file" $?
