@@ -27,20 +27,7 @@ bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
 check() { if [ "$2" = 0 ]; then ok "$1"; else bad "$1"; fi; }
 
 ts() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; }
-waitfor() { # $1 = seconds, then a test: poll until it holds
-  local n=$(($1 * 20))
-  shift
-  while [ $n -gt 0 ]; do "$@" && return 0; sleep 0.05; n=$((n - 1)); done
-  return 1
-}
-bg_in() { # $1 = dir, then a command: start it there in the background, in a process group of its own
-  local d=$1
-  shift
-  perl -e 'chdir(shift) or die "chdir: $!"; setpgrp(0, 0); exec { $ARGV[0] } @ARGV or die "exec: $!"' "$d" "$@" 2>>"$tmp/bg.err" &
-  bgpid=$!
-  echo "$bgpid" >> "$groups"
-}
-stop() { kill -9 -- "-$1" "$1" 2>/dev/null; wait "$1" 2>/dev/null; } # a group bg_in started
+. "$here/proc-lib.sh"   # waitfor, bg_in, stop
 free() { (cd "$1" && handoffs/bin/jarvis lock "$2" --wait 0 -- true 2>/dev/null); } # $1 = checkout, $2 = class
 mkrepo() { # $1 = dir: a checkout with the template's bin files and two extra classes
   mkdir -p "$1/handoffs/bin" "$1/sub" && (

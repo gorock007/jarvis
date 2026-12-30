@@ -14,7 +14,7 @@ set -u
 {
 . "$(cd "$(dirname "$0")" && pwd)/selftest-lib.sh"
   (
-    tpl="$here/../plugins/jarvis/skills/setup/templates"; mr="$tmp/mr"; md="$tmp/mr-cli"; mb="$tmp/mr-bin"
+    mr="$tmp/mr"; md="$tmp/mr-cli"; mb="$tmp/mr-bin"
     mkdir -p "$mr" "$md" "$mb" && cd "$mr" || exit 1
     for t in git jq perl python3; do c=$(command -v "$t") && ln -s "$c" "$mb/$t"; done
     ln -s "$BASH" "$mb/bash"

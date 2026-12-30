@@ -330,7 +330,7 @@ for a in claude codex opencode agy; do
 done
 [ ! -e PWNED3 ] && [ ! -e PWNED4 ]; check "no command in the message ran" $?
 
-mk r-busy codex gpt-5.6-sol high; mode r-busy.2 hold; mode r-busy.4 ok
+mk r-busy codex gpt-5.6-sol high; mode r-busy.2 hold
 busy=$(spawn r-busy) && hwait "$busy" exited && J send "$busy" "go on" >/dev/null 2>&1 && hwait "$busy" running 2
 check "a resumed turn that holds is running" $?
 out=$(J send "$busy" "and again" 2>&1); rc=$?
@@ -342,7 +342,6 @@ J send "$busy" --keys esc,esc >/dev/null 2>&1; [ $? = 1 ] && [ "$(hdesc "$busy" 
 out=$(J send "$busy" --keys esc 2>&1) && printf '%s' "$out" | grep -q "^interrupted $busy" && hwait "$busy" interrupted 2 && [ "$(hdesc "$busy" .exit_code)" = 130 ]
 check "--keys esc interrupts the running turn (interrupted, 130)" $?
 J send "$busy" --keys ctrl+c >/dev/null 2>&1; [ $? = 5 ]; check "…and with no turn running there is nothing to interrupt (exit 5)" $?
-mode r-busy.3 ok
 J send "$busy" "after the interrupt" >/dev/null 2>&1 && hwait "$busy" exited 3; check "an interrupted run takes the next message" $?
 
 mk r-race codex gpt-5.6-sol high; mode r-race.2 hold; mode r-race.3 hold

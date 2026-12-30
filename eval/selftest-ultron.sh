@@ -60,7 +60,6 @@ ub=${ULTRON_BIN:-$(command -v ultron 2>/dev/null)}
   ux="$tmp/ux"; mkdir -p "$ux/home/bin" "$ux/shim" "$ux/repo"
   (
     cp "$ub" "$ux/home/bin/ultron"
-    # shellcheck disable=SC2016
     printf '%s\n' '#!/bin/sh' 'm=""; p=""; while [ $# -gt 0 ]; do [ "$1" = --model ] && m=$2; p=$1; shift; done' \
       'echo "fake model=$m"; echo "prompt=$p"; while read -r l; do echo "got: $l"; done' > "$ux/shim/claude"
     chmod +x "$ux/shim/claude"

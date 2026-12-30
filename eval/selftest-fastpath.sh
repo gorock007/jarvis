@@ -15,7 +15,6 @@ set -u
 . "$(cd "$(dirname "$0")" && pwd)/selftest-lib.sh"
 need jq
 sb_env
-{
     # Fast paths use a separate throwaway checkout and the fake host above. No
     # real terminal is read or sent anything; each case has one synthetic run.
     (
@@ -343,8 +342,7 @@ $trust"
         count=$((count + 1))
       done
       if [ "$count" = 10 ]; then ok "fast fixtures: replayed all 10 live captures"; else bad "fast fixtures: expected 10 live captures, got $count"; fi
-    )
-} | tee "$tmp/fastpath.out"
+    ) | tee "$tmp/fastpath.out"
 body_done "$tmp/fastpath.out" "${PIPESTATUS[0]}"
 st_done
 exit # inside the group: bash never reads past it

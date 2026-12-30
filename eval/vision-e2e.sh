@@ -164,7 +164,6 @@ if [ "$mode" != finish ]; then
     must cp -R "$tpl/handoffs" .
     sed -e 's/{{MAX_CLAUDE}}/3/' -e 's/{{AMBER}}/50/' -e 's/{{RED}}/75/' "$tpl/handoffs/jarvis.conf" > handoffs/jarvis.conf
     printf 'handoffs/.jarvis/\nhandoffs/.jev/\nhandoffs/jarvis.local.conf\n' > .gitignore
-    printf 'JARVIS_AGY_QUOTA_REFRESH_MIN=0\n' >> handoffs/jarvis.conf
     # Baseline commit contains template files only, never generated private text.
     must git add -A
     must git commit -qm 'Initialize exercise'
@@ -219,13 +218,8 @@ if [ "$mode" != finish ]; then
   $J vision show "$main_id" > "$state/approved.json"
   jq -e --arg relay "$relay" '.status=="approved" and .scope=="project" and any(.revisions[]; .actor=="jarvis-relay" and .relay_quote==$relay)' "$state/approved.json" >/dev/null
   check '3a: project approval preserves the verbatim grouped answer and relay actor' $?
-  must hp "$local_quote" e2e-local > "$state/local-hook.txt"
-  local_feedback=$(feedback_id)
-  local_id=$($J vision propose --from-feedback "$local_feedback" --statement "$local_statement" --rationale 'Keep the garnet archive isolated.' \
-    --applies-when 'When archiving garnet credentials.' --exceptions 'No garnet archive exceptions.' --concepts "$concepts" \
-    --quote "$local_quote" --kind judgment --authority explicit_instruction)
+  local_id=$(approve_new e2e-local "$local_statement" "$local_quote")
   valid_id "$local_id" || { bad '6: project-only proposal'; stop_if_failed; }
-  must $J vision approve "$local_id" --relay "$relay"
   out=$(recall origin); rc=$?
   [ "$rc" = 0 ] && [[ $out == *"$main_id"* ]] && [[ $out == *"$local_id"* ]]
   check '6: A positively recalls both approved project rules' $?

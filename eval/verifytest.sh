@@ -33,20 +33,7 @@ ok() { echo "  ok    $1"; }
 bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
 check() { if [ "$2" = 0 ]; then ok "$1"; else bad "$1"; fi; }
 
-waitfor() { # $1 = seconds, then a test: poll until it holds
-  local n=$(($1 * 20))
-  shift
-  while [ $n -gt 0 ]; do "$@" && return 0; sleep 0.05; n=$((n - 1)); done
-  return 1
-}
-bg_in() { # $1 = dir, then a command: start it there in the background, in a process group of its own
-  local d=$1
-  shift
-  perl -e 'chdir(shift) or die "chdir: $!"; setpgrp(0, 0); exec { $ARGV[0] } @ARGV or die "exec: $!"' "$d" "$@" 2>>"$tmp/bg.err" &
-  bgpid=$!
-  echo "$bgpid" >> "$groups"
-}
-stop() { kill -9 -- "-$1" "$1" 2>/dev/null; wait "$1" 2>/dev/null; } # a group bg_in started
+. "$here/proc-lib.sh"   # waitfor, bg_in, stop
 alive() { kill -0 "$1" 2>/dev/null && ! ps -o stat= -p "$1" 2>/dev/null | grep -q '^Z'; }
 gone() { ! alive "$1"; }
 # sleeper: runs until stopped; its command line names this test's folder
@@ -699,7 +686,6 @@ EOF
 handoff hV bV done 'src/a.sh — modified'
 out=$(V handoffs/hV.md 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -q "'verify' is merge --verify's own lease"
 check "…and so is a verify block of that class" $?
-perl -ni -e 'print unless /JARVIS_LOCK_verify/' handoffs/jarvis.conf
 
 echo "16. every process this test started has exited"
 none_left() { ! ps -A -o command= | grep -F "$tmp/" | grep -v grep >/dev/null; }

@@ -68,7 +68,6 @@ echo "$me $*" >> "$FAKE_LOG"
 case "$me $1" in
   "tmux -V") echo "tmux ${FAKE_TMUX_V:-3.4}" ;;
   "opencode models") printf 'opencode/big-pickle\nanthropic/claude-sonnet-5-5\nnot an id\n' ;;
-  "agy plugin") echo '[]' ;;
 esac
 exit 0
 EOF
@@ -86,11 +85,7 @@ newrepo() { # a fresh git repo in $R; the rest of the arguments are files to cre
 }
 snap() { (cd "$R" && find . -path ./.git -prune -o -print | LC_ALL=C sort) }
 # inst <fakes dir> <args…>: run install.sh in $R, not on a terminal; output in $OUT, status in $RC
-inst() {
-  local f=$1; shift
-  : > "$FAKE_LOG"
-  OUT=$(cd "$R" && PATH="$f:$sys" "$BASH" "$INST" "$@" </dev/null 2>&1); RC=$?
-}
+inst() { local f=$1; shift; inst_on "$sys" "$f" "$@"; }
 # inst_on <system tools dir> <fakes dir> <args…>: inst with other system tools
 inst_on() {
   local s=$1 f=$2; shift 2
@@ -179,7 +174,7 @@ skill'"'"'s `references/hosts.md`, "Jarvis on agy".'
 # role paragraph and a project rule in AGENTS.md, CLAUDE.md and JARVIS.md without section
 # 11's lines, an older brief template, a lib file the plugin dropped, a host of its own
 oldrepo() {
-  newrepo "Makefile=test:"; inst "$1" --yes --host tmux || return 1
+  newrepo "Makefile=test:"; inst "$1" --yes --host tmux
   strip_marks AGENTS.md CLAUDE.md handoffs/JARVIS.md
   rm -f "$R/handoffs/bin/lib/lead.sh" "$R/handoffs/bin/lib/jarvis_core/models.py" "$R/handoffs/bin/lead-opencode.mjs" "$R/handoffs/bin/jarvis-headless.py" \
     "$R/handoffs/bin/jarvis-telemetry.py" "$R/handoffs/bin/lib/telemetry.sh" "$R/handoffs/bin/jarvis-usage.py" "$R/handoffs/bin/jarvis-provider.py"
@@ -274,8 +269,7 @@ newrepo ".claude/settings.json={ not json"; before=$(snap); inst "$F" --yes
 [ $RC = 1 ] && said "isn't a JSON object" && [ "$(snap)" = "$before" ]; check "an existing .claude/settings.json that isn't JSON: refused before writing" $?
 newrepo '.claude/settings.json={"hooks":{"Stop":"not a list"}}'; before=$(snap); inst "$F" --yes
 [ $RC = 1 ] && said "can't merge Jarvis's settings" && [ "$(snap)" = "$before" ]; check "a settings.json the merge can't read: refused before writing" $?
-newrepo '.claude/settings.json={"model":"x"}'; before=$(snap); : > "$FAKE_LOG"
-OUT=$(cd "$R" && PATH="$F:$nojq" "$BASH" "$INST" --yes </dev/null 2>&1); RC=$?
+newrepo '.claude/settings.json={"model":"x"}'; before=$(snap); inst_on "$nojq" "$F" --yes
 [ $RC = 1 ] && said "needs jq" && [ "$(snap)" = "$before" ]; check "an existing settings.json and no jq: refused before writing" $?
 home_clean; check "no refusal wrote to the home folder" $?
 fi
@@ -558,7 +552,7 @@ JM='Agent|Task|Edit|Write|MultiEdit'   # 1.4.1's matcher for jarvis hook pretool
 # user's own; settings, jarvis.conf values, handoffs, briefs and OPEN.md lines of its own;
 # no Vision keys in jarvis.conf
 v141repo() {
-  newrepo "Makefile=test:"; inst "$1" --yes --host tmux || return 1
+  newrepo "Makefile=test:"; inst "$1" --yes --host tmux
   jq --arg m "${2:-$JM}" '.model = "opus" | .env.MINE = "1" | .permissions.allow += ["Bash(ls)"]
     | .hooks.PreToolUse = [{matcher: "Bash", hooks: [{type: "command", command: "bash-guard"}]}]
         + [.hooks.PreToolUse[] | .matcher = $m]
@@ -840,15 +834,14 @@ _, st = os.waitpid(pid, 0)
 sys.stdout.write(out.decode(errors="replace").replace("\r", ""))
 sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 99)
 PY
-if command -v python3 >/dev/null 2>&1; then
-  # tty <fakes> <answers, one per line> <args…>: run install.sh on a terminal, answering its prompts
-  tty() {
-    local f=$1 in=$2; shift 2
-    : > "$FAKE_LOG"
-    OUT=$(cd "$R" && PATH="$f:$sys" python3 -I "$tmp/drive-pty.py" "$in" "$BASH" "$INST" "$@" 2>&1); RC=$?
-  }
-  F=$(fakes claude codex ultron tmux); newrepo
-  tty "$F" "gemini
+# tty <fakes> <answers, one per line> <args…>: run install.sh on a terminal, answering its prompts
+tty() {
+  local f=$1 in=$2; shift 2
+  : > "$FAKE_LOG"
+  OUT=$(cd "$R" && PATH="$f:$sys" python3 -I "$tmp/drive-pty.py" "$in" "$BASH" "$INST" "$@" 2>&1); RC=$?
+}
+F=$(fakes claude codex ultron tmux); newrepo
+tty "$F" "gemini
 codex
 claude-Fable-9
 
@@ -856,11 +849,11 @@ codex,foo
 codex
 
 make check && echo a/b"
-  [ $RC = 0 ] && conf JARVIS_LEAD_AGENT=codex && grep -q '^JARVIS_LEAD_MODEL=gpt-6.3-astra ' "$R/handoffs/jarvis.conf" && conf JARVIS_HOST=ultron; check "asks: a bad lead and a Fable model are asked again; empty takes the default" $?
-  said "Fable never runs Jarvis" && said "gemini: pick one of claude, codex" && said "foo: give claude"; check "…saying why" $?
-  grep -q 'workers on codex\.' "$R/handoffs/JARVIS.md" && grep -qF '`make check && echo a/b`' "$R/CLAUDE.md"; check "…workers and checks as typed" $?
-  F=$(fakes opencode tmux); newrepo
-  tty "$F" "
+[ $RC = 0 ] && conf JARVIS_LEAD_AGENT=codex && grep -q '^JARVIS_LEAD_MODEL=gpt-6.3-astra ' "$R/handoffs/jarvis.conf" && conf JARVIS_HOST=ultron; check "asks: a bad lead and a Fable model are asked again; empty takes the default" $?
+said "Fable never runs Jarvis" && said "gemini: pick one of claude, codex" && said "foo: give claude"; check "…saying why" $?
+grep -q 'workers on codex\.' "$R/handoffs/JARVIS.md" && grep -qF '`make check && echo a/b`' "$R/CLAUDE.md"; check "…workers and checks as typed" $?
+F=$(fakes opencode tmux); newrepo
+tty "$F" "
 9
 0
 2
@@ -868,22 +861,19 @@ make check && echo a/b"
 
 
 "
-  said "9: not on the list" && said "0: not on the list"; check "opencode: a number that isn't on the list is asked again" $?
-  [ $RC = 0 ] && grep -q '^JARVIS_LEAD_MODEL=anthropic/claude-sonnet-5-5 ' "$R/handoffs/jarvis.conf"; check "opencode: lists opencode models and takes a number" $?
-  said "opencode/big-pickle" && ! said "not an id"; check "…the list holds only well-formed provider/model ids" $?
-  newrepo; tty "$F" "" --yes --lead-model opencode/big-pickle
-  [ $RC = 0 ] && conf JARVIS_LEAD_AGENT=opencode && ! said "]: "; check "--yes on a terminal never prompts" $?
-  newrepo; tty "$F" "" --lead opencode --lead-model opencode/big-pickle --workers opencode --host tmux --checks true
-  [ $RC = 0 ] && ! said "]: "; check "every choice given by a flag: no prompt" $?
-  F=$(fakes claude agy tmux); oldrepo "$F"; before=$(sums)
-  tty "$F" "n" --upgrade
-  [ $RC = 1 ] && said "handoffs/bin/lib/lead.sh — created" && said "Write these" && said "nothing written" && [ "$(sums)" = "$before" ] && no_stage; check "--upgrade on a terminal lists the changes and asks; n writes nothing" $?
-  tty "$F" "y" --upgrade
-  [ $RC = 0 ] && cmp -s "$TPL/handoffs/bin/lib/lead.sh" "$R/handoffs/bin/lib/lead.sh"; check "…and y writes them" $?
-  commit "upgraded" && tty "$F" "" --upgrade; [ $RC = 0 ] && ! said "]: " && said "changed: nothing"; check "…with nothing to change it doesn't ask" $?
-else
-  echo "  skip  no python3: the prompts weren't tested"
-fi
+said "9: not on the list" && said "0: not on the list"; check "opencode: a number that isn't on the list is asked again" $?
+[ $RC = 0 ] && grep -q '^JARVIS_LEAD_MODEL=anthropic/claude-sonnet-5-5 ' "$R/handoffs/jarvis.conf"; check "opencode: lists opencode models and takes a number" $?
+said "opencode/big-pickle" && ! said "not an id"; check "…the list holds only well-formed provider/model ids" $?
+newrepo; tty "$F" "" --yes --lead-model opencode/big-pickle
+[ $RC = 0 ] && conf JARVIS_LEAD_AGENT=opencode && ! said "]: "; check "--yes on a terminal never prompts" $?
+newrepo; tty "$F" "" --lead opencode --lead-model opencode/big-pickle --workers opencode --host tmux --checks true
+[ $RC = 0 ] && ! said "]: "; check "every choice given by a flag: no prompt" $?
+F=$(fakes claude agy tmux); oldrepo "$F"; before=$(sums)
+tty "$F" "n" --upgrade
+[ $RC = 1 ] && said "handoffs/bin/lib/lead.sh — created" && said "Write these" && said "nothing written" && [ "$(sums)" = "$before" ] && no_stage; check "--upgrade on a terminal lists the changes and asks; n writes nothing" $?
+tty "$F" "y" --upgrade
+[ $RC = 0 ] && cmp -s "$TPL/handoffs/bin/lib/lead.sh" "$R/handoffs/bin/lib/lead.sh"; check "…and y writes them" $?
+commit "upgraded" && tty "$F" "" --upgrade; [ $RC = 0 ] && ! said "]: " && said "changed: nothing"; check "…with nothing to change it doesn't ask" $?
 fi
 
 home_clean; check "nothing anywhere wrote to the home folder" $?

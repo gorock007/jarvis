@@ -42,7 +42,7 @@ sb="$tmp/sb"; mkdir -p "$sb"
 
     echo "bin/jarvis leftovers (real processes, fake Claude config)"
     uid=$(id -u); proj=$(git rev-parse --show-toplevel | sed 's#[^A-Za-z0-9]#-#g')
-    export CLAUDE_CONFIG_DIR="$tmp/cc"; mkdir -p "$CLAUDE_CONFIG_DIR/projects/$proj"
+    mkdir -p "$CLAUDE_CONFIG_DIR/projects/$proj"
     scr="$tmp/claude-$uid/$proj"; groups="$tmp/fixture-groups"
     trap 'for g in $(cat "$groups" 2>/dev/null); do kill -9 -- "-$g" "$g" 2>/dev/null; done' EXIT
     uuid() { python3 -c 'import uuid; print(uuid.uuid4())'; }

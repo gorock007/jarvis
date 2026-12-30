@@ -7,8 +7,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 tpl="$here/../plugins/jarvis/skills/setup/templates"
 st_name=$(basename "$0" .sh)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/jev-$st_name.XXXXXX") || exit 1
-# Processes a suite starts go in $tmp/groups (pid = its process group); the trap ends them.
-trap 'for g in $(cat "$tmp/groups" 2>/dev/null); do kill -9 -- "-$g" "$g" 2>/dev/null; done; chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
+trap 'chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 exec </dev/null   # a hook run with no input given must not wait on the caller's terminal or pipe

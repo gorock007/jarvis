@@ -76,13 +76,9 @@ if ($input eq '-') {
 }
 open(my $f, '>', "$out.rc"); print $f "$rc\n"; close $f;
 EOT
-agent_free() { # the environment minus every agent variable under_agent looks for
-  local v
-  set -- env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_PID -u OPENCODE -u ANTIGRAVITY_AGENT
-  for v in $(env | sed -n 's/^\(CODEX_[A-Z0-9_]*\)=.*/\1/p' | grep -vx CODEX_HOME); do set -- "$@" -u "$v"; done
-  printf '%s\n' "$@"
-}
-IFS=$'\n' read -r -d '' -a CLEAN < <(agent_free; printf '\0')
+# the environment minus every agent variable under_agent looks for
+CLEAN=(env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_PID -u OPENCODE -u ANTIGRAVITY_AGENT)
+for v in $(env | sed -n 's/^\(CODEX_[A-Z0-9_]*\)=.*/\1/p' | grep -vx CODEX_HOME); do CLEAN+=(-u "$v"); done
 pty() { # <input|-> <command…>: run it as above, wait, print the screen; status = its exit status
   local o
   o=$(mktemp -d "$tmp/pty/r.XXXXXX")/out   # callers run this in $(…): no counter survives

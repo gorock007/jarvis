@@ -40,8 +40,7 @@ mkdir -p "$tmp/fake" "$CLAUDE_CONFIG_DIR" "$JARVIS_HOME" "$tmp/sshome/state"
 cat > "$tmp/fake/superset" <<'EOT'
 #!/bin/bash
 case "$1 $2" in
-  "terminals read") echo "superset $*" >> "$FAKE_LOG.reads"
-    s=""
+  "terminals read") s=""
     if [ -z "${FAKE_READ_EMPTY:-}" ]; then
       if [ -f "$SF.stage" ]; then
         l=$(cat "$SF.lag" 2>/dev/null || echo 0)

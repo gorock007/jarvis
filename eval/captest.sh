@@ -49,7 +49,6 @@ EOT
 chmod +x "$JARVIS_AGY_BIN"
 cat > "$tmp/fake/superset" <<'EOT'
 #!/bin/bash
-echo "superset $*" >> "$FAKE_LOG"
 case "$1 $2" in
   "agents create") [ -z "${FAKE_FAIL:-}" ] || exit 1
     n=$(( $(cat "$FAKE_LOG.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_LOG.n"
@@ -112,7 +111,6 @@ green() { rm -f "$JARVIS_HOME/usage.hist"; reading 10 7200 0; }
 mkrepo A; mkrepo B; mkrepo C uncapped
 for r in A B C; do mk $r son claude sonnet; mk $r opus claude claude-opus-5-5; mk $r cx codex gpt-5.6-sol; mk $r fab claude fable; done
 for i in 1 2 3 4 5 6; do mk C "op$i" claude claude-opus-5-5; done
-mkdir -p "$tmp/A/sub"
 
 if group "machine-wide cap"; then
 green
@@ -247,7 +245,6 @@ green; reset; rm -f "$tmp/A/handoffs/.jarvis/sessions/jarvis-t" "$tmp/B/handoffs
 fi
 
 if group "usage band"; then
-green
 reset; rm -f "$JARVIS_HOME/usage.json" "$JARVIS_HOME/usage.hist"
 J A band | grep -q '^amber unknown band, treated as amber: no statusline reading'; check "no reading → amber, saying why" $?
 reading 10 7200 2400
@@ -273,7 +270,6 @@ echo "{\"model\":{},\"rate_limits\":{\"five_hour\":{\"used_percentage\":21,\"res
 fi
 
 if group "burn rate"; then
-green
 hist() { n=$(date +%s); printf '%s %s 10 %s\n' "$@" > "$JARVIS_HOME/usage.hist"; }
 n=$(date +%s); reading 20 10800 0; hist $((n - 1500)) 20 $((n + 10800)) $((n - 600)) 20 $((n + 10800))
 J A band | grep -q '^green .*burning 0 pts/20 min'; check "a flat history → green" $?
@@ -288,7 +284,6 @@ J A band | grep -q '^amber' && ! J A band | grep -q burning; check "history from
 fi
 
 if group "band-lowered caps and --force"; then
-green
 rm -f "$JARVIS_HOME/usage.hist"; reset; reading 55 7200 0
 for i in 1 2 3; do sess "$tmp/o$i" busy 5 claude-sonnet-5-5 >/dev/null; done
 out=$(spawn A son 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'machine-wide, 3 of 3 (band amber: caps lowered)'; check "amber: machine-wide cap 3" $?
@@ -321,7 +316,6 @@ printf '%s' "$out" | grep -q "^  pid $old · $tmp/o1 · open 10h00m · last acti
 fi
 
 if group "headless Claude workers (the cap index)"; then
-green
 # a headless worker's claude: the real jarvis-headless.py supervises it; it runs FAKE_CLAUDE_SEC seconds
 printf '#!/bin/bash\nsleep "${FAKE_CLAUDE_SEC:-0}"\n' > "$tmp/fake/claude"; chmod +x "$tmp/fake/claude"
 hlon() { echo 'JARVIS_HOST=headless' >> "$tmp/$1/handoffs/jarvis.conf"; }
@@ -377,7 +371,6 @@ J A close "$r1" >/dev/null 2>&1; J A close "$r2" >/dev/null 2>&1; hloff A
 fi
 
 if group "the default: no caps"; then
-green
 green; reset
 grep -q '^JARVIS_MAX_CLAUDE=unlimited$' "$tmp/C/handoffs/jarvis.conf" && ! grep -qE '^JARVIS_(MAX_CLAUDE_GLOBAL|MAX_OPUS|AMBER_GLOBAL|AMBER_OPUS|RED_GLOBAL|RED_OPUS)=' "$tmp/C/handoffs/jarvis.conf"
 check "a repo set up with the defaults sets no numeric cap" $?
@@ -415,7 +408,6 @@ reset
 fi
 
 if group "provider reducer and tap diagnosis"; then
-green
 PROVIDER_TEST_BASH="$BASH" "${JARVIS_TEST_PYTHON:-python3}" -I -B - "$tpl/handoffs/bin" "$tmp/provider" <<'PYTEST'
 import contextlib
 import importlib.util
@@ -875,9 +867,8 @@ watch_lead fixture-terminal
         self.assertEqual(self.calls2(), ["usage --json"])
 
     def test_agy_usage_json_parser_rejects(self):
-        mod = p
         ok = json.dumps(self.USAGE)
-        self.assertEqual(set(mod.parse_agy_usage_json(ok)), {"five_hour", "weekly"})
+        self.assertEqual(set(p.parse_agy_usage_json(ok)), {"five_hour", "weekly"})
         for name, change in (
                 ("not SUCCESS", lambda u: u.update(status="ERROR")),
                 ("another command", lambda u: u["command"].update(name="models")),
@@ -885,18 +876,18 @@ watch_lead fixture-terminal
                 ("no data", lambda u: u["command"].pop("data"))):
             u = json.loads(ok)
             change(u)
-            self.assertEqual(mod.parse_agy_usage_json(json.dumps(u)), {}, name)
+            self.assertEqual(p.parse_agy_usage_json(json.dumps(u)), {}, name)
         for text in ("", "garbage", "[]", "null", "3", '"x"', '{"status": "SUCCESS", "command": "usage"}', None):
-            self.assertEqual(mod.parse_agy_usage_json(text), {}, text)
+            self.assertEqual(p.parse_agy_usage_json(text), {}, text)
         for bad in (True, 1.2, -0.1, "0.5", None, float("nan"), float("inf")):
             u = json.loads(ok)
             for b in u["command"]["data"]["groups"][0]["buckets"]:
                 b["remaining_fraction"] = bad
-            self.assertEqual(mod.parse_agy_usage_json(json.dumps(u)), {}, bad)
+            self.assertEqual(p.parse_agy_usage_json(json.dumps(u)), {}, bad)
         u = json.loads(ok)
         u["command"]["data"]["groups"][0]["buckets"][0].update(remaining_fraction=1, window="monthly")
         u["command"]["data"]["groups"][0]["buckets"][1].update(remaining_fraction=0, reset_time="soon")
-        self.assertEqual(mod.parse_agy_usage_json(json.dumps(u)), {"five_hour": {"remaining_pct": 0, "resets": None}},
+        self.assertEqual(p.parse_agy_usage_json(json.dumps(u)), {"five_hour": {"remaining_pct": 0, "resets": None}},
                          "an unknown window is skipped; 0 is a reading; an unparseable reset is none")
 
     def test_agy_usage_json_falls_back_to_quota(self):
@@ -1088,7 +1079,6 @@ out=$(spawn A opus 2>&1); rc=$?
 check "Claude refusal holds and reports Codex red without recommending it" $?
 out=$(spawn A fab --force 2>&1); rc=$?
 [ "$rc" != 0 ] && printf '%s' "$out" | grep -qi fable; check "Fable still refuses with force despite advisory routes" $?
-green
 fi
 
 if group "agy quota advisory"; then

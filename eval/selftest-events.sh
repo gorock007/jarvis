@@ -14,7 +14,6 @@ set -u
 . "$(cd "$(dirname "$0")" && pwd)/selftest-lib.sh"
 need jq
 sb_env
-{
     # Worker hook events (jarvis hook event) and the watcher reading them before the
     # screen: a throwaway checkout of its own and the fake host above. Each watcher case
     # has one synthetic run (term ev) whose event lines are written by hand.
@@ -205,8 +204,7 @@ sb_env
       done
       ev_setup claude; ev_handoff ./handoffs/briefs/ev.md; ev_frozen frozen; ev_tick frozen; ev_quiet; check "…and the frozen-screen check matches it the same way" $?
       ev_setup claude; ev_at 30 working; ev_handoff handoffs/briefs/ev.md.old; ev_at 0 ended; ev_tick; ev_woke 'ended without a handoff'; check "…while another brief's (ev.md.old) doesn't" $?
-    )
-} | tee "$tmp/events.out"
+    ) | tee "$tmp/events.out"
 body_done "$tmp/events.out" "${PIPESTATUS[0]}"
 st_done
 exit # inside the group: bash never reads past it
