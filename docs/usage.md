@@ -116,8 +116,7 @@ within the report window (the report labels this approximate portion, and
 editing or copying those files can change it). Run records are not counted
 because several attempts can lead to one handoff. Wake-ups come from
 `handoffs/.jarvis/watch.log`; a missing log means no recorded events, not that
-no watcher is running. Older watchers may need restarting after an upgrade
-before they write events; quiet ticks do not create a log.
+no watcher is running; quiet ticks do not create a log.
 
 ## Lessons pass
 

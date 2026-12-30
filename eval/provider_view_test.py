@@ -117,8 +117,8 @@ class ViewTest(unittest.TestCase):
         self.assertGreater(views, SEEDS, "most of these ledgers had a view")
         self.assertGreater(len(states), 7, "the ledgers reached many answers: %s" % sorted(states))
 
-    def grow(self, n=60, start=N):
-        rows = [self.random_row(random.Random(i), start + i * 1000) for i in range(n)]
+    def grow(self):
+        rows = [self.random_row(random.Random(i), N + i * 1000) for i in range(60)]
         self.add(True, [e for e in rows if e["event"] in self.tm.MIRRORED])
 
     def test_a_claude_run_just_started_counts_though_it_is_over(self):

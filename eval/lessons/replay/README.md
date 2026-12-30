@@ -4,7 +4,7 @@ Held-out test of m2 §6, simplified: do lessons generated from earlier merges he
 defects that Jarvis's own reviews once missed? Ten commits (8 with known misses = 12 atomic labels, 2 clean
 controls), three repetitions per arm, 60 isolated reviews, pass bar frozen before any result.
 
-Not run by CI. A run spends money (estimate in the handoff); `prepare.py --dry-run` spends nothing.
+Not run by CI. A run spends money (budget $20); `prepare.py --dry-run` spends nothing.
 
 ## Files
 

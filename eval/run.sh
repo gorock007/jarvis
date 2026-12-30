@@ -6,6 +6,9 @@
 #                                   with the model Jarvis chose in each header).
 #                                   Real briefs stay local — never commit them here.
 #
+# If you change a question in jev.sh, run this again before trusting it
+# (eval/selftest.sh checks the fail-open paths and the masking for free).
+#
 # Needs TYPESAFE_API_KEY. Go gates (decided before seeing any results):
 #   lint    ≥90% agreement on every element (borderline labels excluded)
 #   triage  zero non-working terminals reported as a confident `working`,

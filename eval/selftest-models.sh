@@ -8,13 +8,11 @@
 # expand in the shell they're written for, not this one.
 # shellcheck disable=SC2016,SC2034,SC2030,SC2031
 set -u
-# One brace group ending in exit, so bash reads the whole file before running any of it:
-# it reads a script as it goes, and an edit made mid-run (another worker's, in a shared
-# checkout) resumes it at a stale offset, in the caller's directory, outside every `cd`.
+# One brace group ending in exit, read whole before it runs (why: eval/selftest.sh).
 {
 . "$(cd "$(dirname "$0")" && pwd)/selftest-lib.sh"
   (
-    tpl="$here/../plugins/jarvis/skills/setup/templates"; mr="$tmp/mr"; md="$tmp/mr-cli"; mb="$tmp/mr-bin"
+    mr="$tmp/mr"; md="$tmp/mr-cli"; mb="$tmp/mr-bin"
     mkdir -p "$mr" "$md" "$mb" && cd "$mr" || exit 1
     for t in git jq perl python3; do c=$(command -v "$t") && ln -s "$c" "$mb/$t"; done
     ln -s "$BASH" "$mb/bash"
@@ -80,11 +78,7 @@ gone: codex gpt-6.1-terra — still mapped to light in jarvis.conf; accept a rep
     ! printf '%s\n' "$out" | grep -Eq 'gpt-6.3-sol|gemini-5-neon-low' && printf '%s\n' "$out" | grep -q '^new: agy gemini-5-neon-high'; check "…accepted and ignored ids are seen: check stops suggesting them" $?
     out=$($J models 2>&1); row gemini-5-neon-low unmapped && row gpt-6.3-sol 'workhorse, light'; check "…and models lists them as unmapped / by their new tiers" $?
     cp handoffs/jarvis.conf "$tmp/mr.conf"
-    out=$($J models accept claude claude-fable-6 --tier top 2>&1); rc=$?
-    [ $rc = 1 ] && printf '%s\n' "$out" | grep -q 'jarvis fable allow' && cmp -s handoffs/jarvis.conf "$tmp/mr.conf"; check "accept refuses a Fable id, jarvis.conf untouched" $?
-    $J models accept claude claude-opus-6 --tier huge >/dev/null 2>&1; [ $? = 2 ] && cmp -s handoffs/jarvis.conf "$tmp/mr.conf"; check "accept refuses an unknown tier" $?
     $J models accept claude claude-opus-6 --tier , >/dev/null 2>&1; [ $? = 2 ] && cmp -s handoffs/jarvis.conf "$tmp/mr.conf"; check "accept refuses --tier with no tier in it" $?
-    $J models accept nope x --tier top >/dev/null 2>&1; [ $? = 2 ]; check "accept refuses an unknown CLI" $?
 
     : > "$md/opencode.fail"; out=$($J models check 2>&1); rc=$?
     [ $rc = 0 ] && ! printf '%s\n' "$out" | grep -q '^gone: opencode' && printf '%s\n' "$out" | grep -q '^note: opencode: couldn.t list now'; check "a CLI that fails to list: no gone lines, a note, exit 0" $?

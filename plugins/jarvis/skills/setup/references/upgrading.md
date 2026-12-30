@@ -4,7 +4,7 @@ Read this when `install.sh --upgrade` (`SKILL.md`, section 5) printed "do by
 hand" items, or the repo predates jarvis 0.3 (which `--upgrade` refuses). The
 numbered sections here keep their numbers: "section 1–4" means the sections of
 `SKILL.md` ("section 2, heavy suites" is its Interview; "section 3" is Write
-the files; "section 4" is Verify and hand over). Sections 5–15 are below; the
+the files; "section 4" is Verify and hand over). Sections 5 onward are below; the
 `SKILL.md` section 5 is only the entry point, and the first one here (5) is the
 migration from 0.2 or earlier.
 `install.sh --upgrade` does what sections 11 to 14 describe, and finds what to

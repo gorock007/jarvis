@@ -5,7 +5,7 @@
                      once per set of leftover servers
   cmd_machine        _core machine status | tmux [--stop] (jarvis leftovers --selftest-tmux)
 
-Load: the 5-minute average over cpu_count() x JARVIS_LOAD_WARN (0 = off) is an episode,
+Load: the 5-minute average over os.cpu_count() x JARVIS_LOAD_WARN (0 = off) is an episode,
 recorded in handoffs/.jarvis/machine-load (its start) until load drops back under. The line
 names each selftest root of this checkout (eval/selftest*.sh, eval/*test.sh, eval/*_test.py
 run by an interpreter, its cwd or argv here, no selftest above it) and the worker it ties to:
@@ -28,7 +28,7 @@ import re
 import subprocess
 import time
 
-from jarvis_core import Die, fsutil, procs, runs, textio
+from jarvis_core import Die, caps, fsutil, procs, runs, textio
 
 AGE_MIN = 60                         # a selftest tmux server younger than this may be a live run's
 PS_TIMEOUT, TMUX_TIMEOUT, LSOF_TIMEOUT = 5, 3, 3
@@ -58,10 +58,6 @@ def loadavg():
         return None
 
 
-def cpu_count():
-    return os.cpu_count() or 1
-
-
 def etime_sec(s):
     """ps's etime ([[dd-]hh:]mm:ss) as seconds; None when it isn't one."""
     m = _ETIME.fullmatch(s or "")
@@ -69,16 +65,6 @@ def etime_sec(s):
         return None
     d, h, mi, se = (int(x) if x else 0 for x in m.groups())
     return ((d * 24 + h) * 60 + mi) * 60 + se
-
-
-def dur(sec):
-    """lib/core.sh's dur: 2d03h, 5h10m, 7m."""
-    sec = max(int(sec), 0)
-    if sec >= 86400:
-        return "%dd%02dh" % (sec // 86400, sec % 86400 // 3600)
-    if sec >= 3600:
-        return "%dh%02dm" % (sec // 3600, sec % 3600 // 60)
-    return "%dm" % (sec // 60)
 
 
 def _num(v):
@@ -236,9 +222,8 @@ def _run_of_session(ctx, sid, start):
     return runs.run_by_start(ctx, brief, start) if brief else ""
 
 
-def who(ctx, table, proc, claude=None):
+def who(ctx, table, proc, claude):
     """Whose a selftest is: 'worker <brief> (run <id>)', 'not a worker's (session <id>)', or ''."""
-    claude = _claude_pids(ctx, table) if claude is None else claude
     uid = str(os.getuid())
     scratch = re.compile(r"/claude-%s/%s/%s" % (uid, re.sub(r"[^A-Za-z0-9]", "-", ctx.root), _SID))
     sid = start = ""
@@ -273,7 +258,7 @@ def load_warn(ctx):
     """JARVIS_LOAD_WARN as a float (0 = off); raises ValueError when it isn't a number >= 0."""
     v = ctx.config.raw("JARVIS_LOAD_WARN", "1.0")
     f = float(v)
-    if not f >= 0 or f != f or f == float("inf"):
+    if not f >= 0 or f == float("inf"):
         raise ValueError(v)
     return f
 
@@ -284,7 +269,7 @@ def load_over(ctx, load=None, cpus=None):
     if warn == 0:
         return None
     load = loadavg() if load is None else load
-    cpus = cpu_count() if cpus is None else cpus
+    cpus = (os.cpu_count() or 1) if cpus is None else cpus
     if load is None or load <= cpus * warn:
         return None
     return load, cpus, cpus * warn
@@ -303,18 +288,14 @@ def load_text(ctx, over, table):
     for p, s in roots:
         w = who(ctx, table, p, claude)
         items.append("pid %d %s up %s%s" % (p.pid, os.path.relpath(s, os.path.dirname(os.path.dirname(s))),
-                                           dur(p.age), " by " + w if w else ""))
+                                           caps.dur(p.age), " by " + w if w else ""))
     return head + " · selftests here: " + ", ".join(items)
-
-
-def _episode_path(ctx):
-    return os.path.join(ctx.state, EPISODE)
 
 
 def load_episode(ctx, over):
     """The running episode's start (epoch, as text), begun now if none is recorded; with over None
     the record goes, so the next rise is a new episode."""
-    path = _episode_path(ctx)
+    path = os.path.join(ctx.state, EPISODE)
     if over is None:
         with contextlib.suppress(OSError):
             os.unlink(path)
@@ -366,7 +347,7 @@ def leftover_servers(table):
 
 
 def tmux_text(left):
-    items = ", ".join("%s (pid %d, up %s)" % (s, p.pid, dur(p.age)) for s, p in left)
+    items = ", ".join("%s (pid %d, up %s)" % (s, p.pid, caps.dur(p.age)) for s, p in left)
     return "%d selftest tmux server%s up over %d min: %s · stop: %s" % (
         len(left), "" if len(left) == 1 else "s", AGE_MIN, items, STOP_CMD)
 
@@ -408,7 +389,7 @@ def tmux_stop(sock):
 
 # ---------------------------------------------------------------- status and the watcher
 
-def status_lines(ctx, load=None, cpus=None, table=None):
+def status_lines(ctx, load=None, cpus=None):
     """jarvis status's lines: the load warning, the leftover selftest tmux servers."""
     out = []
     try:
@@ -416,7 +397,7 @@ def status_lines(ctx, load=None, cpus=None, table=None):
     except ValueError:
         out.append("JARVIS_LOAD_WARN=%s: give a number, 0 = no load warning" % ctx.config.raw("JARVIS_LOAD_WARN"))
         over = None
-    table = ps_table() if table is None else table
+    table = ps_table()
     if over:
         out.append(load_text(ctx, over, table))
     left = leftover_servers(table)
@@ -429,7 +410,7 @@ def _digest(items):
     return hashlib.sha1(",".join(items).encode()).hexdigest()[:12]
 
 
-def watch_events(ctx, seen, load=None, cpus=None, now=None, table=None):
+def watch_events(ctx, seen, load=None, cpus=None, now=None):
     """(key, kind, text) for the watcher's watch_once: the load once per episode (ps only when
     its key is new), the leftover servers once per set (looked for every TMUX_SCAN_SEC)."""
     out = []
@@ -445,7 +426,7 @@ def watch_events(ctx, seen, load=None, cpus=None, now=None, table=None):
     now = time.time() if now is None else now
     scan = now - _last_tmux_scan[0] >= TMUX_SCAN_SEC
     if (key and not seen(key)) or scan:
-        table = ps_table() if table is None else table
+        table = ps_table()
     if key and not seen(key):
         out.append((key, "load", load_text(ctx, over, table).replace(";", ",")))
     if scan:
@@ -477,7 +458,7 @@ def _cmd_tmux(stop):
     print("selftest tmux servers (%s*):" % PREFIX)
     can = 0
     for s, p in servers:
-        head = "  %s · pid %d · up %s" % (s, p.pid, dur(p.age))
+        head = "  %s · pid %d · up %s" % (s, p.pid, caps.dur(p.age))
         why = "younger than %d min" % AGE_MIN if p.age < AGE_MIN * 60 else tmux_check(s)
         if why:
             print("%s · left alone: %s" % (head, why))

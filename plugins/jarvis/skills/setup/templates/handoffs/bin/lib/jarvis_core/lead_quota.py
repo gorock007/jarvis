@@ -5,7 +5,7 @@ ledger, never runs agy or Claude, never refreshes a reading, and launches nothin
   Settings        the JARVIS_LEAD_HANDOVER_* / JARVIS_LEAD_FAILOVER_* block, validated from
                   raw values (defaults.sh is the source; minimal configs still validate)
   observations    {agent, observed_at, five_hour_remaining, seven_day_remaining, valid_5h,
-                  valid_7d, band, limited, coverage, reason, digest}: epoch seconds,
+                  valid_7d, band, coverage, reason}: epoch seconds,
                   remaining percent in [0,100], never rounded before a comparison
   policy          classify the source, admit the target, open/rearm depletion episodes,
                   decide none / hold / request
@@ -16,7 +16,6 @@ ledger, never runs agy or Claude, never refreshes a reading, and launches nothin
 
 Run as a script (`python3 -I -B lead_quota.py snapshot --now N`) it prints one JSON snapshot
 of both agents' observations and provider health: what a BoundedJob runs."""
-import hashlib
 import json
 import math
 import os
@@ -34,11 +33,12 @@ if __name__ == "__main__":  # run as a script: lib/ is where jarvis_core lives
 
 from jarvis_core import lead_state  # noqa: E402
 
+_num = lead_state._num  # a finite JSON number: never a bool, NaN or infinity
+
 CLAUDE_MODEL = "claude-opus-5-5"
 CLAUDE_EFFORT = "high"
 AGY_MODEL = "gemini-4-neon-high"
 PROVIDERS = {"claude": "anthropic", "agy": "google"}
-AGY_FRESH_S = 60 * 60          # jarvis-provider.py's AGY_FRESH, in seconds
 QUOTA_MAX = 64 * 1024          # one quota file, read at most
 RESULT_MAX = 64 * 1024         # one normalized snapshot
 JOB_SEC = 2.0                  # the reader's deadline
@@ -51,11 +51,6 @@ _MODEL = re.compile(r"[a-z0-9._:-]{1,100}")
 NUMBERS = {"JARVIS_LEAD_HANDOVER_PCT": (5, 0, 50), "JARVIS_LEAD_HANDOVER_COOLDOWN_MIN": (60, 1, 10080),
            "JARVIS_LEAD_HANDOVER_HYSTERESIS_PCT": (10, 1, 49), "JARVIS_LEAD_HANDOVER_GRACE_SEC": (120, 10, 600),
            "JARVIS_LEAD_HANDOVER_READY_SEC": (90, 10, 600), "JARVIS_LEAD_HANDOVER_STALE_MIN": (20, 1, 60)}
-
-
-def _num(v):
-    """A finite JSON number: never a bool, NaN or infinity."""
-    return type(v) in (int, float) and math.isfinite(v)
 
 
 # ---------------------------------------------------------------- settings
@@ -113,8 +108,6 @@ class Settings:
                     raise ValueError("%s=%s: give a whole number %d-%d" % (name, s, lo, hi))
                 vals[name] = int(s)
             pct, hyst = vals["JARVIS_LEAD_HANDOVER_PCT"], vals["JARVIS_LEAD_HANDOVER_HYSTERESIS_PCT"]
-            if pct + hyst >= 100:
-                raise ValueError("JARVIS_LEAD_HANDOVER_PCT + JARVIS_LEAD_HANDOVER_HYSTERESIS_PCT must stay below 100")
             agent = (raw("JARVIS_LEAD_FAILOVER_AGENT", "auto") or "auto").strip()
             model = (raw("JARVIS_LEAD_FAILOVER_MODEL", "") or "").strip()
             effort = (raw("JARVIS_LEAD_FAILOVER_EFFORT", "") or "").strip()
@@ -168,12 +161,9 @@ class Settings:
 # ---------------------------------------------------------------- observations
 
 def observation(agent, observed_at=None, five=None, seven=None, valid_5h=False, valid_7d=False, band="unknown",
-                limited=False, coverage="missing", reason=""):
-    o = {"agent": agent, "observed_at": observed_at, "five_hour_remaining": five, "seven_day_remaining": seven,
-         "valid_5h": valid_5h, "valid_7d": valid_7d, "band": band, "limited": limited, "coverage": coverage,
-         "reason": reason}
-    o["digest"] = hashlib.sha256(json.dumps(o, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return o
+                coverage="missing", reason=""):
+    return {"agent": agent, "observed_at": observed_at, "five_hour_remaining": five, "seven_day_remaining": seven,
+            "valid_5h": valid_5h, "valid_7d": valid_7d, "band": band, "coverage": coverage, "reason": reason}
 
 
 def read_capped(path, limit=QUOTA_MAX):
@@ -263,11 +253,11 @@ def parse_reset(text):
 
 def agy_observation(q, now, settings, qband=None):
     """agy's cached `agy -p /quota` reading (jarvis-provider.py read_agy_quota, remaining
-    already), no older than min(AGY_FRESH, handover stale). qband = quota_band's tuple."""
+    already), no older than the handover stale limit. qband = quota_band's tuple."""
     if q is None:
         return observation("agy", reason="agy quota reading missing or malformed")
     ts = q.get("ts")
-    fresh = _fresh(ts, now, min(AGY_FRESH_S, settings.stale_min * 60))
+    fresh = _fresh(ts, now, settings.stale_min * 60)
     if fresh != "fresh":
         return observation("agy", ts if _num(ts) else None, coverage=fresh, reason="agy reading %s" % fresh)
     out, why = {}, []
@@ -367,7 +357,7 @@ def classify_source(obs, settings, limit=False):
 def healthy(obs, settings, band=None):
     """Both windows fresh and above the floor, nothing limited, not red."""
     return (obs.get("valid_5h") and obs.get("valid_7d") and obs["five_hour_remaining"] > settings.floor
-            and obs["seven_day_remaining"] > settings.floor and not obs.get("limited")
+            and obs["seven_day_remaining"] > settings.floor
             and "red" not in (obs.get("band"), band))
 
 
@@ -382,7 +372,7 @@ def admit_target(obs, health, settings, band=None):
             return "target-low: %s %s%% left, needs over %d%%" % (label, obs[k], settings.floor)
     if "red" in (obs.get("band"), band):
         return "target-red"
-    if obs.get("limited") or health.get("limited"):
+    if health.get("limited"):
         return "target-limited: " + health.get("reason", "")
     if health.get("damaged"):
         return "target-telemetry-damaged"
@@ -474,12 +464,12 @@ def quota_stamps(jhome, state):
 class Cache:
     """One snapshot, reused for CACHE_SEC unless the owner generation or a quota file changed."""
 
-    def __init__(self, ttl=CACHE_SEC, clock=time.monotonic):
-        self.ttl, self.clock = ttl, clock
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
         self.key = self.value = self.at = None
 
     def get(self, key):
-        if self.key == key and self.at is not None and self.clock() - self.at < self.ttl:
+        if self.key == key and self.at is not None and self.clock() - self.at < CACHE_SEC:
             return self.value
         return None
 
@@ -580,7 +570,7 @@ _PROVIDER = {}
 
 
 def provider_module(ctx):
-    """jarvis-provider.py, loaded once from beside bin/jarvis (pr_watch.provider_module's pattern)."""
+    """jarvis-provider.py, loaded once from beside bin/jarvis."""
     if "mod" not in _PROVIDER:
         _PROVIDER["mod"] = None
         try:
@@ -608,10 +598,10 @@ def _minutes(ctx, name, default):
     return int(s) if re.fullmatch(r"[0-9]{1,5}", s) and 1 <= int(s) <= 10080 else default
 
 
-def snapshot(ctx, now, settings=None, mod=None):
+def snapshot(ctx, now, settings=None):
     """Both agents' observations and provider health, read locally: what the job prints."""
     settings = settings or Settings.from_ctx(ctx)
-    mod = mod or provider_module(ctx)
+    mod = provider_module(ctx)
     data, err = read_claude_usage(ctx.jhome, ctx.state)
     obs = {"claude": claude_observation(data, now, settings, err)}
     report = None
@@ -640,11 +630,11 @@ def snapshot(ctx, now, settings=None, mod=None):
     return {"schema": 1, "now": now, "observations": obs, "health": health}
 
 
-def job_env(ctx, base=None):
-    """The snapshot job's environment: base's (the process environment) less every JARVIS_*,
+def job_env(ctx):
+    """The snapshot job's environment: the process environment less every JARVIS_*,
     plus ctx as core_env would give it (JARVIS_CORE_* and the JARVIS_* settings bash resolved),
     so the child's Context.from_env is ctx."""
-    env = {k: v for k, v in (os.environ if base is None else base).items() if not k.startswith("JARVIS_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("JARVIS_")}
     for k, attr in (("ROOT", "root"), ("ROOTP", "rootp"), ("OPEN", "open"), ("HOST", "host"), ("TEAM_ROLE", "team_role"),
                     ("TEAM_CONF", "team_conf"), ("JHOME", "jhome"), ("CLAUDE_DIR", "claude_dir"), ("BASH", "bash"),
                     ("RUNNER", "runner"), ("CALLER_PWD", "caller_pwd"), ("LIB", "lib")):
@@ -665,16 +655,16 @@ def valid_snapshot(v):
         for flag, k in (("valid_5h", "five_hour_remaining"), ("valid_7d", "seven_day_remaining")):
             if type(o.get(flag)) is not bool or (o[flag] and not (_num(o.get(k)) and 0 <= o[k] <= 100)):
                 return False
-        if not (_num(o.get("observed_at")) or o.get("observed_at") is None) or type(o.get("limited")) is not bool:
+        if not (_num(o.get("observed_at")) or o.get("observed_at") is None):
             return False
         if type(h.get("limited")) is not bool or type(h.get("damaged")) is not bool:
             return False
     return True
 
 
-def snapshot_argv(now, python=None):
+def snapshot_argv(now):
     """The job's command line: this file as a script, isolated, no bytecode."""
-    return [python or sys.executable, "-I", "-B", os.path.abspath(__file__), "snapshot", "--now", repr(float(now))]
+    return [sys.executable, "-I", "-B", os.path.abspath(__file__), "snapshot", "--now", repr(float(now))]
 
 
 def main(argv):

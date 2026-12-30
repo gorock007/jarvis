@@ -131,10 +131,6 @@ host_pick() {
   fi
 }
 
-need_host() {
-  [ -n "$HOST" ] || die "no host: run Jarvis in a Superset terminal, an Ultron session, a Rex tab or inside tmux, or set JARVIS_HOST in $H/jarvis.conf"
-}
-
 # Whether a managed lead may run on $HOST: the built-in hosts, or a custom one declaring it
 lead_host_supervised() {
   case "$HOST" in superset|ultron|rex|tmux|headless) return 0 ;; esac
@@ -173,7 +169,6 @@ host() { # $1 = op, then its arguments
   case "$op" in read|send|close|clear) if lead_host_is "${1:-}"; then lead_host "$op" "$@"; return; fi ;; esac
   # a headless run is read, sent to and closed on headless, whatever host this runs on now
   case "$op" in read|send|close) hl_is "${1:-}" && h=headless ;; esac
-  [ "$h" = headless ] || need_host
   type "${h}_$op" >/dev/null 2>&1 || die "host $h has no $op: define ${h}_$op in $BIN/hosts/$h.sh"
   [ "$op" = spawn ] && fable_final "$@"   # whoever called, the last word before a launch
   "${h}_$op" "$@"

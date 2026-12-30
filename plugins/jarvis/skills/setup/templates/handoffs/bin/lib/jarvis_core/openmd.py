@@ -1,5 +1,5 @@
 """OPEN.md, read as lib/core.sh reads it (jarvis_terminal, jarvis_external, running_lines),
-and open_drop, merge's writer. open_add_running and open_set come with the command that needs them."""
+and open_drop, merge's writer."""
 import re
 
 from jarvis_core import fsutil, textio

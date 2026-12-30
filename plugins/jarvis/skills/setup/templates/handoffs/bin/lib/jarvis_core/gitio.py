@@ -50,11 +50,6 @@ def status_entries(cwd):
     return res
 
 
-def changed_paths(cwd):
-    """Every changed or untracked path, a rename or copy as its new path."""
-    return [p for _, p, _ in status_entries(cwd)]
-
-
 def check_ignore(cwd, path):
     """git check-ignore -q: True when the path is ignored (an untracked one; tracked paths never are)."""
     return _git(cwd, "check-ignore", "-q", "--", path)[0] == 0

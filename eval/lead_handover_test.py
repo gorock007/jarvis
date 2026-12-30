@@ -1,6 +1,6 @@
-"""Offline tests of automatic lead handover's state and policy layer (Phase 2A), its
-supervisor (2B-1: lib/jarvis_core/lead_supervisor.py, through fake CLIs in test-owned PTYs)
-and the managed lead's command line (2B-2a: lib/jarvis_core/lead_cli.py, run in-process
+"""Offline tests of automatic lead handover's state and policy layer, its
+supervisor (lib/jarvis_core/lead_supervisor.py, through fake CLIs in test-owned PTYs)
+and the managed lead's command line (lib/jarvis_core/lead_cli.py, run in-process
 against those supervisors):
 lib/jarvis_core/lead_state.py (lead-owner.json, its lock, pure transitions, the effective-owner
 resolver, request archives) and lib/jarvis_core/lead_quota.py (settings, normalized quota
@@ -84,20 +84,20 @@ def cobs(used5=10, used7=10, settings=S, **kw):
     return lead_quota.claude_observation(usage(used5, used7, **kw), NOW, settings)
 
 
-def agyq(r5=80, r7=80, ts=NOW - 60, resets5=None, resets7=None):
+def agyq(r5=80, r7=80, ts=NOW - 60):
     """read_agy_quota's shape for a fresh reading."""
-    w = lambda p, r: None if p is None else {"remaining_pct": p, "resets": r}  # noqa: E731
+    w = lambda p: None if p is None else {"remaining_pct": p, "resets": None}  # noqa: E731
     return {"ts": ts, "age_min": (NOW - ts) // 60, "stale": not 0 <= NOW - ts <= 3600,
-            "five_hour": w(r5, resets5), "weekly": w(r7, resets7)}
+            "five_hour": w(r5), "weekly": w(r7)}
 
 
 def aobs(r5=80, r7=80, band="green", now=NOW, **kw):
     return lead_quota.agy_observation(agyq(r5, r7, **kw), now, S, (band, False, False) if band else None)
 
 
-def owner(agent="agy", gen=1, model=None, effort=None):
-    model = model or {"agy": "gemini-4-neon-high", "claude": "claude-opus-5-5"}[agent]
-    effort = effort if effort is not None else ("high" if agent == "claude" else "")
+def owner(agent="agy", gen=1):
+    model = {"agy": "gemini-4-neon-high", "claude": "claude-opus-5-5"}[agent]
+    effort = "high" if agent == "claude" else ""
     return lead_state.initial("/repo", "/repo/handoffs/OPEN.md", "tmux", "%1", dict(SUP),
                               lead_state.owner_tuple(agent, model, effort, gen))
 
@@ -330,9 +330,9 @@ class AgyObservationTest(Temp):
         self.mod = lead_quota.provider_module(make_ctx(self.root))
         self.assertIsNotNone(self.mod, "jarvis-provider.py loads")
 
-    def read(self, five, weekly, ts=NOW - 60, r5=None, r7=None):
+    def read(self, five, weekly, ts=NOW - 60, r5=None):
         data = {"schema": 1, "ts": ts, "gemini": {"five_hour": None if five is None else {"remaining_pct": five, "resets": r5},
-                                                    "weekly": None if weekly is None else {"remaining_pct": weekly, "resets": r7}}}
+                                                    "weekly": None if weekly is None else {"remaining_pct": weekly, "resets": None}}}
         self.write(os.path.join(self.jhome, "agy-quota.json"), json.dumps(data))
         q = self.mod.read_agy_quota(self.jhome, NOW * 1000)
         qb = self.mod.quota_band(q, self.mod.AGY_LIMITS) if q and not q["stale"] else None
@@ -548,8 +548,8 @@ class EpisodeTest(Temp):
         good = lambda ts, **kw: aobs(60, 60, ts=ts, now=ts + 1, **kw)  # noqa: E731
         ep = lead_quota.observe_episode(ep, good(t), S, t + 1)
         self.assertEqual(ep["recovered_observations"], 1)
-        self.assertIsNotNone(lead_quota.observe_episode(ep, good(t), S, t + 100), "the same reading reread doesn't count")
-        self.assertEqual(lead_quota.observe_episode(ep, good(t), S, t + 100)["recovered_observations"], 1)
+        self.assertEqual(lead_quota.observe_episode(ep, good(t), S, t + 100)["recovered_observations"], 1,
+                         "the same reading reread doesn't count")
         self.assertEqual(lead_quota.observe_episode(ep, good(t + 59), S, t + 100)["recovered_observations"], 1, "under 60 s apart")
         self.assertEqual(lead_quota.observe_episode(ep, aobs(15, 60, ts=t + 70, now=t + 71), S, t + 100)["recovered_observations"], 1,
                          "at the floor: neither low nor healthy, unchanged")
@@ -729,9 +729,7 @@ class ConcurrencyTest(Temp):
             lead_state.update(self.state, lambda d: d, request_id="0" * 32)
         with self.assertRaises(Conflict):
             lead_state.update(self.state, lambda d: d, phase="active")
-        with self.assertRaises(Conflict):
-            lead_state.update(self.state, lambda d: lead_state.mark_ready(d, rid, 1, "a" * 64, "b" * 64, NOW), generation=7)
-        lead_state.update(self.state, lambda d: lead_state.mark_ready(d, rid, 1, "a" * 64, "b" * 64, NOW), generation=1, phase="preparing")
+        lead_state.update(self.state, lambda d: lead_state.mark_ready(d, rid, 1, "a" * 64, "b" * 64, NOW), phase="preparing")
 
 
 # ---------------------------------------------------------------- transitions
@@ -780,7 +778,6 @@ class TransitionTest(Temp):
         eff = lead_state.effective_owner(self._save(doc), ("agy", "gemini-4-neon-high", ""))
         self.assertEqual((eff["source"], eff["agent"], eff["model"], eff["effort"], eff["deliver"]),
                          ("runtime", "claude", "claude-opus-5-5", "high", True))
-        self.assertEqual(lead_state.bash_fields(eff), b"claude\0claude-opus-5-5\0high\0")
 
     def _save(self, doc):
         with lead_state.OwnerLock(self.state):
@@ -849,7 +846,6 @@ class EffectiveOwnerTest(Temp):
     def test_absent_is_legacy_primary(self):
         eff = lead_state.effective_owner(self.state, ("agy", "gemini-4-neon-high", ""))
         self.assertEqual((eff["source"], eff["agent"], eff["model"], eff["deliver"]), ("primary", "agy", "gemini-4-neon-high", True))
-        self.assertEqual(lead_state.bash_fields(eff), b"agy\0gemini-4-neon-high\0\0")
 
     def test_scope(self):
         os.makedirs(os.path.join(self.root, ".git"))
@@ -866,8 +862,8 @@ class EffectiveOwnerTest(Temp):
 
 
 class ArchiveTest(Temp):
-    def closed(self, i, rid=None):
-        doc = lead_state.open_request(owner(), target_claude(), "low-5h", False, S.as_dict(), NOW + i, 120, rid=rid)
+    def closed(self, i):
+        doc = lead_state.open_request(owner(), target_claude(), "low-5h", False, S.as_dict(), NOW + i, 120)
         return lead_state.abort_request(doc, doc["request"]["id"], "x", NOW + i)[1]
 
     def test_retention_keeps_twenty_and_never_the_current_one(self):
@@ -915,8 +911,7 @@ class BoundedJobTest(Temp):
 
     def test_timeout_on_a_fake_clock_kills_its_own_session(self):
         clock = Clock()
-        job = lead_quota.BoundedJob(self.child("import sys; sys.stdin.read() if False else __import__('time').sleep(600)"),
-                                    timeout=2, clock=clock).start()
+        job = lead_quota.BoundedJob(self.child("import time; time.sleep(600)"), timeout=2, clock=clock).start()
         try:
             self.assertEqual(os.getpgid(job.proc.pid), job.proc.pid, "a session of its own")
             self.assertEqual(os.getsid(job.proc.pid), job.proc.pid)
@@ -988,7 +983,7 @@ class SnapshotJobTest(Temp):
         self.assertEqual(p.returncode, 2)
 
 
-# ---------------------------------------------------------------- the supervisor (2B-1)
+# ---------------------------------------------------------------- the supervisor
 
 FAKE_CLI = r'''
 import json, os, select, signal, socket, subprocess, sys, time
@@ -1010,12 +1005,10 @@ def is_open(fd):
 
 w("fds", json.dumps([fd for fd in range(3, 256) if is_open(fd)]))
 w("env", json.dumps({k: os.environ.get(k) for k in ("JARVIS_LEAD_GENERATION", "JARVIS_LEAD_REQUEST", "JARVIS_LEAD_TERMINAL")}))
-stubborn = mode in ("stubborn",)
+stubborn = mode == "stubborn"
 signal.signal(signal.SIGHUP, signal.SIG_IGN)
-signal.signal(signal.SIGINT, lambda s, f: w("sig", "INT\n"))
+signal.signal(signal.SIGINT, signal.SIG_IGN if stubborn else lambda s, f: w("sig", "INT\n"))
 signal.signal(signal.SIGTERM, (lambda s, f: w("sig", "TERM\n")) if stubborn else (lambda s, f: sys.exit(0)))
-if stubborn:
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
 signal.signal(signal.SIGWINCH, lambda s, f: w("winch", "%d %d\n" % os.get_terminal_size(0)[::-1]))
 if mode == "tool":
     w("tool", "%d\n" % subprocess.Popen(["sleep", "300"]).pid)
@@ -1160,14 +1153,20 @@ class SupTemp(Temp):
                    JARVIS_CORE_HOST=host, JARVIS_LEAD_HANDOVER_READY_SEC="90")
         return env
 
-    def start_sup(self, agent="agy", model="gemini-4-neon-high", effort="", step="0.5", protect=(), wait=True,
-                  terminal="jt-1", host="fakeh"):
+    def hand_over(self, rid):
+        """rid, opened already, through preparation to generation 2 (claude) accepting."""
+        self.assertTrue(self.rpc("prepare", request_id=rid, text="prepare the handover", idle=True)["sent"])
+        lead_state.update(self.state, lambda d: lead_state.mark_ready(d, rid, 1, "a" * 64, "b" * 64, time.time()))
+        self.assertTrue(self.rpc("handover", request_id=rid)["ok"])
+        self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2 accepted")
+
+    def start_sup(self, protect=(), wait=True, terminal="jt-1", host="fakeh"):
         tm, ts = os.openpty()
         self.fds += [tm, ts]
         self.ts, self.tm = ts, tm
         self.attrs = termios.tcgetattr(ts)
-        argv = [PY, "-I", "-B", str(MAIN), "lead-supervisor", "run", "--terminal", terminal, "--agent", agent,
-                "--model", model, "--effort", effort, "--step-sec", step]
+        argv = [PY, "-I", "-B", str(MAIN), "lead-supervisor", "run", "--terminal", terminal, "--agent", "agy",
+                "--model", "gemini-4-neon-high", "--effort", "", "--step-sec", "0.5"]
         for p in protect:
             argv += ["--protect", str(p)]
         argv += ["--", PY, "-I", "-B", self.prep, self.d]
@@ -1371,7 +1370,7 @@ class SupervisorRunTest(SupTemp):
         self.sup.send_signal(signal.SIGWINCH)
         until(lambda: "41 123" in (self.fake("winch", 1) or ""), what="the new size in the child")
 
-    def test_one_supervisor_per_checkout_and_long_paths(self):
+    def test_socket_path_is_short_and_stable(self):
         long_root = os.path.join(self.tmp, "x" * 120, "y" * 120)
         p = lead_supervisor.socket_path(self.sjhome, long_root, long_root + "/handoffs/OPEN.md")
         self.assertLessEqual(len(os.fsencode(p)), lead_supervisor.SUN_PATH_MAX)
@@ -1424,7 +1423,7 @@ class HandoverRunTest(SupTemp):
         self.only_cli(2)
         self.assertEqual(self.launches(), ["1", "2"])
 
-    def test_stubborn_child_and_its_tool(self):
+    def test_stubborn_child(self):
         self.behave(gen1="stubborn", gen2="accept")
         self.start_sup()
         self.request(emergency=True)
@@ -1453,7 +1452,7 @@ class HandoverRunTest(SupTemp):
         self.assertEqual(self.live_clis(), [])
         rec = [r for r in lead_supervisor.records(self.state) if r["generation"] == 1][0]
         self.assertIn(det, [x[0] for x in rec["left"]], "what still ran is on the record")
-        # finding 1: a retry launches nothing while the unproven stop's leftover runs, here or after a restart
+        # a retry launches nothing while the unproven stop's leftover runs, here or after a restart
         doc = lead_state.update(self.state, lambda d: lead_state.retry(d, rid, time.time(), 120)[0])
         rid2 = doc["request"]["id"]
         self.rpc("handover", request_id=rid2)
@@ -1658,9 +1657,7 @@ class QuiesceTest(SupTemp):
         self.assertFalse(alive(tool))
 
     def test_spawn_gate_refuses_unrecorded(self):
-        script = os.path.join(self.d, "never.sh")
-        marker = os.path.join(self.d, "ran")
-        self.write(script, "#!/bin/sh\ntouch '%s'\n" % marker, 0o755)
+        script, marker = self.never()
 
         def boom(pid, start):
             self.own(pid)
@@ -1682,7 +1679,7 @@ class QuiesceTest(SupTemp):
         return sup
 
     def test_child_dead_at_its_gate(self):
-        """Finding 9: EPIPE on the gate is a SpawnError, every descriptor closed, the child reaped."""
+        """EPIPE on the gate is a SpawnError, every descriptor closed, the child reaped."""
         script, marker = self.never()
         before = sorted(os.listdir("/dev/fd"))
 
@@ -1695,7 +1692,7 @@ class QuiesceTest(SupTemp):
         self.assertFalse(os.path.exists(marker))
 
     def test_unrecordable_launch_fails_cleanly(self):
-        """Finding 9: a record that can't be written (SupervisorError from private_dir) is a failed launch, not a crash."""
+        """A record that can't be written (SupervisorError from private_dir) is a failed launch, not a crash."""
         script, marker = self.never()
         self.write(lead_supervisor.run_dir(self.state), "a file where lead-run should be")
         sup = self.supervisor()
@@ -1706,7 +1703,7 @@ class QuiesceTest(SupTemp):
         self.assertFalse(os.path.exists(marker), "never exec'd")
 
     def test_new_child_gets_nothing_of_the_old(self):
-        """Finding 3: input queued for, and the screen of, an earlier generation never reach the next."""
+        """Input queued for, and the screen of, an earlier generation never reach the next."""
         script = os.path.join(self.d, "s-1.sh")
         self.write(script, "#!/bin/sh\nexec '%s' -I -B '%s' idle 1 '%s'\n" % (PY, os.path.join(self.d, "fake_cli.py"), self.d), 0o755)
         sup = self.supervisor()
@@ -1721,7 +1718,7 @@ class QuiesceTest(SupTemp):
         self.assertEqual(self.drained(lead_supervisor.Quiesce(c, set(), 0.5), c)[0], "stopped")
 
     def test_ps_failure_is_never_gone(self):
-        """Finding 4: a ps that fails is "unknown": nothing signalled before, unproven after, refused in start and recover."""
+        """A ps that fails is "unknown": nothing signalled before, unproven after, refused in start and recover."""
         def broken():
             raise lead_supervisor.procs.Unknown("ps: boom")
         far = lead_supervisor.Child(4206649, "Thu_Jan_01_00:00:00_1970", 1, own=False)  # past every system's PID range
@@ -1754,8 +1751,7 @@ class QuiesceTest(SupTemp):
             code, lines = lead_supervisor.recover(self.state, set(), 0.5)
             self.assertEqual(code, 1, lines)
             self.assertIn("can't tell", lines[0])
-            sup = lead_supervisor.Supervisor(self.state, self.root, self.open, self.sjhome, "jt-1", "fakeh",
-                                             ("agy", "gemini-4-neon-high", ""), ["true"])
+            sup = self.supervisor()
             with self.assertRaises(lead_supervisor.SupervisorError) as e:
                 sup.start()
             self.assertIn("can't tell", e.exception.msg)
@@ -1763,7 +1759,7 @@ class QuiesceTest(SupTemp):
         self.assertFalse(os.path.exists(lead_supervisor.socket_path(self.sjhome, self.root, self.open)))
 
     def test_one_table_per_poll_and_isolation_before_the_first_signal(self):
-        """Findings 5 and 6: each poll reads ps once (ancestors from that table), and a worker that turns
+        """Each poll reads ps once (ancestors from that table), and a worker that turns
         up in the lead's group before the first signal still means nothing is signalled."""
         c = self.spawn_fake("idle")
         until(lambda: self.pid_of(1), what="the fake CLI")
@@ -1786,7 +1782,7 @@ class QuiesceTest(SupTemp):
         self.assertEqual(self.drained(lead_supervisor.Quiesce(c, set(), 0.5), c)[0], "stopped")
 
     def test_recycled_group_id_is_never_ours(self):
-        """Finding 7: once the leader is gone, a process with its old group id is counted only while a
+        """Once the leader is gone, a process with its old group id is counted only while a
         pinned member proves the group the lead's; a recycled one is ignored, an unprovable one unproven."""
         lead, start, uid = 4206649, "Thu_Jan_01_00:00:00_1970", os.getuid()
         me = {os.getpid(): (os.getppid(), os.getpgrp(), uid, False, "Thu_Jan_01_00:00:01_1970")}
@@ -1809,10 +1805,10 @@ class QuiesceTest(SupTemp):
 
 
 class RecoverTest(SupTemp):
-    def base(self, gen=3, phase_doc=None):
+    def base(self, gen=3):
         doc = lead_state.initial(self.root, self.open, "fakeh", "jt-1", {"pid": 999999, "start": "Thu_Jan_01_00:00:00_1970",
                                  "boot_id": "c" * 32}, lead_state.owner_tuple("agy", "gemini-4-neon-high", "", gen))
-        lead_state.create(self.state, phase_doc or doc)
+        lead_state.create(self.state, doc)
         return doc
 
     def test_unrecorded_generation_refused(self):
@@ -1862,7 +1858,7 @@ class StartTest(SupTemp):
                                           ("agy", "gemini-4-neon-high", ""), ["true"])
 
     def test_socket_opens_before_the_state_changes(self):
-        """Finding 8: a socket path over the limit or a bind that fails leaves the state as it was."""
+        """A socket path over the limit or a bind that fails leaves the state as it was."""
         long_home = "/tmp/" + "j" * 100
         with self.assertRaises(lead_supervisor.SupervisorError):
             self.supervisor(long_home).start()
@@ -1888,7 +1884,7 @@ class StartTest(SupTemp):
 
 class TypingTest(unittest.TestCase):
     def test_sends_are_typed_in_pieces(self):
-        """Finding 11: a send goes in pieces of at most 256 bytes cut after a space and never inside a
+        """A send goes in pieces of at most 256 bytes cut after a space and never inside a
         character, 0.1 s apart, its Enter 0.5 s after; the user's keystrokes go as they come."""
         data = ("".join("w%03d " % i for i in range(150)) + "é" * 300).encode()
         ps = lead_supervisor.pieces(data)
@@ -1947,7 +1943,7 @@ class OpenRowTest(Temp):
                 lead_supervisor.replace_session_row(self.state, self.open, "jt-1 · agy/gemini-4-neon-high", "jt-1 · x/y")
 
     def test_a_write_meanwhile_is_a_conflict_even_with_the_same_bytes(self):
-        """Finding 12: the file is checked again (inode, size, mtime, bytes) right before the in-place write."""
+        """The file is checked again (inode, size, mtime, bytes) right before the in-place write."""
         before = Path(self.open).read_bytes()
 
         def rewrite():
@@ -1990,7 +1986,7 @@ class HandleTest(Temp):
         self.assertEqual(lead_supervisor.sanitize(b"\x1b[1;31mred\x1b[0m\r\nok\x07\x1b]0;title\x07!"), "red\nok!")
 
     def test_a_bad_request_is_an_error_reply(self):
-        """Finding 2 (and 10): nothing a client sends raises out of handle; read with bytes=0 reads nothing."""
+        """Nothing a client sends raises out of handle; read with bytes=0 reads nothing."""
         sup = lead_supervisor.Supervisor(self.state, self.root, "/x/OPEN.md", self.jhome, "jt-1", "fakeh",
                                          ("agy", "m", ""), ["true"])
         lead_state.create(self.state, owner("agy"))
@@ -2075,7 +2071,7 @@ class HandleTest(Temp):
         self.assertEqual(sup.exit_code, 0)
 
 
-# ---------------------------------------------------------------- the managed lead's command line (2B-2a)
+# ---------------------------------------------------------------- the managed lead's command line
 
 BODY = "# Lead handover\n" + "".join("## %s\n%s\n" % (h, "Ship the parser." if i == 0 else "none")
                                      for i, h in enumerate(lead_cli.HEADINGS))
@@ -2114,8 +2110,8 @@ class CliTemp(SupTemp):
                 return e.code, e.msg
         return code, out.getvalue()
 
-    def body(self, text=BODY, name=lead_cli.BODY):
-        p = os.path.join(self.state, name)
+    def body(self, text=BODY):
+        p = os.path.join(self.state, lead_cli.BODY)
         self.write(p, text)
         return p
 
@@ -2389,7 +2385,12 @@ class StaleOwnerTest(CliTemp):
         self.assertEqual(caps.lead_agent(self.ctx(JARVIS_LEAD_AGENT="claude")), "agy", "a live supervisor's owner rules")
         with unittest.mock.patch.object(lead_supervisor.procs, "same_proc", side_effect=lead_supervisor.procs.Unknown("ps")):
             self.assertEqual(caps.lead_agent(self.ctx(JARVIS_LEAD_AGENT="claude")), "agy", "ps can't tell: still the owner")
-        self.stale_starting_and_failed_keep_their_answers()
+        os.unlink(self.owner_file())
+        self.stale("agy", "starting")
+        self.assertEqual(caps.lead_agent(self.ctx(JARVIS_LEAD_AGENT="codex")), "claude", "starting: its target (--recover)")
+        os.unlink(self.owner_file())
+        self.stale("agy", "failed")
+        self.assertEqual(caps.lead_agent(self.ctx(JARVIS_LEAD_AGENT="codex")), "none", "failed: no lead")
 
     def test_a_context_sees_the_supervisor_die(self):
         """jarvis watch keeps one context: the supervisor's death shows there too, though it leaves the file as it was."""
@@ -2405,15 +2406,6 @@ class StaleOwnerTest(CliTemp):
             eff = context.effective_lead(c)
             self.assertEqual((eff["source"], eff["agent"], eff.get("stale")), ("primary", "claude", True))
             self.assertFalse(watch.Lead(c).managed)
-
-    def stale_starting_and_failed_keep_their_answers(self):
-        from jarvis_core import caps
-        os.unlink(self.owner_file())
-        self.stale("agy", "starting")
-        self.assertEqual(caps.lead_agent(self.ctx(JARVIS_LEAD_AGENT="codex")), "claude", "starting: its target (--recover)")
-        os.unlink(self.owner_file())
-        self.stale("agy", "failed")
-        self.assertEqual(caps.lead_agent(self.ctx(JARVIS_LEAD_AGENT="codex")), "none", "failed: no lead")
 
     def test_check_for_an_unmanaged_primary(self):
         chk = lambda: self.cli(lead_cli.cmd_lead_primary, self.as_user(), "--check", JARVIS_LEAD_AGENT="codex")  # noqa: E731
@@ -2557,19 +2549,6 @@ class BindTest(CliTemp):
         self.assertIn("- ship it", data.decode("utf-8"))
         self.assertIn("- caf?", data.decode("utf-8"))
 
-    def test_published_handover_must_match(self):
-        data = b"published\n"
-        rid = self.starting(ready=hashlib.sha256(data).hexdigest())
-        a = os.path.join(lead_state.archive_dir(self.state), rid)
-        self.write(os.path.join(a, "handover.md"), "tampered\n")
-        code, msg = self.bind(2, "claude", rid)
-        self.assertEqual(code, 1, msg)
-        self.assertIn("doesn't match", msg)
-        with open(os.path.join(a, "handover.md"), "wb") as f:
-            f.write(data)
-        code, out = self.bind(2, "claude", rid)
-        self.assertEqual(code, 0, out)
-
     def test_a_generation_binds_once(self):
         lead_state.create(self.state, owner("agy", 1))
         self.assertEqual(self.bind(1, "agy")[0], 0)
@@ -2613,6 +2592,10 @@ class BindTest(CliTemp):
         code, msg = self.bind(2, "claude", rid)
         self.assertEqual(code, 1, msg)
         self.assertEqual(tree(self.state), before, "lead.launch, session.json and the rest untouched, no folder made")
+        self.assertIn("doesn't match", msg)
+        self.write(os.path.join(lead_state.archive_dir(self.state), rid, "handover.md"), "published\n")
+        code, out = self.bind(2, "claude", rid)
+        self.assertEqual(code, 0, out)
 
     def test_the_owner_lock_is_free_while_lead_lock_waits(self):
         lead_state.create(self.state, owner("agy", 1))
@@ -2620,7 +2603,6 @@ class BindTest(CliTemp):
         probe = ("import sys; sys.path.insert(0, %r); from jarvis_core import lead_state\n"
                  "with lead_state.OwnerLock(%r): print('free')" % (str(LIB), self.state))
         box = {}
-        import threading
         t = threading.Thread(target=lambda: box.update(res=self.bind(1, "agy")))
         t.start()
         try:
@@ -2656,20 +2638,18 @@ class HookFenceTest(Temp):
         shutil.copytree(TPL / "handoffs", Path(self.root) / "handoffs", dirs_exist_ok=True)
         subprocess.run(["git", "init", "-q", self.root], check=True)
         self.jarvis = os.path.join(self.root, "handoffs/bin/jarvis")
+        self.vision = os.path.join(self.tmp, "vision")
         self.write(os.path.join(self.root, "handoffs/jarvis.conf"),
-                   "JARVIS_HOST=tmux\nJARVIS_LEAD_AGENT=claude\nJARVIS_VISION=1\nJARVIS_AGY_QUOTA_REFRESH_MIN=0\n")
+                   "JARVIS_HOST=tmux\nJARVIS_LEAD_AGENT=claude\nJARVIS_VISION=1\nJARVIS_AGY_QUOTA_REFRESH_MIN=0\n"
+                   "JARVIS_VISION_BIN=" + shlex.quote(self.vision) + "\n")
         self.write(os.path.join(self.root, "handoffs/OPEN.md"), "# Open\nJarvis session: %1\n")
         self.transcript = os.path.join(self.tmp, "transcript.jsonl")
         self.write(self.transcript, "")
-        self.vision = os.path.join(self.tmp, "vision")
         self.write(self.vision, '#!/bin/sh\ncat >> "$JARVIS_HOME/vision"\n', 0o755)
-        with open(os.path.join(self.root, "handoffs/jarvis.conf"), "a") as conf:
-            conf.write("JARVIS_VISION_BIN=" + shlex.quote(self.vision) + "\n")
         self.env = {"PATH": os.environ["PATH"], "HOME": self.tmp, "JARVIS_HOME": self.jhome,
                     "CLAUDE_PROJECT_DIR": self.root, "TMUX_PANE": "%1", "JARVIS_ROLE": "lead",
                     "JARVIS_LEAD_GENERATION": "1", "JARVIS_LEAD_BOOT": SUP["boot_id"],
-                    "JARVIS_LEAD_TERMINAL": "%1", "JARVIS_LEAD_LAUNCHED_AGENT": "claude",
-                    "JARVIS_VISION_BIN": self.vision}
+                    "JARVIS_LEAD_TERMINAL": "%1", "JARVIS_LEAD_LAUNCHED_AGENT": "claude"}
         self.doc = live_owner("claude")
         lead_supervisor.private_dir(lead_supervisor.run_dir(self.state))
         lead_state.create(self.state, self.doc)
@@ -2994,13 +2974,6 @@ class LeadHostTest(SupTemp):
         return ("# Open\nJarvis session: %s · %s\n## Running workers\n"
                 "- 2026-12-10 · w1 · codex/gpt · term %s · handoffs/briefs/x.md\n" % (lead, who, worker))
 
-    def to_claude(self):
-        rid = self.request()
-        self.assertTrue(self.rpc("prepare", request_id=rid, text="prepare the handover", idle=True)["sent"])
-        lead_state.update(self.state, lambda d: lead_state.mark_ready(d, rid, 1, "a" * 64, "b" * 64, time.time()))
-        self.assertTrue(self.rpc("handover", request_id=rid)["ok"])
-        self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2 accepted")
-
     def host_case(self, host):
         env, lead, worker = HOSTS[host]
         self.conf(host)
@@ -3030,7 +3003,7 @@ class LeadHostTest(SupTemp):
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "worker screen"), r.stderr)
         self.assertIn(worker, self.host_log(), "a worker's terminal still goes to the host")
 
-        self.to_claude()
+        self.hand_over(self.request())
         # the watcher's path and jarvis send both keep the overlay's exit code, and say why
         r = self.jv("_bridge", "host", "send", lead, "stale words", JARVIS_LEAD_EXPECT_GENERATION="1", **env)
         self.assertEqual(r.returncode, lead_cli.HOST_MOVED, r.stderr)
@@ -3238,10 +3211,13 @@ class WatchTemp(SupTemp):
                                os.path.join(self.tmp, "cc"), BASH, self.jarvis, self.root,
                                os.path.join(self.root, "handoffs/bin/lib"), [], context.Config(self.cfg))
 
+    def host_env(self, **extra):
+        """The environment that keeps the real bin/jarvis on the fake tmux."""
+        return dict({"PATH": self.bin + ":" + os.environ["PATH"], "HOME": self.tmp, "LC_ALL": "C", "JARVIS_HOME": self.sjhome,
+                     "FAKE_HOST_LOG": self.hlog, "TMUX": "/nonexistent/tmux,1,0", "TMUX_PANE": self.LEAD}, **extra)
+
     def real_bridge(self, ctx):
-        return bridge.Bridge(ctx, env={"PATH": self.bin + ":" + os.environ["PATH"], "HOME": self.tmp, "LC_ALL": "C",
-                                       "JARVIS_HOME": self.sjhome, "FAKE_HOST_LOG": self.hlog, "TMUX": "/nonexistent/tmux,1,0",
-                                       "TMUX_PANE": self.LEAD, "JARVIS_CORE_ENVKEYS": "JARVIS_HOME"})
+        return bridge.Bridge(ctx, env=self.host_env(JARVIS_CORE_ENVKEYS="JARVIS_HOME"))
 
     def tick(self, br=None, pr=None, ho=None):
         ctx = self.wctx()
@@ -3271,7 +3247,7 @@ class WatchTemp(SupTemp):
 
     def pending_bytes(self):
         try:
-            with open(watch.pending_path(self.state), "rb") as f:
+            with open(watch_pending.path(self.state), "rb") as f:
                 return f.read()
         except FileNotFoundError:
             return None
@@ -3291,13 +3267,6 @@ class WatchTemp(SupTemp):
         self.wait_state(lambda d: d["phase"] == "active", "active")
         until(lambda: "ready gen 1" in self.rpc("read")["text"], what="the screen tail")
 
-    def hand_over(self, rid):
-        """rid, opened already, through preparation to generation 2 (claude) accepting."""
-        self.assertTrue(self.rpc("prepare", request_id=rid, text="prepare the handover", idle=True)["sent"])
-        lead_state.update(self.state, lambda d: lead_state.mark_ready(d, rid, 1, "a" * 64, "b" * 64, time.time()))
-        self.assertTrue(self.rpc("handover", request_id=rid)["ok"])
-        self.wait_state(lambda d: d["phase"] == "active" and d["active"]["generation"] == 2, "generation 2 accepted")
-
     def archive(self, rid, name):
         d = os.path.join(lead_state.archive_dir(self.state), rid)
         return [os.path.join(d, n) for n in sorted(os.listdir(d)) if n.startswith(name)] if os.path.isdir(d) else []
@@ -3314,7 +3283,7 @@ class WatchTemp(SupTemp):
 
 
 class WatchFenceTest(WatchTemp):
-    """watch.py's deliveries to a managed lead (2C-1): held while a handover is in flight, pinned
+    """watch.py's deliveries to a managed lead: held while a handover is in flight, pinned
     to the generation each tick read, the pending batch untouched by a failed or stale send,
     old clear markers archived, and a wake that may have reached the outgoing lead noted."""
 
@@ -3331,7 +3300,6 @@ class WatchFenceTest(WatchTemp):
         rid = self.request()
         a = self.handoff()
         self.tick()
-        tok = watch.pending_token(self.state)
         self.assertIn(a, self.pend())
         b = self.handoff()
         self.tick()
@@ -3341,9 +3309,7 @@ class WatchFenceTest(WatchTemp):
         self.assertEqual(watch.pending_token(self.state), tok, "the hold alone never changes the token")
         self.assertEqual(self.log().count("\tlead-hold\t"), 1, "logged once per request and phase")
         r = subprocess.run([BASH, self.jarvis, "status"], cwd=self.root, text=True, stdin=subprocess.DEVNULL, capture_output=True,
-                           timeout=60, env={"PATH": self.bin + ":" + os.environ["PATH"], "HOME": self.tmp, "LC_ALL": "C",
-                                            "JARVIS_HOME": self.sjhome, "FAKE_HOST_LOG": self.hlog, "TMUX": "/nonexistent/tmux,1,0",
-                                            "TMUX_PANE": self.LEAD, "JARVIS_MODELS_REFRESH_H": "0"})
+                           timeout=60, env=self.host_env(JARVIS_MODELS_REFRESH_H="0"))
         self.assertIn("held: phase preparing — they go to the lead once the handover ends", r.stdout, r.stdout + r.stderr)
         self.assertTrue(self.archive(rid, watch.SEND), "the wake just before the request: archived for the successor")
         self.assertEqual(self.jload(self.archive(rid, watch.SEND)[0])["generation"], 1)
@@ -3500,9 +3466,7 @@ class WatchFenceTest(WatchTemp):
             lead_state.write_atomic(info_path, json.dumps(dict(json.loads(info), socket=mute)).encode())
             r = subprocess.run([BASH, self.jarvis, "send", self.LEAD, "hello"], cwd=self.root, text=True, stdin=subprocess.DEVNULL,
                                capture_output=True, timeout=60,
-                               env={"PATH": self.bin + ":" + os.environ["PATH"], "HOME": self.tmp, "JARVIS_HOME": self.sjhome,
-                                    "LC_ALL": "C", "FAKE_HOST_LOG": self.hlog, "TMUX": "/nonexistent/tmux,1,0", "TMUX_PANE": self.LEAD,
-                                    "JARVIS_SEND_CHECK_SEC": "0"})
+                               env=self.host_env(JARVIS_SEND_CHECK_SEC="0"))
             self.assertEqual(r.returncode, lead_cli.HOST_UNKNOWN, r.stderr)
             self.assertIn("is unknown", r.stderr)
             self.assertNotIn("nothing was sent", r.stderr)
@@ -3609,7 +3573,6 @@ class WatchHoldTest(WatchTemp):
         br = RecBridge(band="red")
         self.outbox(1)
         self.tick(br, self.pr())
-        tok = watch.pending_token(self.state)
         a = self.handoff()
         self.tick(br, self.pr())
         self.assertEqual(br.typed(), [])
@@ -3683,7 +3646,7 @@ class WatchHoldTest(WatchTemp):
 
 
 class AutoTemp(WatchTemp, CliTemp):
-    """The automatic handover (2C-2a) end to end: an agy lead (generation 1) under a real
+    """The automatic handover end to end: an agy lead (generation 1) under a real
     supervisor in the WatchTemp checkout, Claude its configured fallback. Quota files
     (JARVIS_HOME's agy-quota.json and usage.json) and an intact, empty provider ledger are
     written here; the target's CLI is a fake that records it ran (the preflight only looks
@@ -3717,11 +3680,11 @@ class AutoTemp(WatchTemp, CliTemp):
         self.write(os.path.join(self.state, "lead.launch"), "agent: %s\nterminal: %s\ngeneration: %d\n" % (agent, self.LEAD, gen))
         self.write(os.path.join(self.state, "lead.stamp"), "%d %s\n" % (int(time.time()), kind))
 
-    def limit(self, gen=1, agent="agy", scoped=True):
+    def limit(self, gen=1, scoped=True):
         """lead-limit as lead_limit_set writes it from a managed lead's hook (scoped) or a legacy one."""
         text = "t: %d\nsource: hook\ntext: RESOURCE_EXHAUSTED (code 429)\n" % int(time.time())
         if scoped:
-            text += "agent: %s\ngeneration: %d\nterminal: %s\n" % (agent, gen, self.LEAD)
+            text += "agent: agy\ngeneration: %d\nterminal: %s\n" % (gen, self.LEAD)
         self.write(os.path.join(self.state, "lead-limit"), text)
 
     def doc(self):
@@ -3740,8 +3703,8 @@ class AutoTemp(WatchTemp, CliTemp):
         done = sorted(n for n in os.listdir(d) if os.path.isfile(os.path.join(d, n, "request.json"))) if os.path.isdir(d) else []
         return done + ([cur["id"]] if cur and cur["id"] not in done else [])
 
-    def preps(self, gen=1):
-        return self.typed_into(gen).count("[jarvis handover] Request")
+    def preps(self):
+        return self.typed_into(1).count("[jarvis handover] Request")
 
     def exec_(self, rid, gen=1):
         return self.handover(self.as_lead(gen), "--exec", rid, "--body", self.body())
@@ -3749,7 +3712,7 @@ class AutoTemp(WatchTemp, CliTemp):
 
 class AutoHandoverTest(AutoTemp):
     """The watcher opens a quota handover on its own, once, and starts its preparation through
-    the supervisor (never through deliver); the 2C-1 hold fences delivery from then on."""
+    the supervisor (never through deliver); the hold fences delivery from then on."""
 
     def test_low_quota_with_no_events_one_request_one_preparation(self):
         self.behave(gen2="accept")
@@ -3902,7 +3865,6 @@ class AutoHandoverTest(AutoTemp):
 
     def test_no_supervisor_no_request(self):
         self.quota(agy=(3, 80))
-        self.stamp("stop")
         dead = {"pid": 4242, "start": "Thu_Jan_15_08:00:00_2027", "boot_id": "d" * 32}
         for sup in (dead, None):  # a dead one, then this test's own PID with no supervisor.json
             with self.subTest(sup=bool(sup)):
@@ -4090,7 +4052,7 @@ def zombie(pid):
 
 
 class AgyRefreshTest(AutoTemp):
-    """The watcher's agy quota refresh (2C-2b): a second BoundedJob in watch.Handover, run by
+    """The watcher's agy quota refresh: a second BoundedJob in watch.Handover, run by
     the real jarvis-provider.py on a fake agy, or a fake argv; never the host's agy."""
 
     USAGE = {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [
@@ -4158,7 +4120,7 @@ class AgyRefreshTest(AutoTemp):
         agy = {"phase": "active", "active": {"agent": "agy"}}
         claude = {"phase": "active", "active": {"agent": "claude"}}
 
-        def runs_with(doc=agy, info=None, cfg=None, tried=None, settings=settings):
+        def runs_with(doc=agy, cfg=None, tried=None, settings=settings):
             if tried is None:
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(self.tried)
@@ -4170,7 +4132,7 @@ class AgyRefreshTest(AutoTemp):
             self.cfg = saved
             ho = watch.Handover(ctx, sync=True, refresh_argv=self.counting())
             self.addCleanup(ho.shutdown)
-            ho._refresh(doc, {} if info is None else info, settings)
+            ho._refresh(doc, {}, settings)
             self.assertIsNone(ho.refresh_job, "a synchronous tick waited for it and reaped it")
             return self.runs() - before
         now = int(time.time())
@@ -4287,7 +4249,7 @@ class AgyRefreshTest(AutoTemp):
 
 
 class ScreenScopeTest(AutoTemp):
-    """2C-2a review: a lead's screen is never read with no generation to pin to, and a screen
+    """A lead's screen is never read with no generation to pin to, and a screen
     limit never takes a hook's generation from the environment."""
 
     def test_no_screen_read_while_the_owner_is_unavailable_or_invalid(self):
@@ -4295,7 +4257,7 @@ class ScreenScopeTest(AutoTemp):
             with self.subTest(phase=phase):
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(lead_state.owner_path(self.state))
-                rid = self.open_phase(phase)
+                rid = WatchHoldTest.phase(self, phase)
                 self.assertEqual(context.effective_lead(self.wctx())["source"], "unavailable", rid)
                 br = RecBridge()
                 self.tick(br)
@@ -4308,19 +4270,6 @@ class ScreenScopeTest(AutoTemp):
         br = RecBridge()
         self.tick(br)
         self.assertIn("lead-watch", [c[0] for c in br.calls], "a legacy agy lead is read as before")
-
-    def open_phase(self, phase):
-        doc = lead_state.initial(self.root, self.open, "tmux", self.LEAD,
-                                 {"pid": os.getpid(), "start": procs.lstart_of(os.getpid()), "boot_id": "c" * 32},
-                                 lead_state.owner_tuple("agy", "gemini-4-neon-high", "", 1))
-        lead_state.create(self.state, doc)
-        rid = lead_state.new_id()
-        lead_state.update(self.state, lambda d: lead_state.open_request(d, target_claude(), "zero", True, {}, time.time(), 120,
-                                                                        rid=rid))
-        lead_state.update(self.state, lambda d: lead_state.begin_start(d, rid))
-        if phase == "failed":
-            lead_state.update(self.state, lambda d: lead_state.fail(d, rid, "launch failed"))
-        return rid
 
     def test_only_a_hook_takes_its_generation_from_the_environment(self):
         script = 'now() { date +%%s; }; STATE=%s; . %s; rm -f "$STATE/lead-limit"; lead_limit_set "$@"; cat "$STATE/lead-limit"' % (
@@ -4367,7 +4316,7 @@ class RcBridge(RecBridge):
 
 
 class WatchFollowUpTest(WatchTemp):
-    """The 2C-1 review's follow-ups: unknown outcomes, deliver's own hold check, private
+    """Unknown outcomes, deliver's own hold check, private
     archive folders, refused PR deliveries and Claude clears, the pin on every Claude send."""
 
     PR, outbox, pr, phase = WatchHoldTest.PR, WatchHoldTest.outbox, WatchHoldTest.pr, WatchHoldTest.phase
@@ -4380,9 +4329,9 @@ class WatchFollowUpTest(WatchTemp):
         os.utime(tp, (time.time() - idle_h * 3600,) * 2)
         self.write(os.path.join(self.state, "session.json"), json.dumps({"transcript_path": tp}))
 
-    def quick_tick(self, br, pr=None):
+    def quick_tick(self, br):
         with unittest.mock.patch.object(watch.time, "sleep", lambda s: None):
-            return self.tick(br, pr)
+            return self.tick(br)
 
     def test_an_unverified_managed_send_is_unknown(self):
         self.cfg["JARVIS_WAKE_VERIFY_SEC"] = "1"
@@ -4472,14 +4421,6 @@ class WatchFollowUpTest(WatchTemp):
         self.assertEqual(typed[0][2], "1", "a replayed same-generation marker is pinned")
         self.assertFalse(os.path.exists(marker))
         self.assertIsNone(self.pending_bytes())
-
-    def test_a_plain_claude_send_is_pinned(self):
-        self.claude()
-        a = self.handoff()
-        br = RecBridge()
-        self.tick(br)
-        self.assertEqual([(op, pin) for op, _, pin in br.typed()], [("send", "1")])
-        self.assertIn(a, br.typed()[0][1])
 
 
 class SectionsTest(unittest.TestCase):

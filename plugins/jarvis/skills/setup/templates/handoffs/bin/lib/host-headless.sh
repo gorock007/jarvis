@@ -69,15 +69,15 @@ hl_settings() { # an authorized Fable launch (FABLE_LIFT=1): its allowlist as th
 
 # ---------------------------------------------------------------- the launch, in two stages
 
-# Prepared, not started: a detached supervisor waits for activate (it gives up after 10 s)
-# and nothing has run a model. Prints prepare's JSON: run, invocation, generation, session
-# (Claude's allocated id), supervisor_pid/start, scratch, log, command.
 hl_perms() { # the arguments that carry JARVIS_WORKER_PERMISSIONS to the helper, in HL_PERMS
   local p
   p=$(worker_perms) || return 1
   HL_PERMS=("--permissions=$p" "--deny=$JARVIS_WORKER_DENY")
 }
 
+# Prepared, not started: a detached supervisor waits for activate (it gives up after 10 s)
+# and nothing has run a model. Prints prepare's JSON: run, invocation, generation, session
+# (Claude's allocated id), supervisor_pid/start, scratch, log, command.
 headless_prepare() { # $1 agent, $2 model, $3 effort, $4 prompt, $5 brief, then attachments
   local agent=$1 model=$2 effort=$3 prompt=$4 brief=$5 a s
   shift 5
@@ -114,13 +114,6 @@ headless_list() { # the open runs (exited ones too, until closed), then the live
   local out
   out=$(hl list 2>/dev/null) && [ "$(hl_val "$out" .ok)" = true ] || return 1
   printf '%s' "$out" | jq -r '.runs[].run, .jobs[].job'
-}
-
-headless_titles() { # "<id>\t<slug> · <agent>/<model> · <phase>": no prompt, no session id
-  local out
-  out=$(hl list 2>/dev/null) && [ "$(hl_val "$out" .ok)" = true ] || return 1
-  printf '%s' "$out" | jq -r '(.runs[] | "\(.run)\t\(.brief | sub(".*/"; "") | sub("\\.md$"; "")) · \(.agent)/\(.model // "default") · invocation \(.invocation) \(.phase)"),
-    (.jobs[] | "\(.job)\t\(.name) · job")'
 }
 
 headless_read() { # $1 run, $2 lines: the bottom of its rendered log (invocation boundaries and exits in it)
@@ -189,16 +182,6 @@ headless_procs() { # $1 = run: "<pid> <start> <role>" for each of its live owned
     (.supervisor | select(.alive == true) | "\(.pid) \(.start) supervisor"),
     (.descendants[]? | "\(.pid) \(.start) descendant")' 2>/dev/null
 }
-
-headless_budget_clock() { # $1 = run, $2 = its describe JSON (optional): whole seconds its CLIs have run, over every invocation
-  local d=${2:-} t
-  [ -n "$d" ] || d=$(headless_status "$1") || return 1
-  t=$(hl_val "$d" .active_sec_total)
-  [ -n "$t" ] || return 1
-  printf '%s' "${t%%.*}"
-}
-
-headless_job_stop() { hl job-stop "--job=$1" "--grace=$JARVIS_STOP_GRACE" "--reap=$JARVIS_REAP" 2>/dev/null; } # $1 job → its JSON
 
 # ---------------------------------------------------------------- the cap index
 

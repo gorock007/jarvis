@@ -227,8 +227,8 @@ def keys(value, expected):
     require(isinstance(value, dict) and set(value) == set(expected), "unknown or missing object keys")
 
 
-def line(value, limit, empty=False):
-    require(isinstance(value, str) and (empty or bool(value.strip())) and len(value) <= limit
+def line(value, limit):
+    require(isinstance(value, str) and bool(value.strip()) and len(value) <= limit
             and not any(ord(c) < 32 or ord(c) == 127 or c in "\u2028\u2029" for c in value), "invalid or overlong single-line string")
     require(scrub(value) == value, "sensitive output refused")
 
@@ -561,7 +561,6 @@ class Lessons:
             if not selected and pack(trial) > BUNDLE_CAP:  # or it would hold up the queue for good
                 sources[handoff["id"]] = {**sources[handoff["id"]], "text": clip(sources[handoff["id"]]["text"], NEW_CAP)}
             if pack(trial) > BUNDLE_CAP:
-                deferred_groups.update(group)
                 # Keep oldest-first processing; later handoffs wait too.
                 break
             included = trial
@@ -699,9 +698,6 @@ class Lessons:
         atomic(self.root, directory + "/manifest.json", dump(manifest) + "\n")
         atomic(self.root, directory + "/response.json", dump(response) + "\n")
         atomic(self.root, directory + "/LESSONS.md", rendered)
-        diff = "".join(difflib.unified_diff((bundle["current_lessons"] or "").splitlines(True), rendered.splitlines(True),
-                                            fromfile="accepted/LESSONS.md", tofile="proposed/LESSONS.md"))
-        atomic(self.root, directory + "/changes.diff", diff)
         print(dump({"proposal": ident, "path": directory, "next_id": "L%06d" % next_number, **manifest["run"]}))
 
     def proposal_id(self, ident):

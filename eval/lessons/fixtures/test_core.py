@@ -25,8 +25,6 @@ class CoreTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory(prefix="case-", dir=SCRATCH)
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
-        for directory in ("handoffs/merged", "handoffs/bin", "handoffs/log", "handoffs/.jev", "handoffs/.jarvis", "src"):
-            (self.root / directory).mkdir(parents=True, exist_ok=True)
         subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
         self.write("src/file.py", "original\n")
         self.write("AGENTS.md", "policy must stay unchanged\n")

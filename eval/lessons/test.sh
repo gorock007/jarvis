@@ -36,8 +36,7 @@ def repository(name):
     runner.write_text('#!/bin/sh\n[ "$1" = band ] || exit 9\necho green\n')
     runner.chmod(0o700)
     calls = root / "calls.jsonl"
-    env = {**os.environ, "LESSONS_TEST_REPO": str(root), "LESSONS_FAKE_CALLS": str(calls),
-           "LESSONS_FAKE_MODE": "valid", "LESSONS_FAKE_BAND": "green"}
+    env = {**os.environ, "LESSONS_TEST_REPO": str(root), "LESSONS_FAKE_CALLS": str(calls)}
     return root, env
 
 

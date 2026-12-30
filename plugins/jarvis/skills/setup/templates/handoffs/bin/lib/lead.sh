@@ -4,8 +4,7 @@
 
 # JARVIS_LEAD_AGENT picks it: claude (the default: the user opens Claude Code, nothing
 # here applies; or `jarvis lead` runs it managed), or agy, codex or opencode, which the user
-# starts with `jarvis lead`. A non-Claude Jarvis is no Claude session: lead_n is what it adds
-# to this checkout's Claude count. Anything else is a typo: counted as Claude, and jarvis
+# starts with `jarvis lead`. Anything else is a typo: counted as Claude, and jarvis
 # lead refuses it. agy and claude run managed: under the supervisor (lead_supervisor.py),
 # which can hand the lead from one to the other in the same terminal; lead-owner.json then
 # says which runs now, and lead_agent, lead_model and lead_effort answer with that (the
@@ -87,7 +86,6 @@ lead_agent() { # the effective lead (none: a failed handover left no lead), else
 }
 lead_managed() { case "${1:-$(lead_agent)}" in agy|claude) return 0 ;; esac; return 1; } # $1 = agent: runs under the supervisor
 lead_is_claude() { [ "$(lead_agent)" = claude ]; }
-lead_n() { if lead_is_claude; then echo 1; else echo 0; fi; }
 
 lead_attr() { # $1 = field, $2 = agent (default: the configured one): that row's value
   local f=$1 a=${2:-$(lead_agent)} v
@@ -162,11 +160,6 @@ lead_asks() {
   esac
 }
 
-lead_who() { # OPEN.md's count of this checkout's Claude sessions, in words
-  if lead_is_claude; then printf 'Jarvis + %s running Claude worker(s)' "$(( $(claude_sessions) - 1 ))"
-  else printf '%s running Claude worker(s) (Jarvis runs on %s)' "$(claude_sessions)" "$(lead_agent)"; fi
-}
-
 # ---------------------------------------------------------------- its state (handoffs/.jarvis, ignored)
 #   lead.launch  agent, terminal, generation: what jarvis lead last started. Its hooks name
 #                the agent and generation, and a callback that doesn't match is dropped.
@@ -220,8 +213,8 @@ lead_unlock() { rmdir "$STATE/lead.lock" 2>/dev/null; return 0; }
 
 # A managed lead's limit names its agent, generation and terminal ($3-$5, else, for a hook
 # only, its own JARVIS_LEAD_GENERATION, JARVIS_LEAD_LAUNCHED_AGENT and JARVIS_LEAD_TERMINAL):
-# only such a record can make a handover an emergency. A legacy lead's has none of them, as
-# before, and a screen read scopes only to what the watcher pinned it to.
+# only such a record can make a handover an emergency. A legacy lead's has none of them,
+# and a screen read scopes only to what the watcher pinned it to.
 lead_limit_set() { # $1 = screen | hook, $2 = what showed it, [$3 generation, $4 agent, $5 terminal]; kept until it clears, the first one wins
   local tmp gen=${3:-} a=${4:-} term=${5:-}
   if [ "$1" = hook ]; then

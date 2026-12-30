@@ -57,7 +57,7 @@ class Busy(Exception):
 
 
 class Conflict(Exception):
-    """The state moved on since the caller read it (revision, phase, request or generation)."""
+    """The state moved on since the caller read it (revision, phase or request)."""
 
 
 # ---------------------------------------------------------------- validation
@@ -150,8 +150,8 @@ def validate(doc):
     _need(_str(doc["host"]), "host %r" % doc["host"])
     _need(_str(doc["terminal"]), "terminal %r" % doc["terminal"])
     sup = doc["supervisor"]
-    _need(_opt(sup, lambda s: isinstance(s, dict) and _int(s.get("pid"), 1) and isinstance(s.get("start"), str)
-               and _str(s.get("boot_id"), _HEX32)), "supervisor")
+    if sup is not None:
+        valid_supervisor(sup)
     phase = doc["phase"]
     _need(phase in PHASES, "phase %r" % phase)
     _need(_opt(doc["last_attempt_at"], _num), "last_attempt_at")
@@ -325,9 +325,9 @@ class OwnerLock:
         return False
 
 
-def update(state, change, revision=None, phase=None, request_id=None, generation=None):
+def update(state, change, revision=None, phase=None, request_id=None):
     """Under the lock: reread, check that the state is still the one the caller decided on
-    (revision, phase, request id, active or source generation, each when given), apply
+    (revision, phase, request id, each when given), apply
     change(doc) -> new doc (a pure transition below), bump the revision and save. Returns the
     saved doc; Conflict when the state moved on, Busy when another writer holds the lock."""
     with OwnerLock(state):
@@ -341,10 +341,6 @@ def update(state, change, revision=None, phase=None, request_id=None, generation
         req = doc["request"]
         if request_id is not None and (req is None or req["id"] != request_id):
             raise Conflict("request %s is not current" % request_id)
-        if generation is not None:
-            owner = doc["active"] or (req or {}).get("source") or {}
-            if owner.get("generation") != generation:
-                raise Conflict("generation %s is not current" % generation)
         new = change(copy.deepcopy(doc))
         new["revision"] = doc["revision"] + 1
         save(state, new)
@@ -407,8 +403,6 @@ def open_request(doc, target, reason, emergency, settings, now, grace_sec, sourc
     doc = copy.deepcopy(doc)
     if doc["phase"] != "active" or doc["request"] is not None:
         raise Conflict("a transition is already in flight (phase %s)" % doc["phase"])
-    if reason not in REASONS:
-        raise StateError("reason %r" % reason)
     src = dict(doc["active"], terminal=doc["terminal"])
     tgt = valid_tuple({"agent": target["agent"], "model": target["model"], "effort": target.get("effort", ""),
                        "generation": None, "native_session": None}, generation=False)
@@ -560,7 +554,7 @@ def retry(doc, rid, now, grace_sec, rid_new=None):
     return validate(doc), closed
 
 
-# ---------------------------------------------------------------- supervisor transitions (2B)
+# ---------------------------------------------------------------- supervisor transitions
 
 def valid_supervisor(sup):
     _need(isinstance(sup, dict) and _int(sup.get("pid"), 1) and isinstance(sup.get("start"), str)
@@ -652,20 +646,11 @@ def effective_owner(state, primary):
         req = doc["request"]
         return {"source": "unavailable", "agent": None, "model": None, "effort": None, "generation": None,
                 "phase": doc["phase"], "deliver": False,
-                "reason": "handover %s %s" % (req["id"], doc["phase"]) if req else doc["phase"],
-                "supervised": doc["supervisor"] is not None, "target": req["target"]["agent"] if req else None}
+                "reason": "handover %s %s" % (req["id"], doc["phase"]),
+                "supervised": doc["supervisor"] is not None, "target": req["target"]["agent"]}
     return {"source": "runtime", "agent": act["agent"], "model": act["model"], "effort": act["effort"],
             "generation": act["generation"], "phase": doc["phase"], "deliver": doc["phase"] == "active",
             "reason": "phase " + doc["phase"], "supervised": doc["supervisor"] is not None}
-
-
-def bash_fields(eff):
-    """agent, model and effort NUL-separated, for bash to read without sourcing anything."""
-    return b"\0".join(textify(eff.get(k)) for k in ("agent", "model", "effort")) + b"\0"
-
-
-def textify(v):
-    return ("" if v is None else str(v)).encode("utf-8")
 
 
 def supported_scope(ctx):

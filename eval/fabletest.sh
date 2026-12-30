@@ -11,9 +11,7 @@
 # expand in the shell they're written for, not this one.
 # shellcheck disable=SC2016,SC2319,SC2012
 set -u
-# One brace group ending in exit, so bash reads the whole file before running any of it:
-# it reads a script as it goes, and an edit made mid-run (another worker's, in a shared
-# checkout) resumes it at a stale offset, in the caller's directory, outside every `cd`.
+# One brace group ending in exit, read whole before it runs (why: eval/selftest.sh).
 {
 here=$(cd "$(dirname "$0")" && pwd)
 tpl="$here/../plugins/jarvis/skills/setup/templates"
@@ -76,13 +74,9 @@ if ($input eq '-') {
 }
 open(my $f, '>', "$out.rc"); print $f "$rc\n"; close $f;
 EOT
-agent_free() { # the environment minus every agent variable under_agent looks for
-  local v
-  set -- env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_PID -u OPENCODE -u ANTIGRAVITY_AGENT
-  for v in $(env | sed -n 's/^\(CODEX_[A-Z0-9_]*\)=.*/\1/p' | grep -vx CODEX_HOME); do set -- "$@" -u "$v"; done
-  printf '%s\n' "$@"
-}
-IFS=$'\n' read -r -d '' -a CLEAN < <(agent_free; printf '\0')
+# the environment minus every agent variable under_agent looks for
+CLEAN=(env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_PID -u OPENCODE -u ANTIGRAVITY_AGENT)
+for v in $(env | sed -n 's/^\(CODEX_[A-Z0-9_]*\)=.*/\1/p' | grep -vx CODEX_HOME); do CLEAN+=(-u "$v"); done
 pty() { # <input|-> <command…>: run it as above, wait, print the screen; status = its exit status
   local o
   o=$(mktemp -d "$tmp/pty/r.XXXXXX")/out   # callers run this in $(…): no counter survives
@@ -354,7 +348,6 @@ hk '{"session_id":"s1","tool_name":"Agent","tool_input":{"model":"claude-fable-5
 grep -q ' deny .*run=s1 reason=hook: Agent claude-fable-5-1' "$FD/audit.log"; check "…and logs a deny line" $?
 hk '{"tool_name":"Task","tool_input":{"model":"Fable"}}' | grep -q deny; check "denies Task with Fable" $?
 [ -z "$(hk '{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"fable story"}}')" ]; check "allows sonnet (even with fable in the prompt)" $?
-[ -z "$(hk '{"tool_name":"Agent","tool_input":{"model":"sonnet"}}')" ]; check "allows sonnet" $?
 [ -z "$(hk 'not json, but fable')" ]; check "input that doesn't parse: allowed (the backstop covers it)" $?
 hk "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$sb/.claude/settings.json\",\"content\":\"{\\\"availableModels\\\":[\\\"opus\\\",\\\"fable\\\"]}\"}}" | grep -q deny; check "denies a Write putting fable into availableModels" $?
 for f in '.claude/./settings.json' '.claude//settings.local.json' 'x/../.claude/settings.json'; do

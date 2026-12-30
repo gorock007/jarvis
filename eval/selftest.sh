@@ -424,8 +424,7 @@ if want "merge filename safety"; then
 fi
 
 # A helper of bin/jarvis, run on its own from the template's source: the OpenCode plugin's
-# URL in a launch line (a checkout path with a space, # ? and %). Which handoffs count for a
-# run's brief (handoff_since) is the core's now: eval/core_py_test.py's WatchHandoffTest.
+# URL in a launch line (a checkout path with a space, # ? and %).
 if want "launch URL"; then
   echo "launch URL"
   fn() { awk -v n="$1" 'index($0, n "() {") == 1 {p=1; one = /\}( *#.*)?$/} p {print} p && (one || /^}$/) {exit}' "$jbin" "${jbin%/*}/lib"/*.sh; }  # a function of the script or its lib/, whole
@@ -605,7 +604,7 @@ suite "what the shell suites share (eval/groupstest.sh)" groupstest.sh groups   
 suite "bin/jarvis team mode (eval/selftest-team.sh)" selftest-team.sh team                        # [10]
 suite "rex host (fake rex) (eval/selftest-rex.sh)" selftest-rex.sh rex                            # [5]
 suite "jarvis usage (eval/usagetest.sh)" usagetest.sh usage                                       # [5]
-suite "ultron host (eval/selftest-ultron.sh)" selftest-ultron.sh ultron                           # [needs ultron]
+suite "ultron host (eval/selftest-ultron.sh)" selftest-ultron.sh ultron                           # [needs ultron for the live part]
 children_until 0
 
 # Keep setup's no-prompt surface equal to the security-reviewed command set.

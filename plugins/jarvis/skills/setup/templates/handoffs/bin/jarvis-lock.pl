@@ -324,6 +324,7 @@ sub cmd_run {
 # ---------------------------------------------------------------- resources
 
 sub cmd_resources {
+  require JSON::PP;
   my $json = grep { $_ eq '--json' } @_;
   my (%keys, @entries);
   if (opendir(my $d, $DIR)) { @entries = readdir $d; closedir $d }
@@ -343,12 +344,12 @@ sub cmd_resources {
       my $held = flock($fh, LOCK_EX | LOCK_NB) ? 0 : 1;
       close $fh;
       my $r = read_rec($f);
-      my %s = (slot => $n + 0, held => $held ? JSON_true() : JSON_false());
+      my %s = (slot => $n + 0, held => $held ? JSON::PP::true() : JSON::PP::false());
       if ($held && $r->{pid}) {
         %s = (%s, pid => $r->{pid} + 0, term => $r->{term} // '', session => $r->{session} // '', cmd => $r->{cmd} // '',
           cwd => $r->{cwd} // '', age_sec => ($r->{start} // '') =~ /^\d+$/ ? time - $r->{start} : undef);
       }
-      $s{stale} = JSON_true() if !$held && $r->{pid};
+      $s{stale} = JSON::PP::true() if !$held && $r->{pid};
       push @slots, \%s;
     }
     my @q = live_tickets("$DIR/$key.q", undef, 0);
@@ -363,7 +364,6 @@ sub cmd_resources {
   }
 
   if ($json) {
-    require JSON::PP;
     print JSON::PP->new->canonical->pretty->encode(\@out);
     return;
   }
@@ -383,9 +383,6 @@ sub cmd_resources {
       . ' · ' . $k->{passes} . ' stored pass' . ($k->{passes} == 1 ? '' : 'es') . "\n";
   }
 }
-
-sub JSON_true { require JSON::PP; JSON::PP::true() }
-sub JSON_false { require JSON::PP; JSON::PP::false() }
 
 # ---------------------------------------------------------------- main
 

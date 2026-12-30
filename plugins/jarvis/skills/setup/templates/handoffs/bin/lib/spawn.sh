@@ -15,7 +15,7 @@ codex_trust() {
 }
 
 cmd_spawn() {
-  local brief="" after="" force=0 atts="" worker model effort tier canon prompt perms name b b_full agy_red ifs
+  local brief="" after="" force=0 atts="" worker model effort canon prompt perms name b b_full agy_red ifs
   while [ $# -gt 0 ]; do
     case "$1" in
       --after) [ $# -ge 2 ] || die "--after needs the partial handoff (nothing spawned)"; after=$2; shift 2 ;;
@@ -32,7 +32,6 @@ cmd_spawn() {
   esac
   [ -f "$brief" ] || die "usage: jarvis spawn <handoffs/briefs/file.md> [--after <partial handoff>] [--attach <file>]... [--force]"
   have jq || die "jq is needed to read the spawn result"
-  need_host
 
   worker=$(field worker "$brief" | awk '{print $1}')
   model=$(field model "$brief" | awk '{print $1}')
@@ -56,7 +55,6 @@ cmd_spawn() {
   # worker whose model names fable goes through every Fable check
   canon=$(model_canon "$worker" "$model") || fable_refuse "$brief" - "spawn: model '$model' can't be resolved" "$(model_refusal "$model")"
   fable_preflight "$brief" -
-  case "$canon" in fable) tier=top ;; opus) tier=workhorse ;; *) tier=other ;; esac
 
   b_full=$(band)
   b=${b_full%%$TAB*}
@@ -74,7 +72,7 @@ cmd_spawn() {
   fi
 
   if [ "$worker" = claude ] && [ $force = 0 ]; then
-    [ "$b" = red ] && [ "$tier" != other ] && die "band is red: new $tier-tier work requires another route. Edit the header, or --force. $(provider_availability "$worker" "$model"). $(provider_availability codex gpt-6.3-astra)"
+    [ "$b" = red ] && [ "$canon" = opus ] && die "band is red: new workhorse-tier work requires another route. Edit the header, or --force. $(provider_availability "$worker" "$model"). $(provider_availability codex gpt-6.3-astra)"
   fi
 
   if [ "$worker" = agy ]; then
@@ -167,8 +165,7 @@ spawn_overlap() { # $1 = brief
   running=$(overlap_running)
   [ -n "$running" ] || return 0
   d=${JARVIS_LIB%/lib}
-  if ! have python3; then why="no python3 on PATH"
-  elif [ ! -f "$d/jarvis-scope.py" ]; then why="no $BIN/jarvis-scope.py (re-run jarvis:setup)"
+  if [ ! -f "$d/jarvis-scope.py" ]; then why="no $BIN/jarvis-scope.py (re-run jarvis:setup)"
   else
     out=$(printf '%s\n' "$running" | python3 -I "$d/jarvis-scope.py" overlap "$ROOTP" "$1") || rc=$?
     case "$rc" in

@@ -1,9 +1,9 @@
-"""The two lock kinds the bash modules use, honoured exactly per file, since an old bash
-watcher can run beside a new Python command during an upgrade:
+"""Two lock kinds, honoured exactly per file: an old bash watcher can run beside a new Python
+command during an upgrade.
 
   MkdirLock  a directory as a lease: watch.pending.lock (30 s stale, checked after 50 tries
-             0.1 s apart, as pending_lock), models.lock (stale past 2 minutes, checked on every
-             try, 50 tries 0.2 s apart, as models_lock)
+             0.1 s apart), models.lock (stale past 2 minutes, checked on every
+             try, 50 tries 0.2 s apart)
   FlockFile  a kernel flock(2) on a lock file: run-locks/<run>.write-lock, the lock perl's
              flock takes in RUN_SET_PL. fcntl.flock, never fcntl.lockf: on Linux POSIX record
              locks and flock(2) locks never see each other, so a lockf writer would race perl.
@@ -28,7 +28,7 @@ class MkdirLock:
         self.tries = tries
         self.interval = interval
         self.stale_each_try = stale_each_try
-        self.stale_strict = stale_strict  # find -mmin +2 is "older than", pending_lock's -ge 30 is "at least"
+        self.stale_strict = stale_strict  # models.lock: "older than"; watch.pending.lock: "at least"
         self.held = False
 
     @classmethod
@@ -83,14 +83,6 @@ class MkdirLock:
                 os.rmdir(self.path)
             self.held = False
 
-    def __enter__(self):
-        if not self.acquire():
-            raise TimeoutError("%s is held" % self.path)
-        return self
-
-    def __exit__(self, *exc):
-        self.release()
-        return False
 
 
 class FlockFile:

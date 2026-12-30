@@ -148,17 +148,10 @@ workers have no such folder, so they stop their own processes by PID, as
 `AGENTS.md` asks.
 
 **Can I run Jarvis without Superset, Araniko or tmux?**
-Yes, with the built-in `headless` host (the default when none of those terminal
-hosts is active, or set `JARVIS_HOST=headless`). It needs `python3`, `perl` and
-`jq` on `PATH` and runs `claude`, `codex`, `opencode` and `agy` workers as
-supervised background processes (`hl-…` runs) whose conversations can be
-resumed with `jarvis send` once a turn exits (sending while busy is refused).
-The tradeoff: Jarvis runs in your plain terminal or ADE (`Jarvis session:
-external`), so nothing wakes or idle-clears it automatically. Start the
-background watcher with `handoffs/bin/jarvis watch --start` (stop it with
-`handoffs/bin/jarvis watch --stop`), read queued alerts in
-`handoffs/bin/jarvis status`, and clear a handled batch with
-`handoffs/bin/jarvis watch --ack <token>`. See
+Yes, with the built-in `headless` host, the default when none of those terminal
+hosts is active (or set `JARVIS_HOST=headless`). It needs `python3`, `perl` and
+`jq` on `PATH`. The tradeoff: Jarvis runs in your plain terminal or ADE, so
+nothing wakes or idle-clears it automatically. See
 [Start Jarvis](hosts.md#start-jarvis) and
 [Headless workers](lifecycle.md#headless-workers).
 

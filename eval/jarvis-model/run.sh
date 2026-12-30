@@ -2,7 +2,7 @@
 # Offline evaluation: which model should Jarvis itself run on?
 #
 #   eval/jarvis-model/run.sh [options]
-#     --configs LIST   name:model:effort,… (default: the three candidates below)
+#     --configs LIST   name:model:effort,… (default: Opus 5.5 at high and xhigh)
 #     --tasks LIST     routing,review (default: both)
 #     --limit N        first N fixtures per task (default: all — 40 routing, 8 review)
 #     --only REGEX     fixtures whose name matches
@@ -17,8 +17,7 @@
 # effort differ. Raw JSON (result text, total_cost_usd, usage, duration_ms)
 # lands in the results dir; score it with score.py.
 #
-# This spends real usage. Fable at high on all 48 fixtures is most of it; see
-# README.md for the estimate before running without --limit.
+# This spends real usage: see README.md for the estimate before running without --limit.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)

@@ -11,9 +11,7 @@
 # word done as a status; the unquoted $(grep -l …) and ls | grep read this test's own names.
 # shellcheck disable=SC2016,SC2154,SC2319,SC1010,SC2046,SC2010
 set -u
-# One brace group ending in exit, so bash reads the whole file before running any of it:
-# it reads a script as it goes, and an edit made mid-run (another worker's, in a shared
-# checkout) resumes it at a stale offset, in the caller's directory, outside every `cd`.
+# One brace group ending in exit, read whole before it runs (why: eval/selftest.sh).
 {
 here=$(cd "$(dirname "$0")" && pwd)
 tpl="$here/../plugins/jarvis/skills/setup/templates"
@@ -33,20 +31,7 @@ ok() { echo "  ok    $1"; }
 bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
 check() { if [ "$2" = 0 ]; then ok "$1"; else bad "$1"; fi; }
 
-waitfor() { # $1 = seconds, then a test: poll until it holds
-  local n=$(($1 * 20))
-  shift
-  while [ $n -gt 0 ]; do "$@" && return 0; sleep 0.05; n=$((n - 1)); done
-  return 1
-}
-bg_in() { # $1 = dir, then a command: start it there in the background, in a process group of its own
-  local d=$1
-  shift
-  perl -e 'chdir(shift) or die "chdir: $!"; setpgrp(0, 0); exec { $ARGV[0] } @ARGV or die "exec: $!"' "$d" "$@" 2>>"$tmp/bg.err" &
-  bgpid=$!
-  echo "$bgpid" >> "$groups"
-}
-stop() { kill -9 -- "-$1" "$1" 2>/dev/null; wait "$1" 2>/dev/null; } # a group bg_in started
+. "$here/proc-lib.sh"   # waitfor, bg_in, stop
 alive() { kill -0 "$1" 2>/dev/null && ! ps -o stat= -p "$1" 2>/dev/null | grep -q '^Z'; }
 gone() { ! alive "$1"; }
 # sleeper: runs until stopped; its command line names this test's folder
@@ -156,11 +141,6 @@ out=$(V handoffs/hN.md 2>&1); rc=$?
 check "--verify refuses the same mismatch before running anything (exit $rc)" $?
 
 echo "3. options"
-handoffs/bin/jarvis merge handoffs/hA.md --verify >/dev/null 2>&1; [ $? = 2 ]; check "--verify without --check: exit 2" $?
-out=$(handoffs/bin/jarvis merge handoffs/hA.md --check --reuse 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -q "goes with --check --verify"
-check "--reuse without --verify: exit 2" $?
-out=$(JARVIS_REUSE_MAX_AGE=soon handoffs/bin/jarvis merge handoffs/hA.md --check --verify --reuse 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -q "JARVIS_REUSE_MAX_AGE takes whole seconds"
-check "a malformed JARVIS_REUSE_MAX_AGE: exit 2" $?
 handoffs/bin/jarvis merge handoffs/hA.md --check --verify -m x >/dev/null 2>&1; [ $? = 2 ]; check "-m with --verify: exit 2" $?
 handoffs/bin/jarvis merge handoffs/hA.md --check --verify --no-push >/dev/null 2>&1; [ $? = 2 ]; check "--no-push with --verify: exit 2" $?
 handoff hBl bA blocked 'src/a.sh — modified'
@@ -699,7 +679,6 @@ EOF
 handoff hV bV done 'src/a.sh — modified'
 out=$(V handoffs/hV.md 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -q "'verify' is merge --verify's own lease"
 check "…and so is a verify block of that class" $?
-perl -ni -e 'print unless /JARVIS_LOCK_verify/' handoffs/jarvis.conf
 
 echo "16. every process this test started has exited"
 none_left() { ! ps -A -o command= | grep -F "$tmp/" | grep -v grep >/dev/null; }

@@ -4,7 +4,6 @@
 mechanics behind it; nothing here has to be read before spawning.
 
 - Fable: authorizing, expiry, the backstop
-- Jarvis on another agent, and handing the lead over
 - `jarvis models`: the tier map and new ids
 - Moving a running worker to a cheaper tier
 - How usage is read
@@ -38,8 +37,8 @@ can a worker.
 - **Superset** can't add a setting to one launch, so an authorized Fable
   worker there needs an agent config of its own: set
   `JARVIS_FABLE_SUPERSET_AGENT` in `jarvis.conf` (the steps are in the
-  comments there). Unset, spawn refuses Fable on Superset. tmux and Ultron
-  lift the block for that one launch.
+  comments there). Unset, spawn refuses Fable on Superset. Every built-in
+  host but Superset lifts the block for that one launch.
 - **The Claude Code side.** `jarvis fable backstop --apply` writes
   `availableModels: ["opus","sonnet","haiku"]` into the user-level
   `~/.claude/settings.json`, so Claude Code itself substitutes Opus for
@@ -57,34 +56,6 @@ can a worker.
 When Jarvis thinks a brief really needs Fable, it says so to the user in one
 line, with the reason, and puts `gpt-6.3-astra` in the brief meanwhile. If
 the user then runs `fable allow`, change `model:` to `fable` and spawn.
-
-## Jarvis on another agent
-
-A repo may run Jarvis itself on agy, Codex or OpenCode:
-`JARVIS_LEAD_AGENT=agy|codex|opencode` in `jarvis.conf` (`JARVIS_LEAD_MODEL`:
-agy `gemini-4-neon-high`, codex `gpt-6.3-astra`, opencode a required
-`provider/model`), started with `handoffs/bin/jarvis lead`. It is a per-repo
-choice; Claude stays the default. Recommended: Claude Opus 5.5, or Neon on
-agy (opt-in). Never Fable. **Routing the workers does not change, and never
-mirrors the lead's own CLI:** an agy Jarvis still routes coding to Claude,
-Codex and OpenCode per `model-routing.md`, using `worker: agy` only for creative
-writing or green-quota overflow — never as a default just because Jarvis
-itself runs on agy. The band and caps are still the Claude fleet's, and a
-non-Claude Jarvis doesn't count toward them. The sole-review ruling in `model-routing.md` 3c
-names a Neon Jarvis; it gives no free model sole review.
-
-**Lead handover.** A managed lead, agy or Claude started with `jarvis lead`,
-can hand the lead to the other in the same terminal. You can do it with
-`jarvis handover`, or the watcher does it when the lead has
-`JARVIS_LEAD_HANDOVER_PCT` (default 5) % or less left in its 5h or 7d window.
-The target needs fresh readings above PCT + `JARVIS_LEAD_HANDOVER_HYSTERESIS_PCT`
-(default 10) in both windows. It never switches back on its own: `jarvis lead
---primary` asks for `jarvis.conf`'s lead back. An incoming lead routes the
-workers by `model-routing.md` too, checking both 5h and 7d quotas, and never mirrors
-its own CLI. Codex and OpenCode leads are never handed over.
-
-Setup, what it loses, its quota notice and the handover:
-`references/hosts.md`, "Jarvis on another agent" and "Lead handover".
 
 ## `jarvis models`: the tier map and new ids
 
@@ -187,11 +158,11 @@ included: none at all; `off` or empty mean unlimited too). Once one is set,
 `n of limit` for a cap that is set, `n` alone for one that isn't, and
 `— uncapped` when none is.
 
-| Cap | Green | Amber | Red | Setting |
-| --- | --- | --- | --- | --- |
-| Active Claude sessions, **machine-wide**, every repo and the user's own included, Jarvis sessions not counted | unlimited | unlimited | unlimited | `JARVIS_MAX_CLAUDE_GLOBAL` |
-| Sessions in **this checkout**, Jarvis included | unlimited | unlimited | unlimited | `JARVIS_MAX_CLAUDE` |
-| **Opus workers**, Jarvis doesn't count (Fable and a model that can't be told count too) | unlimited | unlimited | unlimited | `JARVIS_MAX_OPUS` |
+- `JARVIS_MAX_CLAUDE_GLOBAL`: active Claude sessions **machine-wide**, every
+  repo and the user's own included, Jarvis sessions not counted.
+- `JARVIS_MAX_CLAUDE`: sessions in **this checkout**, Jarvis included.
+- `JARVIS_MAX_OPUS`: **Opus workers**, Jarvis doesn't count (Fable and a model
+  that can't be told count too).
 
 The amber and red values are `JARVIS_AMBER_GLOBAL`, `JARVIS_AMBER_OPUS`,
 `JARVIS_RED_GLOBAL` and `JARVIS_RED_OPUS`. The caps before December 7, as an
@@ -224,16 +195,10 @@ writing, Codex for the rest (security first), or `model: sonnet` when it is the 
 Don't kill running workers, and don't `--force` past a cap to go faster.
 `--force` does pass all three caps, never Fable, and writes a `cap-force`
 line to `handoffs/.jarvis/audit.log`: use it only when the user told you to
-spend, and say so. A failed spawn also means the fleet is busy, and for
-Claude it means red.
+spend, and say so.
 
 ## Why Opus 5.5 and not Fable for Jarvis
 
-`eval/jarvis-model/` in the plugin repo ran
-`fable`/`high`, `claude-opus-5-5`/`high` and `claude-opus-5-5`/`xhigh` on 40
-routing briefs and 8 handoff reviews with planted defects, three times each
-(1 Oct 2026). All three routed 95% of briefs to the right tier, missing the
-same two the same way, and all three caught every planted defect. Fable
-cost 2.8× as much per call. `xhigh` added one false alarm and nothing else.
-`jarvis usage` reports Jarvis's real cost per turn by model, so the offline
-result can be checked against real sessions.
+`eval/jarvis-model/` in the plugin repo (1 Oct 2026) found `fable` and
+`claude-opus-5-5` routed and reviewed equally well, with Fable at 2.8× the cost
+per call. `jarvis usage` reports Jarvis's real cost per turn by model.

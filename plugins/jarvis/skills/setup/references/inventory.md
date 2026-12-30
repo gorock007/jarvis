@@ -5,8 +5,7 @@ when you need to know what a file is for, or what a step must leave behind.
 
 - `CLAUDE.md`: a few lines that every session loads, workers included. It
   says who is who, points Jarvis at its files, and lists the checks. Keep it
-  short. Measured worker sessions started at ~55k tokens, and the old,
-  longer `CLAUDE.md` was 3k of that.
+  short.
 - `AGENTS.md`: the worker contract, read natively by Codex, OpenCode, agy and
   Claude Code workers. It covers git rules, shared files, ask-once, one
   brief then hand off, and the handoff format.
@@ -15,16 +14,8 @@ when you need to know what a file is for, or what a step must leave behind.
 - `handoffs/OPEN.md` (Jarvis's pending list), `briefs/`, `merged/`, `log/`
   (`jarvis log`'s month files: finished notes, read by nothing at session
   start), and the brief and handoff templates.
-- `handoffs/jarvis.conf`: the Claude caps (per checkout, machine-wide, Opus),
-  the band thresholds and burn-rate limits, worker budgets, the Fable
-  authorization lifetime, the idle limit, and whether merge stops what a
-  worker left running, plus spawn's overlap mode and the `--verify` timeout cap,
-  and Vision's switches (`JARVIS_VISION=0`, off until the user turns it on;
-  `JARVIS_VISION_RECALL`, `JARVIS_VISION_RECALL_TOKENS`, `JARVIS_VISION_BIN`), the
-  lead's agent (`JARVIS_LEAD_*`), the automatic lead handover
-  (`JARVIS_LEAD_HANDOVER_*`, `JARVIS_LEAD_FAILOVER_*`), and whether an agy lead is
-  idle-cleared (`JARVIS_AGY_IDLE_CLEAR`, `0` by default). Most keys are
-  commented defaults.
+- `handoffs/jarvis.conf`: settings (caps, band, budgets, Fable, Vision, the lead
+  and its handover), each documented beside its key; most are commented defaults.
 - `handoffs/bin/jarvis`: `start`, `lead`, `handover`, `status`, `log`, `lessons`,
   `spawn`, `merge`, `close`, `doctor`, `leftovers`, `lock`, `resources`, `watch`,
   `band`, `usage`, `sessions`, `budget`, `fable`, plus the prompt-guard and

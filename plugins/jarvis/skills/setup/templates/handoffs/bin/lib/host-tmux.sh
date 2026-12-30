@@ -55,7 +55,7 @@ url_path() { # a file path as a URL's path: % first; # and ? would end it, \ rea
     -e "s/$(printf '\t')/%09/g" -e "s/$(printf '\r')/%0D/g"
 }
 
-# Turn events for tmux workers and Superset agy workers, per run, never in the user's config:
+# Turn events for tmux, Rex and Superset agy workers, per run, never in the user's config:
 # - codex: a codex() wrapper adds -c hooks (UserPromptSubmit, Stop, PermissionRequest,
 #   SessionEnd; Claude's stdin shapes) to the user's own hooks and notify. Codex runs
 #   session-flag hooks only under --dangerously-bypass-hook-trust, which

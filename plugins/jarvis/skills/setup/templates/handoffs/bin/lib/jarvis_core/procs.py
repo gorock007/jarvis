@@ -2,7 +2,7 @@
 spaces as _), so a PID reused since it was noted never matches. Claude Code's session records
 (sessions/<pid>.json) name this checkout's live Claude processes. A signal goes only to a
 process re-verified (PID, start time, our UID) right before it, never to this command or a
-process above it, and each one is audited in audit.log as runs.sh's signal_procs wrote it."""
+process above it, and each one is audited in audit.log in the format of runs.sh's audit()."""
 import calendar
 import glob
 import json
@@ -162,9 +162,7 @@ def claude_here(ctx):
         if cwd not in (ctx.root, ctx.rootp):
             continue
         sid[pid] = s
-        ps = re.sub(r"[ \t]+", " ", ps)  # gsub(/[ \t]+/, " "), then one space off each end
-        start[pid] = ps[1:] if ps.startswith(" ") else ps
-        start[pid] = start[pid][:-1] if start[pid].endswith(" ") else start[pid]
+        start[pid] = re.sub(r"[ \t]+", " ", ps).strip(" ")
         st[pid] = status or "-"
     if not sid:
         return []

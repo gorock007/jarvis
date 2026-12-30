@@ -124,7 +124,7 @@ on another agent".
 - **Subagents** default to Sonnet (`CLAUDE_CODE_SUBAGENT_MODEL` in
   `.claude/settings.json`). Use `.claude/agents/scout.md` and
   `diff-reviewer.md` for reading and review, never for edits.
-- **Security review** runs once per `jarvis merge` commit (security-guidance
-  commit review, on Sonnet). The per-stop review is off in this repo
+- **Security review:** the per-stop review is off in this repo
   (`ENABLE_STOP_REVIEW=0`) because workers share the checkout.
+  security-guidance's commit review stays on, on Sonnet.
 <!-- jarvis:end jarvis-budget-rules -->

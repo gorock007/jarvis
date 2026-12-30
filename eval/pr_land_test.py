@@ -104,10 +104,9 @@ class LandTest(unittest.TestCase):
         return out.getvalue()
 
     def refused(self, *args, **cfg):
-        with self.assertRaises(Die) as e:
-            self.j(*args, **cfg)
-        self.assertEqual(self.calls("merge") if not cfg.pop("merged", None) else [], [], "nothing was merged")
-        return e.exception.msg
+        msg = self.j_dies(*args, **cfg)
+        self.assertEqual(self.calls("merge"), [], "nothing was merged")
+        return msg
 
     def audit(self):
         try:
@@ -161,7 +160,6 @@ class LandTest(unittest.TestCase):
         self.assertNotIn("draft", msg)
 
     def test_blockers(self):
-        self.pr()
         self.j("reviewed", "12", A)
         run = lambda **kw: dict(OK, **kw)  # noqa: E731
         for view, want in ((dict(isDraft=True), "it is a draft"), (dict(mergeable="CONFLICTING"), "conflicts"),

@@ -7,15 +7,12 @@
 # expand in the shell they're written for, not this one.
 # shellcheck disable=SC2016,SC2034,SC2030,SC2031
 set -u
-# One brace group ending in exit, so bash reads the whole file before running any of it:
-# it reads a script as it goes, and an edit made mid-run (another worker's, in a shared
-# checkout) resumes it at a stale offset, in the caller's directory, outside every `cd`.
+# One brace group ending in exit, read whole before it runs (why: eval/selftest.sh).
 {
 . "$(cd "$(dirname "$0")" && pwd)/selftest-lib.sh"
 need jq
 sb_env
 export CLAUDE_CONFIG_DIR="$tmp/cc" JARVIS_LOCK_DIR="$tmp/locks" FAKE_OPEN=jarvis-t
-{
     # Team mode: a throwaway repo of its own with a bare origin. alice is this checkout's
     # person (handoffs/jarvis.local.conf, untracked); bob is a teammate who pushes first.
     (
@@ -101,8 +98,7 @@ export CLAUDE_CONFIG_DIR="$tmp/cc" JARVIS_LOCK_DIR="$tmp/locks" FAKE_OPEN=jarvis
       $J status 2>&1 | grep -qx 'role: contributor · branch: alice/c · notes: handoffs/OPEN.alice.md'; check "team: status prints the contributor's role and branch" $?
       JARVIS_ROLE=worker JARVIS_BRIEF=handoffs/briefs/t1.md JARVIS_RUN=%7 $J hook event stop </dev/null
       grep -q '"kind":"stop"' handoffs/.jarvis/events/t1.jsonl 2>/dev/null; check "team: a worker's JARVIS_ROLE=worker survives the conf's JARVIS_ROLE (its hook event lands)" $?
-    )
-} | tee "$tmp/team.out"
+    ) | tee "$tmp/team.out"
 body_done "$tmp/team.out" "${PIPESTATUS[0]}"
 st_done
 exit # inside the group: bash never reads past it

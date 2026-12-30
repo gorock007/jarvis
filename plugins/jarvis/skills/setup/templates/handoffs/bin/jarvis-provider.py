@@ -240,18 +240,16 @@ def tap_state(events, reading, file_error, now, stale=30, damaged=False, lead=No
     new_start = any(ts < t <= now and now - t < 120000 for t in starts)
     if (taps or acts) and not newer and not new_start and not failure and lead and 0 <= now - lead["activity_at_ms"] <= 1800000:
         return done("idle/unrefreshed", "no newer Claude activity observed; lead runs on " + lead["agent"])
-    if newer and now - max(t for t, _ in newer) >= 120000 and (cb is None or cb["observed_at_ms"] < max(t for t, _ in newer)):
-        if failure:
-            return done("tap-error", "statusline save/parse failed: " + out["save_failure"]["error_code"])
-        return done("tap-suspect", "no callback after prompt" if all(k == "prompt" for _, k in newer) else "no callback after Claude activity")
     if failure:
         return done("tap-error", "statusline save/parse failed: " + out["save_failure"]["error_code"])
+    if newer and now - max(t for t, _ in newer) >= 120000 and (cb is None or cb["observed_at_ms"] < max(t for t, _ in newer)):
+        return done("tap-suspect", "no callback after prompt" if all(k == "prompt" for _, k in newer) else "no callback after Claude activity")
     return done("stale/unknown-activity", "last reading old; activity coverage unavailable" if not acts else "waiting for fresh activity/callback evidence")
 
 
 def local_context(events, now, tm):
     """Local lifecycle supplies roles and validated lead activity, never quota color.
-    run.start lead rows can only be written after Phase A's binding validation.
+    run.start lead rows can only be written after the lead binding is validated.
     """
     groups = {}
     starts = []
@@ -354,10 +352,7 @@ def agy_reset(v):
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    try:
-        return v if dt.timestamp() > 0 else None
-    except (OverflowError, OSError, ValueError):
-        return None
+    return v if dt.timestamp() > 0 else None
 
 
 def parse_agy_usage_json(text):
@@ -439,8 +434,7 @@ def refresh_agy_quota(home, now_s):
             return 0
         rows = parse_agy_usage_json(agy_run(["usage", "--json"]))
         if not rows:
-            out = agy_run(["-p", "/quota"])
-            rows = parse_agy_quota(out) if out is not None else {}
+            rows = parse_agy_quota(agy_run(["-p", "/quota"]))
         if not rows:
             return 0
         data = {"schema": 1, "ts": now_s, "gemini": {"five_hour": rows.get("five_hour"), "weekly": rows.get("weekly")}}
@@ -523,7 +517,7 @@ def quota_summary(q, tight5=False, tight7=False, now_ms=None):
     return ", ".join(parts)
 
 
-def merge_agy_quota(providers, q, limits, now, routes, damaged, cooldown, quota_cooldown, decay):
+def merge_agy_quota(providers, q, limits, now, damaged):
     """Advisory only: a quota reading colours agy's route row, never Claude enforcement.
     An observed limit's red is never downgraded; a stale reading never claims green."""
     if q is None:
@@ -533,7 +527,7 @@ def merge_agy_quota(providers, q, limits, now, routes, damaged, cooldown, quota_
     if row is None:
         if not qb or qb[0] not in ("amber", "red"):
             return providers
-        row = reduce_providers([], now, [{"agent": "agy"}], damaged, cooldown, quota_cooldown, decay)[0]
+        row = reduce_providers([], now, [{"agent": "agy"}], damaged)[0]
         row["active_roles"] = []
         providers = sorted(providers + [row], key=lambda r: r["bucket"])
     row["quota"] = {"ts": q["ts"], "age_min": q["age_min"], "stale": q["stale"], "band": qb[0] if qb else None,
@@ -544,7 +538,7 @@ def merge_agy_quota(providers, q, limits, now, routes, damaged, cooldown, quota_
     qband, tight5, tight7 = qb
     text = "gemini quota %s (%s)" % ({"red": "low", "amber": "tightening", "green": "healthy"}[qband],
                                      quota_summary(q, tight5, tight7, now))
-    drives = row["band"] != "red" and (SEVERITY[qband] > SEVERITY[row["band"]] or row["band"] in ("unknown", "green"))
+    drives = SEVERITY[qband] > SEVERITY[row["band"]] or row["band"] in ("unknown", "green")
     if damaged and qband != "red":
         drives = False
     if drives:
@@ -557,7 +551,7 @@ def merge_agy_quota(providers, q, limits, now, routes, damaged, cooldown, quota_
 def report(root, home, state, now, band, reason, stale=30, cooldown=15, quota_cooldown=60, decay=30, query=None, limits=None, whole=False):
     """whole: read every row of both ledgers, for a caller that shows how many were duplicates or malformed, and where."""
     tm = telemetry()
-    if whole or not hasattr(tm, "read_view"):
+    if whole:
         machine = tm.read_events(root, scope="machine", jarvis_home=home)
         local = tm.read_events(root)
     else:
@@ -571,8 +565,7 @@ def report(root, home, state, now, band, reason, stale=30, cooldown=15, quota_co
         routes.append(query)
     reading, err = selected_reading(Path(home), Path(state))
     providers = reduce_providers(machine["events"], now, routes, damaged, cooldown, quota_cooldown, decay)
-    providers = merge_agy_quota(providers, read_agy_quota(home, now), limits or AGY_LIMITS, now, routes, damaged,
-                                cooldown, quota_cooldown, decay)
+    providers = merge_agy_quota(providers, read_agy_quota(home, now), limits or AGY_LIMITS, now, damaged)
     return {"schema": 1, "claude_enforcement": {"band": band, "reason": reason},
             "claude_tap": tap_state(machine["events"], reading, err, now, stale,
                                     damaged, lead, starts),
@@ -661,9 +654,6 @@ def main():
         print("providers: unknown · " + ("machine telemetry incomplete or unreadable" if d["coverage"]["machine"].get("warnings") else "unobserved"))
     for row in d["providers"]:
         if a.format in ("advice", "availability"):
-            key = route(query, False)
-            if row["bucket"] != key and row["bucket"] != key + ":model:" + (a.model or ""):
-                continue
             if a.format == "advice" and row["band"] == "green":
                 continue
             print(("jarvis spawn: provider warning: " if a.format == "advice" else "route availability: ") + provider_line(row) + "; quota is not guaranteed")

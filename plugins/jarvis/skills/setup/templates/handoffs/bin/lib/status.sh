@@ -6,7 +6,6 @@ cmd_start() {
   local me old who=""
   [ -f "$OPEN" ] || [ -z "$TEAM_CONF" ] || open_new || die "can't write $OPEN"
   [ -f "$OPEN" ] || die "no $OPEN — run jarvis:setup first"
-  need_host
   start_managed "$@" && return
   # a non-Claude Jarvis: OPEN.md names its agent and model after the terminal id; Claude
   # Code here would be a second Jarvis the config doesn't run
@@ -162,10 +161,12 @@ EOF
     fi
   fi
 
-  # handoffs on disk that no running worker accounts for
+  # handoffs on disk that no running worker accounts for; claimed sums the files they all list
+  claimed=0
   for ho in "$H"/*.md; do
     [ -f "$ho" ] || continue
     case "$(basename "$ho")" in OPEN.md|OPEN.*.md|OPEN-*.md|TEMPLATE.md|JARVIS.md|LESSONS.md|NOTES.md) continue ;; esac
+    claimed=$((claimed + $(listed_files "$ho" | wc -l)))
     # shellcheck disable=SC2016 # the backticks are literal: a brief field may be `quoted`
     brief=$(field brief "$ho" | sed -e 's/^[^A-Za-z0-9_]*//' -e 's/[`[:space:]].*//')
     running_lines | grep -q "${brief:-@@none@@}" && continue
@@ -173,12 +174,6 @@ EOF
   done
 
   changed=$(git status --porcelain -uall 2>/dev/null | grep -v " $H/" | wc -l | tr -d ' ')
-  claimed=0
-  for ho in "$H"/*.md; do
-    [ -f "$ho" ] || continue
-    case "$(basename "$ho")" in OPEN.md|OPEN.*.md|OPEN-*.md|TEMPLATE.md|JARVIS.md|LESSONS.md|NOTES.md) continue ;; esac
-    claimed=$((claimed + $(listed_files "$ho" | wc -l)))
-  done
   unclaimed=$((changed - claimed)); [ $unclaimed -lt 0 ] && unclaimed=0
   printf 'git: %s changed outside handoffs/ · about %s not in any handoff yet · %s\n' \
     "$changed" "$unclaimed" "$(git log -1 --format='last commit %h %ar' 2>/dev/null)"
@@ -295,7 +290,7 @@ lead_status() {
 # and can replace it in place at a handover (jarvis handover). A supervisor already running
 # is reported, not doubled; --primary asks it for jarvis.conf's lead back (with none running,
 # that lead starts); --recover verifies and stops what a dead supervisor left. codex and
-# opencode run as before: the agent's own launch script, exec'd here. A managed state left
+# opencode run the agent's own launch script, exec'd here. A managed state left
 # behind doesn't change that: an active owner with no supervisor is stale, --primary archives
 # it, and a handover left unfinished is refused with what to run.
 # On headless a managed lead's terminal is a logical jl-… id (OPEN.md's row and host() name it,
@@ -361,7 +356,6 @@ cmd_lead() {
        && ! printf '%s' "$out" | jq -e 'any(.[]?; .name == "jarvis" and .enabled != false)' >/dev/null 2>&1; then
       die "agy has no jarvis plugin, so it has no jarvis:run skill: run agy plugin import claude (it copies your Claude Code plugins) or agy plugin install <the jarvis plugin's folder> once. --force starts it anyway"
     fi
-    need_host
     me=$(host self)
     # headless: this plain terminal, with no id. A managed lead gets a logical one, jl-<16 hex>,
     # for as long as its owner state lasts (the last supervisor's, else a new one); an
@@ -390,8 +384,7 @@ cmd_lead() {
     fi
     gen="$(now)-$$-${RANDOM:-0}"
     launch="$STATE/launch/lead.sh"
-    # agy keeps its hooks where they always were; the others' files go in a folder per launch
-    if [ "$a" = agy ]; then d="$STATE/launch/lead"; else d="$STATE/launch/lead/g-$gen"; fi
+    d="$STATE/launch/lead/g-$gen"
   else
     gen=preview; d="$STATE/launch/lead/preview"; launch="$d/lead.sh"
   fi

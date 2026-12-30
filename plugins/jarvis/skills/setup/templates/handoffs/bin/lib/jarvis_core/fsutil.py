@@ -65,9 +65,9 @@ def rewrite(path, data):
             os.unlink(tmp)
 
 
-def append_line(path, line, mode=0o666):
-    """Append line plus "\\n" in one write, as bash's >> does (the mode, less the umask, only on create)."""
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, mode)
+def append_line(path, line):
+    """Append line plus "\\n" in one write, as bash's >> does (0666 less the umask, only on create)."""
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o666)
     try:
         os.write(fd, _data(line) + b"\n")
     finally:

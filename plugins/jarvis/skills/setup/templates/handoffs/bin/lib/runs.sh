@@ -46,7 +46,6 @@ rename $tmp, $f or do { unlink $tmp; die "jarvis: cannot replace $f: $!\n" };
 
 run_write() { # $1 = run, $2 = 1: only an existing record (else exit 4), $3 $4 = only while key $3 is $4 (else exit 3; "" = always), then <key> <value> pairs
   local lk="$STATE/run-locks"
-  [ "$RUNS" = "$STATE/runs" ] || lk="$lk/${RUNS##*/}"
   mkdir -p "$RUNS" "$lk" || return 1
   perl -e "$RUN_SET_PL" "$lk/$1.write-lock" "$RUNS/$1" "$2" "$3" "$4" "${@:5}"
 }
@@ -182,5 +181,3 @@ audit() { # $1 action, $2 run, $3 brief, $4 target (terminal=… | pid=… procs
 reap_left() { core_py runs reap-left "$2" "$3" "$1"; } # $2 run, $3 brief
 
 stop_run() { core_py runs stop-run "$@"; } # $1 = run, $2 = merged | closed, $3 = why, $4 = the merged handoff: one fragment of the caller's line; fails when the close did
-
-brief_runs() { core_py runs brief-runs "$1"; } # $1 = brief: every worker terminal of it that may still be open

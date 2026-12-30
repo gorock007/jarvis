@@ -1,6 +1,5 @@
 """The run registry (handoffs/.jarvis/runs/<run>, one record per spawn) and the commands that
-end a run: lib/runs.sh's queries, stop_run, jarvis close (lib/merge.sh's cmd_close) and
-_run-set, their output, audit lines and exit codes unchanged. A headless run (hl-…) is closed
+end a run: lib/runs.sh's queries, stop_run, jarvis close and _run-set. A headless run (hl-…) is closed
 by its helper, jarvis-headless.py, run as a command (never imported); a terminal through the
 host, over the bridge. `_core runs <op>` serves the bash modules that still ask (runs.sh's
 wrappers)."""
@@ -506,19 +505,11 @@ def stop_run(ctx, run, new_state, why, handoff="", br=None):
 
 # ---------------------------------------------------------------- commands
 
-def need_host(ctx):
-    if not ctx.host:
-        raise Die("no host: run Jarvis in a Superset terminal, an Ultron session, a Rex tab or inside tmux, "
-                  "or set JARVIS_HOST in %s/jarvis.conf" % H)
-
-
 def cmd_close(ctx, args):
     """jarvis close <terminal>: a worker given up on; a merged one is closed by merge."""
     if len(args) != 1 or not args[0]:
         raise Die("usage: jarvis close <terminal>")
     run = run_resolve(ctx, args[0])
-    if not hl_is(ctx, run):
-        need_host(ctx)
     if run == openmd.jarvis_terminal(ctx.open):
         raise Die("%s is Jarvis's own terminal" % run)
     # a headless id is closed only when this checkout's helper state is its: no record is made up for it
@@ -591,8 +582,6 @@ def cmd_runs(ctx, args):
         print(run_resolve(ctx, arg(0)))
     elif op == "of":
         _lines(runs_of(ctx, arg(0), arg(1)))
-    elif op == "brief-runs":
-        _lines(brief_runs(ctx, arg(0)))
     elif op == "claude-here":
         _lines(procs.claude_here(ctx))
     elif op == "run-by-start":
@@ -601,14 +590,13 @@ def cmd_runs(ctx, args):
         return 0 if procs.after_end(arg(0), arg(1)) else 1
     elif op == "agent-procs":
         _lines(agent_procs(ctx, arg(0)))
-    elif op == "reap-left":  # <run> <brief> [lines]: the lines from stdin when not given
-        lines = a[2] if len(a) > 2 else textio.decode(sys.stdin.buffer.read())
-        _lines(procs.reap_left(ctx.state, lines, arg(0), arg(1)))
+    elif op == "reap-left":  # <run> <brief> <lines>
+        _lines(procs.reap_left(ctx.state, arg(2), arg(0), arg(1)))
     elif op == "stop-run":  # <run> <merged|closed|…> <why> [handoff]
         ok, out = stop_run(ctx, arg(0), arg(1), arg(2), arg(3))
         print(out)
         return 0 if ok else 1
     else:
-        raise Die("_core runs: no op %s (resolve, of, brief-runs, claude-here, run-by-start, after-end, agent-procs, "
+        raise Die("_core runs: no op %s (resolve, of, claude-here, run-by-start, after-end, agent-procs, "
                   "reap-left, stop-run)" % (op or "given"), 2)
     return 0

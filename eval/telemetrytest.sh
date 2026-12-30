@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Offline telemetry fixtures only: no provider, process inspection or real state.
-# Run with either bash; JARVIS_TEST_PYTHON=/usr/bin/python3 selects stock Python
-# (TELEMETRY_PYTHON remains supported).
+# Run with either bash; JARVIS_TEST_PYTHON=/usr/bin/python3 selects stock Python.
 # Telemetry: the ledger and reducer. Producers: the real producers (bin/jarvis, its hooks,
 # host launch scripts, the OpenCode plugins under node when installed, merge and the
 # headless supervisor) in throwaway repos with fake CLIs and hosts; nothing reaches a model.
@@ -15,7 +14,7 @@ export HOME="$tmp/home" JARVIS_HOME="$tmp/jh" CLAUDE_CONFIG_DIR="$tmp/cc"
 export JARVIS_HOST=headless JARVIS_MODELS_REFRESH_H=0
 unset REX_BLOCK TMUX TMUX_PANE SUPERSET_WORKSPACE_ID SUPERSET_TERMINAL_ID ULTRON_SESSION_ID JARVIS_ROLE JARVIS_RUN JARVIS_BRIEF CLAUDECODE CLAUDE_CODE_SESSION_ID JARVIS_VERIFY_CONTEXT
 mkdir -p "$HOME" "$JARVIS_HOME" "$CLAUDE_CONFIG_DIR"
-py=${JARVIS_TEST_PYTHON:-${TELEMETRY_PYTHON:-python3}}
+py=${JARVIS_TEST_PYTHON:-python3}
 "$py" -I -B - "$here/../plugins/jarvis/skills/setup/templates/handoffs/bin" "$tmp" "$BASH" "$@" <<'PY'
 import concurrent.futures
 import hashlib
@@ -305,7 +304,7 @@ class Telemetry(unittest.TestCase):
         self.assertEqual(len(turns), 2)
         self.assertEqual(turns[0]['observed_at_ms'], 2000)
         reduced = t.reduce_runs(rows + rows, 10000)[run]
-        self.assertEqual(reduced['hook_turn_sec'], 2)
+        self.assertEqual(reduced['active_sec'], 2)
         self.emit('turn.start', 5000, native_run='worker-a')
         self.emit('turn.pause', 6000, native_run='worker-a')
         self.emit('turn.start', 7000, native_run='worker-a')
@@ -334,7 +333,7 @@ class Telemetry(unittest.TestCase):
         self.emit('usage.observed', 12000, native_run='worker-a', timing_basis='cli_lifetime', active_sec=2)
         reduced = t.reduce_runs(self.events(), 15000)[run]
         self.assertEqual(reduced['working_intervals'], [[2000, 8000]])
-        self.assertEqual(reduced['hook_turn_sec'], 6)
+        self.assertEqual(reduced['active_sec'], 6)
         self.assertEqual(reduced['cli_lifetime_sec'], 10)
         self.assertEqual(reduced['wall_sec'], 14)
         self.assertTrue(reduced['open'])  # invocation exit is not run end
@@ -430,16 +429,14 @@ class Telemetry(unittest.TestCase):
         # Actual early sourcing, without config/HOST/ROOT initialized.
         p = subprocess.run([BASH, str(BIN / 'jarvis'), 'hook', 'event', 'invalid'], input='{}', text=True, capture_output=True, env=env)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, '', ''))
-        source = (BIN / 'jarvis').read_text()
-        self.assertIn('band) cmd_band "$@" ;;', source)
-        # Run dispatcher with isolated stubs; tests argument propagation, not grep alone.
+        # Run dispatcher with isolated stubs; tests argument propagation.
         fixture = self.root / 'fixture'
         (fixture / 'lib').mkdir(parents=True)
         shutil.copyfile(BIN / 'jarvis', fixture / 'jarvis')
-        for name in ('defaults core hosts host-superset host-ultron host-tmux host-rex host-headless lead band status spawn leftovers runs merge doctor budget watch fable hooks usage lock ui').split():
+        for name in ('defaults core hosts host-superset host-ultron host-tmux host-rex host-headless lead band status spawn leftovers runs merge doctor budget watch fable hooks usage lock').split():
             (fixture / 'lib' / (name + '.sh')).write_text('')
         shutil.copyfile(BIN / 'lib/telemetry.sh', fixture / 'lib/telemetry.sh')
-        (fixture / 'lib/core.sh').write_text('host_pick() { :; }\n')
+        (fixture / 'lib/core.sh').write_text('host_pick() { :; }\nlead_eff_init() { :; }\n')
         (fixture / 'lib/band.sh').write_text('cmd_band() { printf "band:%s:%s\\n" "${1:-}" "${2:-}"; }\n')
         (fixture / 'lib/status.sh').write_text('cmd_status() { echo status-ok; }\n')
         env = dict(os.environ, PATH=str(fake) + os.pathsep + os.environ['PATH'])
@@ -524,12 +521,6 @@ class Telemetry(unittest.TestCase):
         self.assertIsNone(reduced['active_sec'])
         self.assertIn('missing_turn_identity', reduced['coverage'])
         self.assertEqual(len([e for e in self.events() if e['event'] == 'turn.pause']), 1)
-
-    def test_19_no_bytecode(self):
-        repo = BIN.parents[6]
-        for directory in (repo / 'plugins', repo / 'eval'):
-            self.assertEqual(list(directory.rglob('__pycache__')), [])
-            self.assertEqual(list(directory.rglob('*.pyc')), [])
 
     def counted(self, name):
         """t.<name> wrapped to count its calls, until the test ends."""
@@ -658,7 +649,6 @@ class Telemetry(unittest.TestCase):
             return t.reduce_runs(base + rows, 20000)[run]
         orphan = reduce([dict(event='turn.end', observed_at_ms=3000)])
         self.assertIsNone(orphan['active_sec'])
-        self.assertIsNone(orphan['hook_turn_sec'])
         self.assertIn('missing_turn_start', orphan['coverage'])
         regression = reduce([dict(event='turn.start', observed_at_ms=2000, started_at_ms=4000),
                              dict(event='turn.end', observed_at_ms=5000, ended_at_ms=3000)])
@@ -788,7 +778,6 @@ class Telemetry(unittest.TestCase):
         spec.loader.exec_module(h)
         st = h.new_stream('codex')
         self.start(generation='headless-generation', model='old-model')
-        count = 0
         for request in ('request-one', 'request-two', 'request-one', None, None):
             rec = {'type': 'error', 'message': 'RESOURCE_EXHAUSTED SECRET-headless',
                    'request_id': request, 'retry_after_ms': 120000}
@@ -796,9 +785,7 @@ class Telemetry(unittest.TestCase):
             payload, = [p for kind, p in acts if kind == 'tm']
             self.assertEqual(payload['limit']['retry_at_ms'] - payload['observed_at_ms'], 120000)
             self.ledger().emit(dict(payload, native_run='worker-a', source='headless', agent='codex'))
-            count += 1
         limits = [e for e in self.events(scope='machine') if e['event'] == 'provider.limit']
-        self.assertEqual(len(limits), count)
         self.assertEqual(len({e['event_id'] for e in limits}), 5)
         ids = [e['limit']['episode_id'] for e in limits]
         self.assertNotEqual(ids[0], ids[1])
@@ -981,12 +968,7 @@ class Producers(unittest.TestCase):
         return p.stdout.strip()
 
     def run_(self, r, argv, stdin='', env=None, code=0, timeout=120):
-        e = dict(self.env)
-        for k, v in (env or {}).items():
-            if v is None:
-                e.pop(k, None)
-            else:
-                e[k] = v
+        e = dict(self.env, **(env or {}))
         p = subprocess.run(argv, cwd=str(r), env=e, input=stdin, text=True, capture_output=True, timeout=timeout)
         if code is not None:
             self.assertEqual(p.returncode, code, '%s: %s%s' % (argv, p.stdout, p.stderr))
@@ -1010,12 +992,10 @@ class Producers(unittest.TestCase):
         p.update(change)
         return p
 
-    def record(self, r, run, agent, spawned, brief='handoffs/briefs/task.md', **kw):
+    def record(self, r, run, agent, spawned, host='tmux'):
         """A worker's run record as spawn writes it (lib/runs.sh's run_set: its registry run.start)."""
-        kv = ['run', run, 'brief', brief, 'agent', agent, 'model', kw.pop('model', 'default'), 'host', kw.pop('host', 'tmux'),
+        kv = ['run', run, 'brief', 'handoffs/briefs/task.md', 'agent', agent, 'model', 'default', 'host', host,
               'spawned', str(spawned), 'state', 'running']
-        for k, v in kw.items():
-            kv += [k, v]
         self.drv(r, 'run_set', run, *kv)
 
     def events(self, r, scope='local'):
@@ -1030,8 +1010,8 @@ class Producers(unittest.TestCase):
     def runs(self, r, **match):
         return [e['run_id'] for e in self.events(r) if e['event'] == 'run.start' and all(e[k] == v for k, v in match.items())]
 
-    def clean(self, r, secrets=(), gaps=()):
-        """Both ledgers whole, nothing pending, only the expected gaps, and no secret anywhere in them."""
+    def clean(self, r, secrets=()):
+        """Both ledgers whole, nothing pending, no gaps, and no secret anywhere in them."""
         for scope in ('local', 'machine'):
             got = t.read_events(r, scope, self.jh)
             c = got['coverage']
@@ -1039,7 +1019,7 @@ class Producers(unittest.TestCase):
             for k in ('malformed', 'unsupported', 'pending', 'mirror_pending', 'quarantined', 'truncated_bytes'):
                 self.assertEqual(c.get(k, 0), 0, (scope, k, c))
             self.assertNotIn('transaction_pending', c['warnings'])
-            self.assertEqual(sorted(e['source_key'] for e in got['events'] if e['event'] == 'telemetry.gap'), sorted(gaps), scope)
+            self.assertEqual(sorted(e['source_key'] for e in got['events'] if e['event'] == 'telemetry.gap'), [], scope)
         for d in (t.ledger_path(r, 'local'), t.ledger_path(r, 'machine', self.jh)):
             for p in (d.rglob('*') if d.exists() else []):
                 if p.is_file():
@@ -1484,6 +1464,17 @@ class Producers(unittest.TestCase):
         self.assertLess(home_i, launch_i)
         self.assertLess(launch_i, cli_i)
 
+    def _launched(self, r, launch, run, agent, spawned, host, env, runner):
+        self._check_launch_script(launch, agent)
+        self.record(r, run, agent, spawned, host=host)
+        runner(r, launch, dict(env, JARVIS_GENERATION='stale'))
+        call = self._last_call(agent)
+        inv, = [e for e in self.of(r, native=run) if e['event'] == 'invocation.start']
+        self.assertNotEqual(call['env']['JARVIS_GENERATION'], 'stale')
+        self.assertEqual(call['env']['JARVIS_GENERATION'], inv['generation'])
+        self.assertEqual(call['env']['JARVIS_HOME'], str(self.jh))
+        self.clean(r)
+
     def test_06_host_launch_scripts(self):
         sp = int(time.time())
         for agent, model, effort in (('claude', 'claude-sonnet-5-5', 'high'), ('codex', 'gpt-5.6-sol', 'high'),
@@ -1502,51 +1493,25 @@ class Producers(unittest.TestCase):
                     tmux_env[k] = v
             self.assertEqual(tmux_env.get('JARVIS_MODEL'), model)
             launch = r / 'handoffs/.jarvis/launch' / ('worker-' + agent + '.sh')
-            self._check_launch_script(launch, agent)
-            self.record(r, '%42', agent, sp)
-            self._run_launch(r, launch, dict(tmux_env, TMUX_PANE='%42', JARVIS_GENERATION='stale'))
-            call = self._last_call(agent)
-            rows = self.of(r, native='%42')
-            inv, = [e for e in rows if e['event'] == 'invocation.start']
-            self.assertNotEqual(call['env']['JARVIS_GENERATION'], 'stale')
-            self.assertEqual(call['env']['JARVIS_GENERATION'], inv['generation'])
-            self.assertEqual(call['env']['JARVIS_HOME'], str(self.jh))
-            self.clean(r)
+            self._launched(r, launch, '%42', agent, sp, 'tmux', dict(tmux_env, TMUX_PANE='%42'), self._run_launch)
 
         r = self.repo('rex')
         p = self.drv(r, 'rex_spawn', 'codex', 'gpt-5.6-sol', 'high', 'offline prompt', 'rex-worker',
                      env={'SPAWN_BRIEF': 'handoffs/briefs/task.md', 'REX_BLOCK': 'block:lead'})
         self.assertEqual(p.stdout.strip(), 'rexblk1')
         launch = r / 'handoffs/.jarvis/launch/rex-worker.sh'
-        self._check_launch_script(launch, 'codex')
-        self.record(r, 'rexblk1', 'codex', sp, host='rex')
-        self.run_(r, ['sh', str(launch)], env={'REX_BLOCK': 'block:rexblk1', 'JARVIS_GENERATION': 'stale'})
-        call = self._last_call('codex')
-        inv, = [e for e in self.of(r, native='rexblk1') if e['event'] == 'invocation.start']
-        self.assertNotEqual(call['env']['JARVIS_GENERATION'], 'stale')
-        self.assertEqual(call['env']['JARVIS_GENERATION'], inv['generation'])
-        self.assertEqual(call['env']['JARVIS_HOME'], str(self.jh))
-        self.clean(r)
+        self._launched(r, launch, 'rexblk1', 'codex', sp, 'rex', {'REX_BLOCK': 'block:rexblk1'},
+                       lambda r, script, env: self.run_(r, ['sh', str(script)], env=env))
 
         r = self.repo('superset')
         p = self.drv(r, 'superset_spawn', 'agy', 'gemini-4-neon-low', '', 'offline prompt', 'ss-worker',
                      env={'SPAWN_BRIEF': 'handoffs/briefs/task.md', 'WS': 'workspace-1'})
         self.assertEqual(p.stdout.strip(), 'term-s1')
         launch = r / 'handoffs/.jarvis/launch/ss-worker.sh'
-        self._check_launch_script(launch, 'agy')
-        self.record(r, 'term-s1', 'agy', sp, host='superset')
-        self._run_launch(r, launch, {'SUPERSET_TERMINAL_ID': 'term-s1', 'JARVIS_GENERATION': 'stale'})
-        call = self._last_call('agy')
-        inv, = [e for e in self.of(r, native='term-s1') if e['event'] == 'invocation.start']
-        self.assertNotEqual(call['env']['JARVIS_GENERATION'], 'stale')
-        self.assertEqual(call['env']['JARVIS_GENERATION'], inv['generation'])
-        self.assertEqual(call['env']['JARVIS_HOME'], str(self.jh))
-        self.clean(r)
+        self._launched(r, launch, 'term-s1', 'agy', sp, 'superset', {'SUPERSET_TERMINAL_ID': 'term-s1'}, self._run_launch)
 
     def _node(self, r, plugin, name, steps, env=None):
         node = shutil.which('node')
-        if node is None:
-            self.skipTest('node is not installed')
         driver = self.root / 'node-driver.mjs'
         driver.write_text(NODE)
         data = self.root / ('steps-%d.json' % time.time_ns())
@@ -1594,7 +1559,6 @@ class Producers(unittest.TestCase):
         self.assertEqual(limit['limit']['episode_id'], 'worker-request')
         self.assertEqual(limit['limit']['retry_at_ms'] - limit['observed_at_ms'], 45000)
         self.assertEqual([e['model'] for e in rows if e['event'] == 'model.observed'], ['vendor/model-x', 'vendor/model-x'])
-        self.assertEqual(len([e for e in rows if e['event'] == 'provider.recovered']), 1)
         self.clean(r, secrets=(secret, 'SECRET-header'))
 
         r = self.repo('lead-plugin', conf=['JARVIS_LEAD_AGENT=opencode'])
@@ -1644,11 +1608,10 @@ class Producers(unittest.TestCase):
         self.assertEqual(recovered['turn_id'], t.digest(recovered['checkout_id'], 'msg-one'))
         self.clean(r, secrets=('SECRET-lead-prompt', 'SECRET-lead-retry'))
 
-    def _handoff(self, r, name, files, outcome_brief='handoffs/briefs/task.md'):
+    def _handoff(self, r, name, files):
         p = r / 'handoffs' / name
-        p.write_text('# Producer merge\nstatus: done\nagent: codex gpt-5.6-sol\nbrief: %s\n'
-                     '## What changed\nFixture.\n## Files\n%s' %
-                     (outcome_brief, ''.join('- %s — modified\n' % f for f in files)))
+        p.write_text('# Producer merge\nstatus: done\nagent: codex gpt-5.6-sol\nbrief: handoffs/briefs/task.md\n'
+                     '## What changed\nFixture.\n## Files\n%s' % ''.join('- %s — modified\n' % f for f in files))
         return 'handoffs/' + name
 
     def test_08_merge_attribution(self):

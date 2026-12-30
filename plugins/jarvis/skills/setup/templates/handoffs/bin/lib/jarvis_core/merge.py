@@ -1,5 +1,4 @@
-"""jarvis merge: lib/merge.sh's cmd_merge, its output and exit codes unchanged, with the
-listed files a list end to end (a name with spaces, quotes, a leading - or any byte is one
+"""jarvis merge, with the listed files a list end to end (a name with spaces, quotes, a leading - or any byte is one
 path). Its brief's runs are closed by runs.py; what the worker left running is still bash's,
 over the bridge (_bridge merge-leftovers)."""
 import hashlib
@@ -104,9 +103,9 @@ def _say(s):
 def cmd_merge(ctx, args):
     o = _args(args)
     ho, check, verify, reuse = o["ho"], o["check"], o["verify"], o["reuse"]
-    outcome, reason, keep, force = o["outcome"], o["reason"], o["keep"], o["force"]
+    outcome, reason = o["outcome"], o["reason"]
     push = o["push"] if o["push"] is not None else ctx.config.raw("JARVIS_PUSH", "")
-    root, cfg = ctx.root, ctx.config
+    root = ctx.root
     at = lambda p: os.path.join(root, p)  # noqa: E731 (bash ran in the checkout: paths as given)
     if verify or reuse:
         if not check:
@@ -141,8 +140,7 @@ def cmd_merge(ctx, args):
     entries = gitio.status_entries(root)
     changed = [p for _, p, _ in entries]
     # a staged rename (git mv) shows only its new path; its old one is a change all the same
-    # (unless a new file now stands at the old path: then it is an ordinary change, added as one)
-    gone = {orig for xy, _, orig in entries if orig and "R" in xy} - set(changed)
+    gone = {orig for xy, _, orig in entries if orig and "R" in xy}
     seen = set(changed) | gone
     bad = 0
     for f in files:
@@ -211,7 +209,7 @@ VISION_ID = re.compile(r"\bm-[0-9a-f]{12}\b")
 def _vision_bin(cfg):
     """hooks.sh's vision_bin: JARVIS_VISION_BIN alone when set (no fallback), else vision on PATH, else
     ~/.local/bin/vision; an executable regular file, or "" (none)."""
-    b = cfg.raw("JARVIS_VISION_BIN", "") or os.environ.get("JARVIS_VISION_BIN", "")
+    b = cfg.raw("JARVIS_VISION_BIN", "")
     if not b:
         b = shutil.which("vision") or os.path.join(os.environ.get("HOME", ""), ".local/bin/vision")
     if "/" not in b:
@@ -300,7 +298,7 @@ def _vision_warn(why):
 
 
 def _vision_emit(ctx, ho, dest, status, outcome, reason, title, brief, files, committed):
-    """JARVIS_VISION=1: one best-effort `vision emit merge` for a committed merge (design.md, Capture step 3),
+    """JARVIS_VISION=1: one best-effort `vision emit merge` for a committed merge,
     its arguments an allowlist: the full SHA, the merged handoff's path, outcome, status, reason, title,
     brief, --verified, the brief's `- Vision:` ids and at most 20 listed files; never a diff, OPEN.md or the
     handoff's body. Bounded at VISION_TIMEOUT s (its process group killed past it). No binary, a timeout,
@@ -430,7 +428,6 @@ def _commit(ctx, o, ho, status, brief, agent, files, bad, push):
             _say("merge: not committed (no such file): " + " ".join(nofile))
         if not gitio.add(root, [p for p in paths if p not in off]):
             raise Die("git add failed" + again)
-        title = ""
         try:
             first = textio.read_lines(at(dest))[:1]
         except OSError:
@@ -475,8 +472,6 @@ def _commit(ctx, o, ho, status, brief, agent, files, bad, push):
                 % (brief or "this handoff (it names no brief)"))
     elif keep:
         note = "--keep-open: nothing closed; still open: %s. Later: handoffs/bin/jarvis close <terminal>" % open_list
-    elif not ctx.host:
-        note = "no host here, so nothing closed: " + open_list
     else:
         closed = 1
         for r in runs:

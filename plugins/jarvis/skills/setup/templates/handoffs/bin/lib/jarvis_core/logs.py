@@ -22,7 +22,7 @@ def audit(state, action, run, brief, target, result):
 
 
 def watch_line(what, kinds, t=None):
-    """what = woke | cleared | nojarvis | auto; kinds: the words of watch_log's $2, one per
+    """what = the line's second field (woke, cleared, ...); kinds: the words of watch_log's $2, one per
     event or action. Sorted unique (bytewise: the kinds are lowercase ASCII words), then the count."""
     w = textio.words(kinds) if isinstance(kinds, str) else list(kinds)
     return "%s\t%s\t%s\t%d" % (stamp(t), what, ",".join(sorted(set(w))), len(w))

@@ -35,8 +35,7 @@ States: `working`, `waiting_for_answer`, `permission_prompt`, `usage_limit`,
   Treat a real one as the red band.
 - `finished` with no handoff file means the worker forgot the contract: send
   it back for the handoff.
-- Triage never replaces the handoff file. `ls -t handoffs/*.md | head -5`
-  stays in the poll.
+- Triage never replaces the handoff file.
 - If a worker turns out to have been blocked while triage said `working`,
   say so to the user and note it in `OPEN.md` — that is the failure this
   feature must not have, and it's worth switching back to raw reads over.
@@ -84,12 +83,3 @@ value of any environment variable with a credential-like name), but masking is
 a net, not a guarantee: a customer name or a private document has no shape. On a repo where terminal contents must not go to a third
 party, don't set `TYPESAFE_API_KEY` there. The log lives in `handoffs/.jev/`
 and is git-ignored.
-
-## Known limits of the model
-
-Jev reads literally, can't count or compare dates, and gets worse as
-irrelevant state grows. That is why the script asks several plain questions
-and combines them in code rather than asking "which model should run this?",
-and why it sends 60 lines rather than the whole scrollback. If you change a
-question in `jev.sh`, re-run `eval/run.sh` in the plugin repo before trusting
-it; `eval/selftest.sh` checks the fail-open paths and the masking for free.

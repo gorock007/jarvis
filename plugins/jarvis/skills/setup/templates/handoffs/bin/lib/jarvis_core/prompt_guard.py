@@ -1,12 +1,12 @@
-"""The watcher's auto-approval guard: lib/watch.sh's watch_prompt_action heredoc, verbatim.
+"""The watcher's auto-approval guard.
 
 evaluate() returns ("trust", "enter", "trust") or ("edit", "enter", <path relative to root>)
 only for a fully recognized, allowlisted prompt, and None (deny) for everything else: an
 unknown UI shape, wording or width, a control character, a malformed scope, a path outside
 the checkout (through any symlink), an exclusion in any letter case, a protected file, or an
-error of any kind. The bash heredoc exited 1 to deny; here the same checks raise _Deny.
+error of any kind. A check that denies raises _Deny.
 
-tail_matches() is the re-read check before it (L000003): the 80-line screen the edit is
+tail_matches() is the re-read check before it: the 80-line screen the edit is
 judged on must end with the very rows detection saw, else the screen moved and it fails closed.
 """
 import os
@@ -34,23 +34,23 @@ def tail_matches(screen_80, detected_tail):
     if not detected_tail:
         return False
     n = detected_tail.count("\n") + 1
-    rows = (screen_80 + "\n").split("\n")[:-1]
+    rows = screen_80.split("\n")
     return "\n".join(rows[-n:]).rstrip("\n") == detected_tail
 
 
 def evaluate(root, brief, agent, spawned, screen):
     """root: the checkout as pwd -P names it; brief, agent, spawned: the run's record values;
     screen: the rows to judge (Claude's: the 80-line re-read, already checked by tail_matches)."""
-    if agent not in ("claude", "codex"):  # watch_prompt_action's own case: no other agent's prompt is answered
+    if agent not in ("claude", "codex"):  # no other agent's prompt is answered
         return None
     try:
         return _evaluate(root, brief, agent, spawned, screen)
-    except Exception:  # _Deny, or anything the heredoc would have died of: fail closed
+    except Exception:  # _Deny, or any other error: fail closed
         return None
 
 
 def _evaluate(root, brief, agent, spawned, screen):
-    # bash ran the heredoc in $ROOT, so a relative brief is read there
+    # a relative brief is read against the checkout
     brief_file = brief if os.path.isabs(brief) else os.path.join(root, brief)
 
     # Do not interpret terminal escape/control sequences as a path or an approval.

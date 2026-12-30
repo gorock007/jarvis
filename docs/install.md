@@ -78,6 +78,8 @@ It refuses any Fable model, and a repo that already has `handoffs/JARVIS.md`
 (upgrade that one with `install.sh --upgrade` or `jarvis:setup`). For an agy
 lead it prints the `agy plugin install …` line for you to run; it doesn't run it.
 
+Recommended leads and what each lacks: [Jarvis on another agent](hosts.md#jarvis-on-another-agent).
+
 ### Upgrade an existing install
 
 From the root of a repo set up with Jarvis 0.3 or later, run:
@@ -121,10 +123,6 @@ listed under "do by hand".
 At the end it prints the changed-file list, any "do by hand" items, and the
 `jarvis:` line from `jarvis status`. For an agy lead, it also prints (but does
 not run) `agy plugin install <plugin>`.
-
-Recommended leads: Claude Opus 5.5, or Gemini Neon on agy (opt-in: Claude
-Code stays the default). How each lead starts, and what
-it lacks next to a Claude Jarvis: [Jarvis on another agent](hosts.md#jarvis-on-another-agent).
 
 ## Check that it installed
 

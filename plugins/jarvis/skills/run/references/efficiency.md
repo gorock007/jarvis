@@ -4,11 +4,9 @@ Jarvis coordinates the whole fleet and carries the longest context, so it's
 the easiest session to overspend in. This file records where usage actually went
 when it was measured, and which mechanism now handles each cause.
 
-An earlier version of this file was only advice. The measurement showed the
-advice wasn't enough: written guidance in a prompt gets followed some of the
-time, and a budget holds only when something enforces it. So each cause
-below now has a script, a setting or a hook behind it, and the prose explains
-why it's there.
+Prompt guidance gets followed only some of the time, and a budget holds only
+when something enforces it. So each cause below has a script, a setting or a
+hook behind it, and the prose explains why it's there.
 
 ## What was measured
 
@@ -67,9 +65,7 @@ terminal read per worker. `jarvis merge` replaces the 6–10 turns of checking
 the file list, reading the diff stat, committing, moving the handoff,
 pushing, closing the terminal and editing `OPEN.md`. `jarvis spawn`
 replaces writing the command, parsing its JSON and editing the brief and
-`OPEN.md`. The watcher replaces sleep loops. With `JARVIS_PR_POLL_MIN` set
-it also polls GitHub PRs, with no model and cached requests, and batches PR
-alerts around your cache and the band (`pr-watching.md`).
+`OPEN.md`. The watcher replaces sleep loops.
 
 **Your part:** spend turns on judgement. If you catch yourself doing the same
 three steps again, suggest adding them to the script.
@@ -84,7 +80,7 @@ day, reviewing the same files over and over. The cost never appears in
 
 **Now:** the repo's `.claude/settings.json` sets `ENABLE_STOP_REVIEW=0`. The
 plugin documents that switch for shared-worktree setups. It keeps the
-per-commit review, which fires once per `jarvis merge`. It also sets
+per-commit review. It also sets
 `SECURITY_REVIEW_MODEL` and `SG_AGENTIC_MODEL` to Sonnet. The general
 lesson: anything that fires per stop, per edit or per session multiplies by
 the number of agents.
@@ -129,31 +125,11 @@ squeezes a day's spend into one 5-hour window. On the day the window ran out,
 spend went from $16 in the first half hour to $25 the next hour and $45 the
 hour after, as more workers started.
 
-**Now:**
-
-- The Claude session caps are opt-in: `unlimited` by default (since
-  December 7), so Opus and the other Claude models can be used fully. A whole
-  number in `jarvis.conf` sets one: machine-wide (`JARVIS_MAX_CLAUDE_GLOBAL`),
-  in this checkout (`JARVIS_MAX_CLAUDE`, Jarvis included), on Opus
-  (`JARVIS_MAX_OPUS`), and their amber and red values. `jarvis spawn` then
-  refuses a Claude worker past it. Codex and OpenCode don't count toward
-  them. See "October 30 changes" below for how the machine-wide count works.
-  With no caps, the band and red's routing to Codex are what hold usage back.
-- The band comes from the burn rate as well as the percentage. The
-  statusline tap saves Claude Code's own 5-hour reading, and the band turns
-  amber when that reading is on pace to use the whole window before it
-  resets. For example, 40% gone in the first hour is amber.
-- Mechanical and tightly fenced work goes to OpenCode first in every band,
-  and security work goes to Codex Sol, not only past 75%.
+**Now:** the Claude session caps are opt-in (`unlimited` by default), so with
+none set, the band (which also reads the burn rate) and red's routing to Codex
+are what hold usage back (`model-routing.md`, sections 4 and 5).
 
 ## October 30 changes
-
-An audit of 0.6.1 on one machine found several ways usage could still run
-away. The Opus-5.5 default and the cheaper loop above had worked: coordinating ÷ building was already down from
-1.02 to 0.35. What remained was Fable reaching workers by routing, by
-accident and by escalation, a cap that counted only one repo, a band that
-trusted old readings, workers with no limit, and reports that couldn't say
-which task cost what. Each now has a mechanism.
 
 | Audit finding | Mechanism |
 | --- | --- |
@@ -192,19 +168,12 @@ handoffs/bin/jarvis usage --days 7
 
 It reports what you spent coordinating versus building (the target is ≤ 0.3,
 down from about 1.13 when measured), the cost per merged handoff, the worst
-5-hour window, reloads after idle, and Jarvis's cost per turn by model. The
-lines added on 30 October are described above. That last one checks the Jarvis model comparison in `eval/jarvis-model/`
-(which moved Jarvis from `fable` to `claude-opus-5-5`) against real sessions. Run it before and
-after any change to how Jarvis works. If a number doesn't move, the change
-didn't do what it was supposed to.
+5-hour window, reloads after idle, and Jarvis's cost per turn by model. Run it
+before and after any change to how Jarvis works. If a number doesn't move, the
+change didn't do what it was supposed to.
 
 ## Habits that still matter
 
-- **A precise brief is a model downgrade.** Spending 2k tokens on a sharper
-  brief routinely saves a worker 50k of exploration and drops it a tier. The
-  five elements are in `SKILL.md`.
-- **Read narrowly and filter at the source:** `rg -n … -C3`, `sed -n`,
-  `git diff --stat`, and `pytest -q 2>&1 | tail -30` in the brief.
 - **Say it when you choose for cost.** For example: "briefing this tightly so
   it runs on OpenCode". The user can then push back. Never degrade work
   silently.

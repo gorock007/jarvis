@@ -256,7 +256,6 @@ settings_merge() { # .claude/settings.json and the template merged into $merged;
             then . + [{matcher: "Bash", hooks: [first(.[].hooks[]? | select(jh("pretool$")))]}] else . end
           else . end)
       | .statusLine = $t.statusLine
-      | .enabledPlugins = (.enabledPlugins // {})
     ' .claude/settings.json 2>&1) \
     || die "can't merge Jarvis's settings into .claude/settings.json ($merged): fix it, then run this again"
 }
@@ -498,7 +497,6 @@ $running"
   UN="$U/new" UDEL="$U/del" UHAND="$U/hand" UNOTE="$U/note"
   trap 'rm -rf "$U"' EXIT
   mkdir -p "$UN" && : > "$UDEL" && : > "$UHAND" && : > "$UNOTE" || die "can't make $U"
-  export P_MAX_CLAUDE=unlimited P_AMBER=50 P_RED=75
 
   # the template's managed blocks, which steps 2 and 5 put in the repo's files
   for f in AGENTS.md:agents-role AGENTS.md:agents-budget-lock CLAUDE.md:claude-lead-note handoffs/JARVIS.md:jarvis-merge-gate \
@@ -747,6 +745,7 @@ $st"
   if [ -s "$UHAND" ]; then cat "$UHAND"; else say "- nothing"; fi
   printf '%s\n' "$jl"
 }
+export P_MAX_CLAUDE=unlimited P_AMBER=50 P_RED=75
 [ $UPGRADE = 0 ] || { upgrade; exit 0; }
 
 # the lead
@@ -900,7 +899,7 @@ for f in package.json pyproject.toml Cargo.toml go.mod Makefile tsconfig.json se
 done
 shared="$shared\`.gitignore\`"
 
-export P_PROJECT_NAME P_APP_DIR_NOTE P_CHECKS P_JARVIS_ONLY P_VERIFY P_SHARED_FILES P_FREE_TIER_NEVER P_MAX_CLAUDE P_AMBER P_RED
+export P_PROJECT_NAME P_APP_DIR_NOTE P_CHECKS P_JARVIS_ONLY P_VERIFY P_SHARED_FILES P_FREE_TIER_NEVER
 P_PROJECT_NAME=$(basename "$(pwd -P)")
 P_APP_DIR_NOTE="The app lives at the repo root."
 P_CHECKS=$checks
@@ -908,7 +907,6 @@ P_JARVIS_ONLY=$only
 P_VERIFY=$verify
 P_SHARED_FILES=$shared
 P_FREE_TIER_NEVER="credentials, production data or proprietary logic: third parties serve those models."
-P_MAX_CLAUDE=unlimited P_AMBER=50 P_RED=75
 
 say ""
 say "lead:    $lead"
@@ -945,13 +943,11 @@ for f in CLAUDE.md AGENTS.md; do
 done
 
 if [ "$lead" = codex ] || [ "$lead" = opencode ]; then
-  mkdir -p handoffs/skills/jarvis-run || die "can't make handoffs/skills/jarvis-run"
   copy_tree "$RUN" handoffs/skills/jarvis-run
   say "wrote handoffs/skills/jarvis-run/ (the jarvis:run skill, which a $lead Jarvis reads as a file)"
 fi
 
 if [ $claude_files = 1 ]; then
-  mkdir -p .claude/agents || die "can't make .claude/agents"
   copy_tree "$T/.claude/agents" .claude/agents
   if [ -e .claude/settings.json ]; then
     printf '%s\n' "$merged" > .claude/settings.json.install.$$ && mv .claude/settings.json.install.$$ .claude/settings.json \

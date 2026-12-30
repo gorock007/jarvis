@@ -145,14 +145,9 @@ handoff, a limit, a prompt, a stall) still wakes you after
 | PR alerts only, red | Held, for as long as the band is red. Still shown in `jarvis status`. |
 | Polling turned off with alerts queued | Held. Worker wakes leave them out. `watch --ack` still clears them. |
 
-The trade-off: a turn while your prompt cache is warm is cheap, so the warm
-window is short (60 s). A cold turn reloads your whole context, or `/clear`s
-first past `JARVIS_IDLE_MIN`, so the cold window (10 min) lets more alerts
-gather into that one turn. Amber spaces standalone PR turns out to at least
-30 minutes, so they never starve but never crowd real work either. Red keeps
-the quota for workers. For an agy Jarvis the band is also red when agy's
-cached 5-hour or 7-day quota is red. Missing or stale quota readings count
-as amber. A non-Claude Jarvis with a recorded usage limit counts as red.
+For an agy Jarvis the band is also red when agy's cached 5-hour or 7-day quota
+is red. Missing or stale quota readings count as amber. A non-Claude Jarvis with
+a recorded usage limit counts as red.
 
 The batch window starts at the first alert and doesn't grow with later
 ones. `jarvis status` shows why they wait (`waiting: the usage band is

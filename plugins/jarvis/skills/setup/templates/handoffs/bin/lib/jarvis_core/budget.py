@@ -28,7 +28,7 @@ import subprocess
 import sys
 import time
 
-from jarvis_core import Die, bridge, caps, cksum, handoff, logs, records, runs, textio
+from jarvis_core import Die, bridge, caps, cksum, handoff, logs, procs, records, runs, textio
 
 H = "handoffs"
 STATE = H + "/.jarvis"  # as messages name it
@@ -40,17 +40,13 @@ _BUDGET_LINE = re.compile(r"^budget:[ \t\n\v\f\r]*")
 _PROJ = re.compile(r"[^A-Za-z0-9]")
 
 
-def _now():
-    return int(time.time())
-
-
 def bud(ctx):
     return records.RecordStore(ctx.state, "budget")
 
 
-def _num(s, default=0):
-    """A record's counter: its digits, else default (bash's case "" | *[!0-9]*)."""
-    return int(s) if _DIGITS.fullmatch(s or "") else default
+def _num(s):
+    """A record's counter: its digits, else 0 (bash's case "" | *[!0-9]*)."""
+    return int(s) if _DIGITS.fullmatch(s or "") else 0
 
 
 def _watch_sec(ctx):
@@ -64,21 +60,10 @@ def _watch_sec(ctx):
     return sec
 
 
-def _jq(v):
-    """A JSON value as jq's tostring gives it: "" for null."""
-    if v is None:
-        return ""
-    if isinstance(v, str):
-        return v
-    if isinstance(v, bool):
-        return "true" if v else "false"
-    return json.dumps(v, separators=(",", ":"), ensure_ascii=False)
-
-
 # ---------------------------------------------------------------- limits
 
 def parse_kv(kv):
-    """budget_kv: "key=value" → (key, value), ctx's trailing k/K made 000; None for anything else."""
+    """(key, value) from "key=value", ctx's trailing k/K made 000; None for anything else."""
     if "=" not in kv:
         return None
     k, v = kv.split("=", 1)
@@ -128,7 +113,7 @@ def _brief_budget(ctx, brief):
 
 
 def limits(ctx, brief, run=""):
-    """budget_limits: {min, usd, ctx, tests, attempts}: the settings, the brief's budget: line, the run's own; "" = none."""
+    """{min, usd, ctx, tests, attempts}: the settings, the brief's budget: line, the run's own; "" = none."""
     lims = {k: setting(ctx.config, k) or "" for k in KEYS + ("attempts",)}
     over = _brief_budget(ctx, brief) + " " + (runs.store(ctx).get(run, "limits") if run else "")
     for kv in textio.words(over):
@@ -141,7 +126,7 @@ def limits(ctx, brief, run=""):
 # ---------------------------------------------------------------- transcripts
 
 def find_session(ctx, run):
-    """budget_find: the run's session when the prompt hook recorded none, from Claude Code's session records."""
+    """The run's session when the prompt hook recorded none, from Claude Code's session records."""
     rs = runs.store(ctx)
     sp, brief = rs.get(run, "spawned"), rs.get(run, "brief")
     if not _DIGITS.fullmatch(sp):
@@ -161,7 +146,7 @@ def find_session(ctx, run):
             st = rec.get("startedAt")
             st = st if isinstance(st, (int, float)) and not isinstance(st, bool) else 0
             if st >= t:
-                found.append((st, _jq(rec["sessionId"]), _jq(rec.get("cwd")) if rec.get("cwd") is not None else ""))
+                found.append((st, procs._text(rec["sessionId"]), procs._text(rec.get("cwd"))))
     for _, sid, cwd in sorted(found, key=lambda x: x[0]):
         if not cwd or caps.proj_of(ctx, cwd) != ctx.rootp:
             continue
@@ -171,7 +156,7 @@ def find_session(ctx, run):
 
 
 def transcript_files(ctx, run):
-    """budget_files: the run's transcripts, each session's subagents' included."""
+    """The run's transcripts, each session's subagents' included."""
     try:
         sids = textio.words(textio.read_text(os.path.join(ctx.state, "sessions", run)))
     except OSError:
@@ -206,16 +191,16 @@ def audit_py(ctx):
 
 
 def measure(ctx, run, force_now=False):
-    """budget_measure: read a Claude run's transcripts now, else at most every JARVIS_BUDGET_SEC."""
+    """Read a Claude run's transcripts now, else at most every JARVIS_BUDGET_SEC."""
     if runs.store(ctx).get(run, "agent") != "claude":
         return
     b = bud(ctx)
     last = _num(b.get(run, "measured"))
-    if not force_now and _now() - last < ctx.config.int("JARVIS_BUDGET_SEC"):
+    if not force_now and caps.now() - last < ctx.config.int("JARVIS_BUDGET_SEC"):
         return
     files = transcript_files(ctx, run)
     if not files:
-        b.update(run, [("measured", str(_now()))])
+        b.update(run, [("measured", str(caps.now()))])
         return
     os.makedirs(b.dir, exist_ok=True)
     try:
@@ -228,16 +213,16 @@ def measure(ctx, run, force_now=False):
         return
     w = textio.words(textio.decode(p.stdout))
     if len(w) == 3:
-        b.update(run, [("measured", str(_now())), ("usd", w[0]), ("ctx", w[1]), ("tests", w[2])])
+        b.update(run, [("measured", str(caps.now())), ("usd", w[0]), ("ctx", w[1]), ("tests", w[2])])
 
 
 # ---------------------------------------------------------------- working time
 
 def record_screen(ctx, run, checksum):
-    """budget_screen: a tick in which the screen changed is working time, at most two ticks' worth
+    """A tick in which the screen changed is working time, at most two ticks' worth
     (a watcher that was stopped didn't see it working)."""
     b = bud(ctx)
-    t = _now()
+    t = caps.now()
     seen = b.get(run, "seen")
     work = _num(b.get(run, "work"))
     if b.get(run, "screen") != checksum:
@@ -256,18 +241,16 @@ def _describe(ctx, run):
 
 
 def headless_clock(ctx, run, desc=None):
-    """headless_budget_clock: whole seconds the run's CLIs have run, over every invocation; None unknown."""
+    """Whole seconds the run's CLIs have run, over every invocation; None unknown."""
     if desc is None:
         desc = _describe(ctx, run)
-        if desc is False:
-            return None
-    t = _jq(desc.get("active_sec_total")) if isinstance(desc, dict) else ""
+    t = procs._text(desc.get("active_sec_total")) if isinstance(desc, dict) else ""
     t = t.split(".", 1)[0]
     return int(t) if _INT.fullmatch(t) else None
 
 
 def record_headless(ctx, run, desc=None):
-    """budget_headless: the helper's active_sec_total only grows while a CLI runs and is the same
+    """The helper's active_sec_total only grows while a CLI runs and is the same
     however often it's read; the last value counted is kept (hl_sec), so only what's new is added."""
     tot = headless_clock(ctx, run, desc)
     if tot is None:
@@ -276,13 +259,13 @@ def record_headless(ctx, run, desc=None):
     last, work = _num(b.get(run, "hl_sec")), _num(b.get(run, "work"))
     if tot <= last:
         return
-    b.update(run, [("work", str(work + tot - last)), ("hl_sec", str(tot)), ("changed", str(_now()))])
+    b.update(run, [("work", str(work + tot - last)), ("hl_sec", str(tot)), ("changed", str(caps.now()))])
 
 
 # ---------------------------------------------------------------- use against limits
 
 def usage(ctx, run):
-    """budget_use: ({min, usd, ctx, tests}, its limits); usd/ctx/tests "" until a transcript is read (Claude only)."""
+    """({min, usd, ctx, tests}, its limits); usd/ctx/tests "" until a transcript is read (Claude only)."""
     rs = runs.store(ctx)
     lims = limits(ctx, rs.get(run, "brief"), run)
     use = {"min": str(_num(bud(ctx).get(run, "work")) // 60), "usd": "", "ctx": "", "tests": ""}
@@ -294,13 +277,13 @@ def usage(ctx, run):
 
 
 def hit(key, use, lims):
-    """budget_hit: reached? (awk's u + 0 >= l + 0, never for an unread value or without a limit)"""
+    """Reached? (awk's u + 0 >= l + 0, never for an unread value or without a limit)"""
     u, lim = use.get(key, ""), lims.get(key, "")
     return u != "" and lim != "" and runs._awk_num(u) >= runs._awk_num(lim)
 
 
 def fmt(key, use, lims):
-    """budget_fmt: "<used>/<limit>" as shown."""
+    """As shown: "<used>/<limit>"."""
     u, lim = use.get(key, "") or "0", lims.get(key, "")
     if key == "min":
         u, lim = u + "m", lim and lim + "m"
@@ -312,7 +295,7 @@ def fmt(key, use, lims):
 
 
 def reached(use, lims):
-    """budget_reached: "<which>: <used>/<limit>" for the first budget reached, else None."""
+    """The first budget reached as "<which>: <used>/<limit>", else None."""
     for k in KEYS:
         if hit(k, use, lims):
             return "%s: %s" % (k, fmt(k, use, lims))
@@ -332,8 +315,8 @@ def format_line(ctx, run):
     measure(ctx, run, True)
     use, lims = usage(ctx, run)
     sp = rs.get(run, "spawned")
-    sp = int(sp) if _DIGITS.fullmatch(sp) else _now()
-    s = "%s working (%s since spawn)" % (fmt("min", use, lims), caps.dur(_now() - sp))
+    sp = int(sp) if _DIGITS.fullmatch(sp) else caps.now()
+    s = "%s working (%s since spawn)" % (fmt("min", use, lims), caps.dur(caps.now() - sp))
     if hit("min", use, lims):
         s += " (over)"
     if rs.get(run, "agent") == "claude":
@@ -423,7 +406,7 @@ def budget_tick(ctx, br, run, screen):
     screen = (screen or "").rstrip("\n")  # as bash's $(…) held it
     if screen:
         record_screen(ctx, run, str(cksum.crc(screen)))
-    t, brief = _now(), rs.get(run, "brief")
+    t, brief = caps.now(), rs.get(run, "brief")
     sp = _num(rs.get(run, "spawned"))
     asked = rs.get(run, "budget_asked")
     who = runs.short(run)
@@ -460,7 +443,7 @@ def budget_tick(ctx, br, run, screen):
 
 def _alive(desc):
     cli = desc.get("cli") if isinstance(desc, dict) else None
-    return isinstance(cli, dict) and _jq(cli.get("alive")) == "true"
+    return isinstance(cli, dict) and procs._text(cli.get("alive")) == "true"
 
 
 def _remaining(d):
@@ -469,7 +452,7 @@ def _remaining(d):
     items = r if isinstance(r, list) else list(r.values()) if isinstance(r, dict) else []
     if any(not isinstance(i, dict) for i in items):
         return ""
-    return ", ".join(_jq(i.get("pid")) if i.get("pid") is not None else "null" for i in items)
+    return ", ".join(procs._text(i.get("pid")) if i.get("pid") is not None else "null" for i in items)
 
 
 def budget_tick_headless(ctx, run):
@@ -482,7 +465,7 @@ def budget_tick_headless(ctx, run):
         return ""
     record_headless(ctx, run, d)
     rs = runs.store(ctx)
-    t, brief = _now(), rs.get(run, "brief")
+    t, brief = caps.now(), rs.get(run, "brief")
     sp = _num(rs.get(run, "spawned"))
     asked = rs.get(run, "budget_asked")
     who = runs.short(run)
@@ -495,7 +478,7 @@ def budget_tick_headless(ctx, run):
             return ""
         _ask(ctx, run, t, over)
         kind = over.split(":", 1)[0]
-        if _alive(d if d is not None else _describe(ctx, run) or None):
+        if _alive(d):
             return (" worker %s hit its %s budget mid-turn; the ask for a partial handoff couldn't be delivered (headless: a "
                     "running turn takes no message) — it is interrupted after %s min without a handoff;"
                     % (who, kind, ctx.config.raw("JARVIS_BUDGET_GRACE_MIN", "")))
@@ -506,7 +489,7 @@ def budget_tick_headless(ctx, run):
         return ""
     if budget_handoff(ctx, brief, _num(asked)):
         return ""
-    if not _alive(d if d is not None else _describe(ctx, run) or None):
+    if not _alive(d):
         return ""
     rc, out = runs.hl(ctx, "interrupt", "--run=" + run)
     if rc == 0:

@@ -149,9 +149,9 @@ watch_running() { # a `jarvis watch` loop for this checkout is alive
   ps -p "$p" -o command= 2>/dev/null | grep -q "jarvis watch"
 }
 
-# One "<UTC time>\t<woke|cleared|nojarvis|auto>\t<reasons>\t<n events>" line per wake/action in
+# One "<UTC time>\t<what>\t<reasons>\t<n events>" line per wake/action in
 # watch.log; reasons are the sorted kinds from the tick's events (`jarvis usage` counts them).
-watch_log() { # $1 = woke | cleared | nojarvis | auto, $2 = kinds, one per event/action
+watch_log() { # $1 = what happened (woke, cleared, ...), $2 = kinds, one per event/action
   local k
   k=$(printf '%s\n' $2 | sort -u | paste -sd, -)
   mkdir -p "$STATE" && printf '%s\t%s\t%s\t%s\n' \
@@ -161,14 +161,11 @@ watch_log() { # $1 = woke | cleared | nojarvis | auto, $2 = kinds, one per event
 # The batch the watcher holds before waking Jarvis: "opened: <epoch>" (when its first
 # event arrived), "kinds: ...", "events: ..." and "nojarvis: 1" once that's logged.
 # For an external Jarvis (headless) the batch stays until the lead acknowledges it:
-# "told: <token>" once its delivery-needed line was logged. The core writes it (watch.py's
-# pending_put, under watch.pending.lock); status reads it here.
+# "told: <token>" once its delivery-needed line was logged. The core writes it (watch_pending.py's
+# put, under watch.pending.lock); status reads it here.
 PENDING="$STATE/watch.pending"
 
-pending_get() { # $1 = key
-  [ -f "$PENDING" ] || return 0
-  awk -v k="$1" 'index($0, k ": ") == 1 {print substr($0, length(k) + 3); exit}' "$PENDING"
-}
+pending_get() { rec_get "$PENDING" "$1"; } # $1 = key
 
 pending_token() { # the batch as it stands: its revision, which `watch --ack` must name
   printf '%s|%s' "$(pending_get opened)" "$(pending_get events)" | cksum | awk '{print $1}'

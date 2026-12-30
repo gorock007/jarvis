@@ -79,14 +79,10 @@ phys_path() { (cd "$(dirname "$1")" 2>/dev/null && printf '%s/%s\n' "$(pwd -P)" 
 brief_hash() { # $1 = brief: sha256 of it without its started: lines
   local h
   [ -r "$1" ] || return 1
-  if have shasum; then h=$(grep -v '^started:' "$1" | shasum -a 256)
-  elif have sha256sum; then h=$(grep -v '^started:' "$1" | sha256sum)
-  else return 1; fi
+  h=$(grep -v '^started:' "$1" | hook_lead_hash) || return 1
   h=${h%% *}
   [ ${#h} = 64 ] && echo "$h"
 }
-
-rec_get() { awk -v k="$2" 'index($0, k ": ") == 1 {print substr($0, length(k) + 3); exit}' "$1" 2>/dev/null; } # $1 record, $2 key
 
 # The usable pending record for brief $1, in FABLE_REC; else FABLE_WHY says what's wrong.
 fable_find() {

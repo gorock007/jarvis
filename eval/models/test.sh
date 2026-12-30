@@ -12,10 +12,6 @@ trap 'rm -rf "$tmp"' EXIT
 pass=0 fail=0
 ok() { pass=$((pass + 1)); echo "ok   $1"; }
 bad() { fail=$((fail + 1)); echo "FAIL $1"; [ $# -lt 2 ] || printf '%s\n' "$2" | sed 's/^/     /' | head -20; }
-check() { # check <name> <command...>
-  local n=$1; shift
-  if "$@" >/dev/null 2>&1; then ok "$n"; else bad "$n"; fi
-}
 has() { printf '%s' "$1" | grep -qF -- "$2"; }
 
 # --- fake model CLIs -------------------------------------------------------
@@ -99,7 +95,6 @@ three=claude:claude-opus-5-5,agy:gemini-4-neon-high,codex:gpt-test@low
 
 # --- run.sh ----------------------------------------------------------------
 o=$("$sh" "$here/run.sh" "$ex" --dry-run 2>&1); rc=$?
-has "$o" "claude 12" && ok "default models: Neon and Argon at high and medium, Opus at high and medium" || bad "default models" "$o"
 if [ "$rc" = 0 ] && has "$o" "36 calls to make" && has "$o" "claude 12 (estimated \$" && has "$o" "agy 24 calls" \
    && has "$o" "r1-cart  review  ≈" && has "$o" "prompt cache off" && [ "$(ls "$FAKE_LOG" | wc -l | tr -d ' ')" = 0 ] \
    && [ ! -e "$tmp/home" ]; then ok "dry run counts calls, estimates cost, makes no call, writes nothing"

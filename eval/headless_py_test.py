@@ -70,8 +70,7 @@ def hold():
         time.sleep(0.05)
 claude_id = after("--session-id") or after("--resume")
 if agent == "claude":
-    sid = OTHER if mode == "conflict" else claude_id
-    emit({"type": "system", "subtype": "init", "session_id": sid})
+    emit({"type": "system", "subtype": "init", "session_id": claude_id})
 elif agent == "codex":
     tid = (sys.argv[sys.argv.index("--") + 1] if "resume" in sys.argv else CODEX_ID)
     if mode == "malformed":
@@ -83,10 +82,7 @@ elif agent == "codex":
     emit({"type": "turn.started"})
 elif agent == "opencode":
     sid = after("--session") or OC_ID
-    if mode == "nosession":
-        emit({"type": "step_start", "part": {}})
-    else:
-        emit({"type": "step_start", "sessionID": sid, "part": {}})
+    emit({"type": "step_start", "sessionID": sid, "part": {}})
 elif agent == "agy":
     cid = after("--conversation") or AGY_ID
     emit({"event": "init", "conversation_id": cid})
@@ -96,12 +92,12 @@ if mode == "big":
     sys.stdout.buffer.write(b"\xff\xfe not utf-8 \x80\n"); sys.stdout.flush()
     emit({"type": "brand.new.envelope", "x": 1})
     emit([1, 2, 3])
-if mode in ("child", "children", "child-ignore-term", "leave-child", "leave-child-ignore-term"):
+if mode in ("child", "children", "leave-child", "leave-child-ignore-term"):
     spawn_child(ignore_term=mode.endswith("ignore-term"))
     if mode == "children":
         spawn_child()
     time.sleep(0.8)
-if mode in ("sleep", "child", "children", "child-ignore-term", "ignore-int"):
+if mode in ("sleep", "child", "children", "ignore-int"):
     emit({"type": "note"} if agent != "agy" else {"event": "note"})
     hold()
 sys.stderr.write("fake %s on stderr\n" % agent); sys.stderr.flush()
@@ -127,20 +123,13 @@ elif agent == "codex":
 elif agent == "opencode":
     sid = after("--session") or OC_ID
     for i in (1, 2):
-        rec = {"type": "text", "part": {"type": "text", "text": "hello from opencode %d" % i}}
-        if mode != "nosession":
-            rec["sessionID"] = sid
-        emit(rec)
-        emit({"type": "step_finish", "sessionID": sid, "part": {"tokens": {"input": i}, "cost": 0}}
-             if mode != "nosession" else {"type": "step_finish", "part": {}})
-    if mode == "conflict":
-        emit({"type": "text", "sessionID": "ses_other", "part": {"type": "text", "text": "x"}})
+        emit({"type": "text", "sessionID": sid, "part": {"type": "text", "text": "hello from opencode %d" % i}})
+        emit({"type": "step_finish", "sessionID": sid, "part": {"tokens": {"input": i}, "cost": 0}})
 elif agent == "agy":
     cid = after("--conversation") or AGY_ID
     emit({"event": "step_update", "text_delta": "hello "})
     emit({"event": "step_update", "text_delta": "from agy\nsecond"})
-    rid = OTHER if mode == "conflict" else cid
-    emit({"event": "result", "conversation_id": rid,
+    emit({"event": "result", "conversation_id": cid,
           "result": {"response": "agy done", "status": "error" if mode == "fail" else "success",
                      "usage": {"total_tokens": 9}}})
 if mode == "big":
@@ -151,11 +140,11 @@ sys.exit(2 if mode == "fail" else 0)
 '''
 
 
-def write_fake(bindir, name, mode=0o700, shebang=None):
+def write_fake(bindir, name, shebang=None):
     p = bindir / name
     p.write_text("#!%s\nOTHER = %r\nCODEX_ID = %r\nAGY_ID = %r\nOC_ID = %r\n%s" % (
         shebang or (sys.executable + " -I"), OTHER_ID, CODEX_ID, AGY_ID, OC_ID, FAKE))
-    p.chmod(mode)
+    p.chmod(0o700)
 
 
 def wait_until(pred, sec=15, msg="condition"):
@@ -442,8 +431,8 @@ class Live(unittest.TestCase):
 
     # ---- helpers
 
-    def cli(self, *args, code=0, mode="ok", env=None):
-        e = dict(self.env, HL_FAKE_MODE=mode, **(env or {}))
+    def cli(self, *args, code=0, mode="ok"):
+        e = dict(self.env, HL_FAKE_MODE=mode)
         p = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT)] + list(args) + ["--root", str(self.root)],
                            env=e, capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, code, "%s → %s\n%s" % (args, p.stdout, p.stderr))
@@ -463,9 +452,9 @@ class Live(unittest.TestCase):
     def describe(self, run):
         return self.cli("describe", "--run", run)
 
-    def settled(self, run, sec=20):
+    def settled(self, run):
         return wait_until(lambda: (lambda d: d if d["phase"] in ("exited", "interrupted", "closed")
-                                   and not d["supervisor"]["alive"] else None)(self.describe(run)), sec,
+                                   and not d["supervisor"]["alive"] else None)(self.describe(run)), 20,
                           "run %s to settle" % run)
 
     def calls(self):
@@ -712,19 +701,12 @@ class Live(unittest.TestCase):
         child = self.children()[0]
         r = self.cli("interrupt", "--run", p["run"])
         self.assertEqual(r["result"], "paused")
-        d = self.settled(p["run"])
+        d = self.describe(p["run"])      # no polling, on purpose: interrupt already waited for the recorded phase
         self.assertEqual((d["phase"], d["exit_code"]), ("interrupted", 130))
+        self.assertFalse(d["supervisor"]["alive"])
         self.assertIsNone(hl.proc_info(child))
         self.cli("interrupt", "--run", p["run"], code=5)
         self.assertTrue(d["resume"]["available"])
-
-    def test_interrupt_waits_for_recorded_phase(self):
-        p, _ = self.spawn("claude", mode="child")
-        wait_until(lambda: self.describe(p["run"])["descendants"], 10, "child enrolled")
-        self.assertEqual(self.cli("interrupt", "--run", p["run"])["result"], "paused")
-        d = self.describe(p["run"])                      # no polling: interrupt already waited
-        self.assertEqual(d["phase"], "interrupted")
-        self.assertFalse(d["supervisor"]["alive"])
         self.cli("prepare", "--run", p["run"], "--prompt", "again")      # not busy (exit 3)
 
     def test_interrupt_ignored_is_pause_failed(self):

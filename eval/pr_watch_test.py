@@ -5,7 +5,7 @@ argv, and can sleep or flood on demand. No real gh, GitHub, network, model, host
 
   python3 -I -B eval/pr_watch_test.py -v
 
-Every process a test starts (the fake gh is the only one) is reaped before the test ends.
+Every process a test starts is reaped before the test ends.
 """
 import contextlib
 import copy
@@ -64,9 +64,9 @@ def comment(i, body="hello", uid=2, login="alice", updated=T0):
     return {"id": i, "body": body, "updated_at": updated, "user": {"id": uid, "login": login}}
 
 
-def review(i, state="COMMENTED", body="", uid=2, login="alice", submitted=T0, commit=None):
-    return {"id": i, "state": state, "body": body, "submitted_at": submitted, "commit_id": commit or sha(i),
-            "user": {"id": uid, "login": login}}
+def review(i, state="COMMENTED", body="", uid=2, submitted=T0):
+    return {"id": i, "state": state, "body": body, "submitted_at": submitted, "commit_id": sha(i),
+            "user": {"id": uid, "login": "alice"}}
 
 
 A, C = "a" * 40, "c" * 40
@@ -117,9 +117,6 @@ if r.get("flood"):
         out.write(b"x" * 65536)
     out.flush()
     sys.exit(0)
-if "raw" in r:
-    out.write(r["raw"].encode())
-    sys.exit(r.get("rc", 0))
 status, nl = r.get("status", 200), r.get("nl", "\r\n")
 headers = list(r.get("headers", {}).items())
 etag = r.get("etag")
@@ -130,7 +127,7 @@ if etag and inm == etag:
 text = r.get("pre", "") + "%%s %%d X%%s" %% (r.get("proto", "HTTP/2.0"), status, nl) + "".join("%%s: %%s%%s" %% (k, v, nl) for k, v in headers) + nl
 body = "" if status == 304 and "text" not in r else (r["text"] if "text" in r else json.dumps(r.get("body")))
 out.write((text + body).encode())
-sys.exit(r.get("rc", 0 if status < 300 else 1))
+sys.exit(0 if status < 300 else 1)
 '''
 
 
@@ -386,7 +383,6 @@ class SliceTest(SliceBase):
                          [prefix + [ep] for ep in ("user", LIST, ic(1), rc(1), rv(1))], "no --paginate, --cache or --jq; serial")
         self.assertTrue(all(c["prompt"] == "1" and c["pager"] == "cat" and not c["debug"] and not c["stdin_tty"] for c in calls))
         self.gh.clear()
-        self.st["next_poll_at"] = 0
         items, err = self.slice(self.now + 600)
         self.assertEqual((items, err), ([], None))
         calls = self.gh.calls()
@@ -446,7 +442,6 @@ class SliceTest(SliceBase):
         items, err = self.slice()
         self.assertEqual(self.kinds(items), [(3, "pr-opened")], "a new PR wakes once: its history is part of the opening")
         self.assertEqual(items[0]["head_sha"], sha(3))
-        self.st["next_poll_at"] = 0
         self.assertEqual(self.slice(), ([], None), "and never again")
 
     def test_restart_mid_seed_resumes(self):
@@ -508,7 +503,6 @@ class SliceTest(SliceBase):
             self.gh.repo([pull(1), pull(3), pull(4)])  # 2 closed and 4 opened while the first scan runs
             got = []
             for _ in range(12):
-                self.st["next_poll_at"] = 0
                 items, err = self.slice()
                 self.assertIsNone(err)
                 self.assertTrue(self.st["seeded"] or not items, "nothing before the whole scan is done")
@@ -596,12 +590,11 @@ class SliceTest(SliceBase):
         self.assertEqual(self.slice()[0], [], "a pending review is recorded, never a wake")
         self.assertIn("22", self.st["prs"]["1"]["reviews"])
 
-    def comment_wake(self, i, pr=1, **kw):
+    def comment_wake(self, i, **kw):
         """One poll where PR 1 gains comment i (and nothing else); the wake kinds it makes."""
         n = len(self.comments)
         self.comments.append(comment(i))
-        self.gh.repo([pull(pr, updated="2027-01-%02dT00:00:00Z" % (n + 1), **kw)], comments={pr: list(self.comments)})
-        self.st["next_poll_at"] = 0
+        self.gh.repo([pull(1, updated="2027-01-%02dT00:00:00Z" % (n + 1), **kw)], comments={1: list(self.comments)})
         items, err = self.slice()
         self.assertIsNone(err)
         return self.kinds(items)
@@ -621,7 +614,6 @@ class SliceTest(SliceBase):
         # a push resets it, and the suppressed comments never replay
         self.comments.append(comment(300))
         self.gh.repo([pull(1, updated="2027-02-01T00:00:00Z", head=sha("new"))], comments={1: list(self.comments)})
-        self.st["next_poll_at"] = 0
         self.assertEqual(self.kinds(self.slice()[0]), [(1, "pr-updated"), (1, "pr-comment")])
         self.assertEqual(self.st["prs"]["1"]["comment_streak"], 0)
         self.assertEqual(self.st["prs"]["1"]["comment_suppressed"], 0)
@@ -638,14 +630,11 @@ class SliceTest(SliceBase):
             if what == "review":
                 self.gh.repo([pull(1, updated="2027-03-01T00:00:00Z")], comments={1: list(self.comments)},
                              reviews={1: [review(50, "APPROVED")]})
-                self.st["next_poll_at"] = 0
                 self.assertEqual(self.kinds(self.slice()[0]), [(1, "pr-review")])
             else:
                 self.gh.repo([pull(2)])
-                self.st["next_poll_at"] = 0
                 self.slice()
                 self.gh.repo([pull(1, updated="2027-03-01T00:00:00Z")], comments={1: list(self.comments)})
-                self.st["next_poll_at"] = 0
                 self.assertEqual(self.kinds(self.slice()[0]), [(1, "pr-opened")])
             self.assertEqual((self.st["prs"]["1"].get("comment_streak", 0), self.st["prs"]["1"].get("comment_suppressed", 0)), (0, 0), what)
             self.assertEqual(self.comment_wake(400), [(1, "pr-comment")], what)
@@ -814,7 +803,6 @@ class SliceTest(SliceBase):
         self.gh.repo([pull(1, body=secret, title=secret)], comments={1: [comment(10, secret)]})
         self.slice()
         self.gh.queue(LIST, {"status": 401, "body": {"message": secret}, "headers": {}})
-        self.st["next_poll_at"] = 0
         items, err = self.slice()
         self.assertEqual(err.code, "auth")
         self.assertNotIn(secret, json.dumps(self.st), "titles, bodies and error bodies never reach the state")
@@ -842,12 +830,11 @@ class ChecksTest(SliceBase):
 
     def poll(self, after=300):
         self.now += after
-        self.st["next_poll_at"] = 0
         items, err = self.slice()
         self.assertIsNone(err)
         return [(i["number"], i["kind"], i.get("state")) for i in items if i["kind"] == "pr-checks"]
 
-    def start(self, *heads, **kw):
+    def start(self, *heads):
         """Seeded with nothing open, then the PRs open with these heads."""
         self.seed([])
         self.gh.repo([pull(i + 1, head=h) for i, h in enumerate(heads)])
@@ -974,9 +961,9 @@ class ChecksTest(SliceBase):
 
 
 class ErrorTest(SliceBase):
-    def err(self, resp, now=None):
+    def err(self, resp):
         self.gh.queue(LIST, dict(resp, headers=resp.get("headers", {})))
-        return self.slice(now)[1]
+        return self.slice()[1]
 
     def test_codes_and_backoff(self):
         self.gh.repo([pull(1)])
@@ -1073,7 +1060,7 @@ class PendingTest(Temp):
             return fh.read()
 
     def test_legacy_bytes_unchanged(self):
-        watch.pending_put(self.state, "17", " stall", " a;", "", "")
+        watch_pending.put(self.state, "17", " stall", " a;", "", "")
         self.assertEqual(self.text(), "opened: 17\nkinds:  stall\nevents:  a;\nnojarvis: \ntold: \n")
         p = watch_pending.read(self.state)
         self.assertEqual((p.meta, p.raw, p.bad), (None, None, False))
@@ -1103,7 +1090,7 @@ class PendingTest(Temp):
         tok = watch.pending_token(self.state)
         self.assertEqual(tok, str(cksum.crc("90|" + p.events)))
         meta = dict(p.meta, hold="red", due_at=5)
-        watch.pending_put(self.state, p.opened, p.kinds, p.events, p.nojarvis, p.told, meta)
+        watch_pending.put(self.state, p.opened, p.kinds, p.events, p.nojarvis, p.told, meta)
         self.assertEqual(watch.pending_token(self.state), tok, "hold and due time never change the token")
         # all items retired: back to the plain five lines
         meta = copy.deepcopy(watch_pending.read(self.state).meta)
@@ -1112,7 +1099,7 @@ class PendingTest(Temp):
         self.assertEqual(self.text(), "opened: 100\nkinds:  stall\nevents:  worker w1 stalled;\nnojarvis: \ntold: \n")
 
     def test_bad_meta_is_held(self):
-        watch.pending_put(self.state, "1", " pr-comment", " x;", "", "", "{not json")
+        watch_pending.put(self.state, "1", " pr-comment", " x;", "", "", "{not json")
         p = watch_pending.read(self.state)
         self.assertTrue(p.bad)
         self.assertEqual(p.raw, "{not json")
@@ -1143,7 +1130,7 @@ class PendingTest(Temp):
 
 
 class DecideTest(unittest.TestCase):
-    """watch_pending.decide, row by row (the design's wake matrix), on a fake clock."""
+    """watch_pending.decide, row by row (the wake matrix), on a fake clock."""
 
     def meta(self, urgent=None, first=1000, items=True):
         m = watch_pending.new_meta(None)
@@ -1153,16 +1140,14 @@ class DecideTest(unittest.TestCase):
             m["items"] = [item(1, first=first)]
         return m
 
-    def d(self, m, now, polling=True, band="green", active=False, idle="", **kw):
+    def d(self, m, now, polling=True, band="green", active=False, idle=""):
         calls = []
 
         def b():
             calls.append(1)
             return band
-        args = dict(batch_sec=60, idle_min=55, warm=60, cold=600, amber_min=30)
-        args.update(kw)
-        r = watch_pending.decide(m, now, args["batch_sec"], polling, b, lambda: active, idle, args["idle_min"],
-                                 args["warm"], args["cold"], args["amber_min"])
+        r = watch_pending.decide(m, now, batch_sec=60, polling=polling, band=b, active=lambda: active, idle=idle,
+                                 idle_min=55, warm=60, cold=600, amber_min=30)
         return r + (len(calls),)
 
     def test_urgent_only_needs_no_band(self):
@@ -1191,10 +1176,6 @@ class DecideTest(unittest.TestCase):
         self.assertEqual(self.d(m, 1599, band="amber")[:3], ("wait", "amber", 2800), "amber standalone floor")
         self.assertEqual(self.d(m, 2800, band="amber")[0], "all", "…which bounds starvation")
         self.assertEqual(self.d(m, 5000, band="green")[0], "all", "recovered after the window: at once, no restarted timer")
-
-    def test_unknown_band_is_not_green(self):
-        m = self.meta(first=1000)
-        self.assertEqual(self.d(m, 1600, band="amber")[0], "wait")
 
 
 # ---------------------------------------------------------------- the band PR wakes wait on
@@ -1316,9 +1297,8 @@ class LoopBase(Temp):
         text = "# Open\n\nJarvis session: %s\n\n## Running workers\n%s\n## Next\n" % (session, "".join(w + "\n" for w in workers))
         write(os.path.join(self.root, "handoffs/OPEN.md"), text)
 
-    def loop(self, sync=False, **cfg):
-        ctx = make_ctx(self.root, **dict(self.cfg, **cfg))
-        lp = watch.PrLoop(ctx, pr_watch.PrConfig.from_ctx(ctx), sync=sync)
+    def loop(self, sync=False):
+        lp = watch.PrLoop(self.ctx, pr_watch.PrConfig.from_ctx(self.ctx), sync=sync)
         self.loops.append(lp)
         return lp
 
@@ -1330,18 +1310,12 @@ class LoopBase(Temp):
             pr = IdlePr(ctx.state)
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             watch.watch_tick(ctx, self.br, self.pat, watch.Settings(ctx), pr)
-        self.err = err.getvalue()
         return out.getvalue()
 
     def due_now(self):
         st = pr_watch.load_state(self.state)
         st["next_poll_at"] = 0
         pr_watch.save_state(self.state, st)
-
-    def wait(self, lp, sec=20):
-        end = time.time() + sec
-        while lp.future is not None and not lp.future.done() and time.time() < end:
-            time.sleep(0.02)
 
     def pending(self):
         return watch_pending.read(self.state)
@@ -1534,7 +1508,6 @@ class LoopTest(LoopBase):
             watch.watch_pending_ack(self.ctx, tok)
         self.assertEqual(len(self.outbox()), 2, "a stale ack retires nothing")
         os.unlink(watch_pending.path(self.state))
-        self.open_md(session=None)
         write(os.path.join(self.root, "handoffs/OPEN.md"), "# Open\n\n## Running workers\n\n## Next\n")
         self.tick()
         self.tick()
@@ -1555,7 +1528,7 @@ class LoopTest(LoopBase):
         self.assertEqual(len(self.br.sends()), 1)
 
     def test_bad_meta_held_until_ack(self):
-        watch.pending_put(self.state, "1", " pr-comment", " x;", "", "", "{broken")
+        watch_pending.put(self.state, "1", " pr-comment", " x;", "", "", "{broken")
         self.tick()
         self.tick()
         self.assertEqual(self.br.sends(), [])
@@ -1567,7 +1540,7 @@ class LoopTest(LoopBase):
 
     def test_ack_of_bad_meta_brings_the_outbox_back_once(self):
         self.seed_outbox()
-        watch.pending_put(self.state, "1", " pr-comment", " x;", "", "", "{broken")
+        watch_pending.put(self.state, "1", " pr-comment", " x;", "", "", "{broken")
         self.tick()
         self.assertEqual(self.br.sends(), [], "held for the ack")
         with contextlib.redirect_stdout(io.StringIO()):
@@ -1592,7 +1565,7 @@ class LoopTest(LoopBase):
         self.assertFalse(any(ord(c) < 32 or 127 <= ord(c) < 160 for c in sends[0]), repr(sends[0]))
         meta = watch_pending.new_meta(None)
         meta["urgent"] = {"opened": 1, "kinds": " blocked stall", "events": " one;\n two;"}
-        watch.pending_put(self.state, "1", " blocked stall", " one; two;", "", "", meta)
+        watch_pending.put(self.state, "1", " blocked stall", " one; two;", "", "", meta)
         self.br.band = "red"  # urgent only: the aggregate as it was written
         self.tick()
         self.assertEqual(self.br.sends()[1][0], "[jarvis watch] one;\n two;", "the newlines between events stay")

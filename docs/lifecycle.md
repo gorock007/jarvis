@@ -94,9 +94,6 @@ automatic handover is due but must wait (the target low or unknown, the
 cooldown, an attempt already used), `jarvis status` says why: `automatic
 handover held since HH:MM: …`.
 
-An agy Jarvis is never idle-cleared unless `JARVIS_AGY_IDLE_CLEAR=1`. The
-default is `0`, since agy's window is 1M tokens.
-
 **Heavy suites take turns.** Workers run targeted checks (unit tests, lint,
 typecheck) freely. Suites your repo marks heavy (Docker, e2e, the full
 suite) run only under a lease shared by every process on the machine. Wrap

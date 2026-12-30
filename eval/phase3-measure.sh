@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Phase 3 done-when, measured (research plan v0.8-v1.0, Phase 3):
+# Phase 3 done-when, measured:
 #   1. after a Claude worker writes its handoff, does the watcher wake Jarvis within one tick?
 #   2. how many false stall wake-ups does a working Claude worker cause with worker events on,
 #      against the screen hash alone (events off)? Target: 80% fewer.

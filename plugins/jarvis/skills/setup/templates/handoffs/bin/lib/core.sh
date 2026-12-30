@@ -4,6 +4,7 @@
 die() { echo "jarvis: $*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 now() { date +%s; }
+rec_get() { awk -v k="$2" 'index($0, k ": ") == 1 {print substr($0, length(k) + 3); exit}' "$1" 2>/dev/null; } # $1 record, $2 key
 short() { printf '%s' "$1" | cut -c1-8; }
 mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; } # GNU first: GNU stat -f is a filesystem stat and succeeds
 
@@ -71,25 +72,6 @@ cap_summary() { # after cap_counts; as caps.py's cap_summary
 }
 cap_claim() { core_py claim "$@"; } # spawn_claim's check without perl's lease
 
-proj_root() { # $1 = a physical path: the nearest directory above it (or it) with a .git, else itself
-  local d=$1
-  while [ -n "$d" ] && [ "$d" != / ]; do
-    [ -e "$d/.git" ] && { printf '%s\n' "$d"; return; }
-    d=${d%/*}
-  done
-  printf '%s\n' "$1"
-}
-
-heavy() { case "$1" in opus|fable|unknown) return 0 ;; esac; return 1; } # counts toward the Opus cap
-
-dur() { # $1 = seconds: 2d03h, 5h10m, 7m
-  local s=$1
-  [ "$s" -ge 0 ] 2>/dev/null || s=0
-  if [ "$s" -ge 86400 ]; then printf '%dd%02dh' $((s / 86400)) $((s % 86400 / 3600))
-  elif [ "$s" -ge 3600 ]; then printf '%dh%02dm' $((s / 3600)) $((s % 3600 / 60))
-  else printf '%dm' $((s / 60)); fi
-}
-
 # ---------------------------------------------------------------- OPEN.md
 
 # "Jarvis session: external · <agent>/<model>": a lead in the user's own terminal or ADE
@@ -104,12 +86,6 @@ jarvis_external() { [ "$(sed -n 's/^Jarvis session:[[:space:]]*//p' "$OPEN" 2>/d
 running_lines() {
   awk '/^## /{on = ($0 ~ /^## Running workers/); next} on && /^- /' "$OPEN" 2>/dev/null
 }
-
-claude_sessions() { # Jarvis (on Claude) plus every running Claude worker
-  echo $(( $(running_lines | grep -c '· claude/') + $(lead_n) ))
-}
-
-# lead_n, lead_who and the rest of the agent Jarvis runs on: lib/lead.sh
 
 # Every rewrite of OPEN goes to a temp file beside it, renamed over it: written in place it is
 # empty for a moment, and a command reading it then found no Jarvis and no workers.

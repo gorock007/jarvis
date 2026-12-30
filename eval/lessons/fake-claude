@@ -61,8 +61,6 @@ elif mode == "replacement":
     response["review"] = [replacement]
     response["retired"] = [{"id": prior["id"], "action": "superseded", "replacement": replacement["id"],
                             "reason": "The supplied evidence supports this correction.", "evidence": replacement["evidence"]}]
-elif mode == "custom":
-    response = json.loads(Path(os.environ["LESSONS_FAKE_RESPONSE"]).read_text())
 envelope = os.environ.get("LESSONS_FAKE_ENVELOPE", "structured")
 extra = {}
 if envelope == "structured":

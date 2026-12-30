@@ -257,7 +257,7 @@ hook_jarvis() { # terminal, session, optional fence result already checked by ho
     hook_lead_fence jarvis claude "${JARVIS_LEAD_GENERATION:-}" "$1"; fence=$?
   fi
   case "$fence" in 0) return 0 ;; 1) return 1 ;; esac
-  if [ "${JARVIS_ROLE:-}" != worker ] && [ -z "$1" ] && jarvis_external && [ -n "$2" ] \
+  if [ -z "$1" ] && jarvis_external && [ -n "$2" ] \
      && [ "$(jq -r '.session_id // empty' "$STATE/lead.external.json" 2>/dev/null)" = "$2" ]; then
     return 0
   fi

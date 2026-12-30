@@ -36,7 +36,7 @@ import subprocess
 import sys
 import time
 
-from jarvis_core import Die, bridge, caps, context, lead_quota, lead_state, lead_supervisor, procs, textio
+from jarvis_core import Die, bridge, caps, context, lead_quota, lead_state, lead_supervisor, procs, textio, watch_pending
 
 OK, REFUSED, USAGE, BUSY = 0, 1, 2, 75
 HEADINGS = ("Current objective", "User decisions and authorization", "Work completed and evidence",
@@ -74,8 +74,8 @@ class Caller:
         return self.kind == "lead"
 
 
-def caller(env=None):
-    env = os.environ if env is None else env
+def caller():
+    env = os.environ
     if env.get("JARVIS_ROLE") == "worker":
         raise Die("a worker can't hand the lead over (JARVIS_ROLE=worker)", REFUSED)
     g, b = env.get("JARVIS_LEAD_GENERATION", ""), env.get("JARVIS_LEAD_BOOT", "")
@@ -86,10 +86,10 @@ def caller(env=None):
     return Caller("user")
 
 
-def terminal_user(env=None, what="this"):
+def terminal_user(what="this"):
     """Refuse unless a person runs this in a plain terminal: no lead, worker or agent markers."""
-    env = os.environ if env is None else env
-    c = caller(env)
+    env = os.environ
+    c = caller()
     marks = [k for k in MARKERS if env.get(k)] + (["JARVIS_ROLE=%s" % env["JARVIS_ROLE"]] if env.get("JARVIS_ROLE") else [])
     if c.lead or marks:
         raise Die("%s is the terminal user's, in a terminal of their own (here: %s)"
@@ -219,13 +219,12 @@ def preflight(ctx, target):
     return None if ok else "no %s on PATH" % exe
 
 
-def admission(ctx, target, settings, now=None):
+def admission(ctx, target, settings):
     """(None or why the target is held, its observation): fresh in both windows, above the
     floor, not red, not limited, an intact ledger. Local files only (lead_quota.snapshot)."""
-    now = time.time() if now is None else now
     s = copy.copy(settings)
     s.agent, s.model, s.effort, s.error = target["agent"], target["model"], target["effort"], ""
-    snap = lead_quota.snapshot(ctx, now, s)
+    snap = lead_quota.snapshot(ctx, time.time(), s)
     obs, health = snap["observations"][target["agent"]], snap["health"][target["agent"]]
     band = caps.band(bridge.Bridge(ctx), timeout=2) if target["agent"] == "claude" else None
     return lead_quota.admit_target(obs, health, s, band), obs
@@ -551,14 +550,10 @@ def status(ctx, how):
     except lead_state.StateError as e:
         doc, err = None, str(e)
     eff = context.effective_lead(ctx)
-    info = None
     alive = None
     if doc and doc["supervisor"]:
-        try:
-            info = live_info(ctx, doc)
-            alive = info is not None
-        except Die:
-            alive = None
+        with contextlib.suppress(Die):
+            alive = live_info(ctx, doc) is not None
     out = {"effective": eff, "primary": eff.get("primary"), "phase": doc["phase"] if doc else None,
            "generation": lead_supervisor.current_generation(doc) if doc else None, "terminal": doc["terminal"] if doc else None,
            "supervisor": dict(doc["supervisor"], alive=alive) if doc and doc["supervisor"] else None,
@@ -805,8 +800,7 @@ def project(ctx, d, gen, agent, terminal):
     lead_state.write_atomic(os.path.join(ctx.state, "lead.launch"),
                             ("agent: %s\nterminal: %s\ngeneration: %d\n" % (agent, terminal, gen)).encode(), 0o644)
     lead_state.write_atomic(os.path.join(ctx.state, "lead.stamp"), ("%d unknown\n" % int(time.time())).encode(), 0o644)
-    for name in ("lead.state", "session.json", "lead.external.json", "lead-limit", "lead-limit.told", "claude-clear-pending",
-                 "claude-clear-pending.generation"):
+    for name in [n for n in PROJECTIONS if n not in ("lead.launch", "lead.stamp")]:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(os.path.join(ctx.state, name))
     for name in os.listdir(ctx.state):
@@ -868,11 +862,8 @@ def _git_names(ctx):
 
 def pending_alerts(ctx):
     """The watcher's alerts not yet delivered (watch.pending's events), at most 30."""
-    with contextlib.suppress(OSError):
-        for line in textio.read_lines(os.path.join(ctx.state, "watch.pending"))[:200]:
-            if line.startswith("events: "):
-                return ["- " + e.strip()[:200] for e in line[8:].split(";") if e.strip()][:30]
-    return []
+    p = watch_pending.read(ctx.state)
+    return ["- " + e.strip()[:200] for e in p.events.split(";") if e.strip()][:30] if p else []
 
 
 def emergency(doc, req, opened, pend, names):
@@ -977,8 +968,7 @@ def cmd_lead_hook(ctx, args):
     quiescing   none                            source is being stopped
     failed      none                            no owner
 
-    Hooks: prompt, jarvis (identity only), launch, working, stop, unknown,
-    limit, ok, event-working/stop/ended/permission/waiting/notification/limit.
+    `jarvis` is an identity-only check, not a hook.
     Starting permits the target's first prompt before --accept; it never permits
     the outgoing generation. With no managed markers, absent state or a stale
     active owner takes the legacy path, just as context.effective_lead does:
@@ -1082,7 +1072,6 @@ def cmd_lead_primary(ctx, args):
     box = {}
 
     def change(d):
-        d = copy.deepcopy(d)
         if d["phase"] == "failed" and d["request"]:
             box["closed"] = dict(d["request"], closed_at=time.time(), outcome="replaced-by-primary")
             d["request"] = None

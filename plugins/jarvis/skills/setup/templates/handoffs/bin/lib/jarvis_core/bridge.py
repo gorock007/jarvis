@@ -36,9 +36,9 @@ class Bridge:
             raise Die("internal: spawn stays in bash; the bridge never starts a worker")
         return self.run("host", op, *args, timeout=timeout)
 
-    def config(self, names, timeout=None):
+    def config(self, names):
         """The named JARVIS_* settings as a fresh bash resolves them: {name: value or None (unset)}."""
-        rc, out, err = self.run("config", *names, timeout=timeout)
+        rc, out, err = self.run("config", *names)
         if rc != 0:
             raise Die("the bridge failed (exit %d): %s" % (rc, (err.strip().splitlines() or ["no message"])[-1]))
         vals = out.split("\0")

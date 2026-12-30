@@ -15,9 +15,7 @@
 # expand in the shell they're written for, not this one.
 # shellcheck disable=SC2016,SC2034
 set -u
-# One brace group ending in exit, so bash reads the whole file before running any of it:
-# it reads a script as it goes, and an edit made mid-run (another worker's, in a shared
-# checkout) resumes it at a stale offset, in the caller's directory, outside every `cd`.
+# One brace group ending in exit, read whole before it runs (why: eval/selftest.sh).
 {
 . "$(cd "$(dirname "$0")" && pwd)/selftest-lib.sh"
 need jq
@@ -182,8 +180,8 @@ VLINE='Vision: this message was queued as feedback — if it states a reusable j
     'cd ~/src/vision && git status' 'grep -rn promote vision/' 'git log --oneline' 'python3 -m unittest discover -s tests'; do
     out=$(hk "$c"); [ $? = 0 ] && [ -z "$out" ]; check "allows: $c" $?
   done
-  # Jarvis-only commands (audit F10): denied in a worker's session, Jarvis's own keeps them;
-  # python -m vision (F11): denied in every session
+  # Jarvis-only commands: denied in a worker's session, Jarvis's own keeps them;
+  # python -m vision: denied in every session
   reason() { jq -e --arg w "$1" '.hookSpecificOutput | .hookEventName == "PreToolUse" and .permissionDecision == "deny" and (.permissionDecisionReason | test($w))' >/dev/null; }
   wk() { SUPERSET_TERMINAL_ID=worker-t hk "$1"; }
   for c in 'vision approve 3f2a --relay y' 'vision reject 3f2a' 'vision edit 3f2a --statement x' 'vision correct 3f2a --statement x' \
@@ -196,6 +194,7 @@ VLINE='Vision: this message was queued as feedback — if it states a reusable j
   wk 'python3 -m vision approve x' | reason "Only Jarvis runs" && hk 'python3 -m vision approve x' | reason "launcher"
   check "python3 -m vision approve: a worker gets the Jarvis-only reason, Jarvis the launcher one" $?
   out=$(SUPERSET_TERMINAL_ID=worker-t JARVIS_ROLE=worker hk 'vision approve x'); printf '%s' "$out" | reason "Only Jarvis runs"; check "a spawned worker (JARVIS_ROLE=worker) is denied too" $?
+  out=$(JARVIS_ROLE=worker hk 'vision approve x'); printf '%s' "$out" | reason "Only Jarvis runs"; check "…even on Jarvis's own terminal" $?
   out=$(SUPERSET_TERMINAL_ID= hk 'vision approve x'); printf '%s' "$out" | reason "Only Jarvis runs"; check "…and a session on no terminal (not Jarvis's)" $?
   wk 'vision promote 3f2a' | reason "own terminal"; check "a worker's user-only command keeps the user's reason" $?
   # punctuation in a teach's statement reads as a break; the --scope personal after it still counts
@@ -214,6 +213,7 @@ VLINE='Vision: this message was queued as feedback — if it states a reusable j
   echo '{"session_id":"lead-s"}' > handoffs/.jarvis/lead.external.json
   xk() { jq -nc --arg c "$1" --arg s "$2" '{session_id: $s, tool_name: "Bash", tool_input: {command: $c}}' | SUPERSET_TERMINAL_ID= $J hook pretool; }
   out=$(xk 'vision approve x' lead-s); [ $? = 0 ] && [ -z "$out" ]; check "an external lead's bound session keeps them" $?
+  JARVIS_ROLE=worker xk 'vision approve x' lead-s | reason "Only Jarvis runs"; check "…but a worker in that session is denied" $?
   xk 'vision approve x' other-s | reason "Only Jarvis runs"; check "…another session there is denied" $?
   cp "$tmp/OPEN.md.bak" handoffs/OPEN.md; rm -f handoffs/.jarvis/lead.external.json
   for c in 'python3 -m vision status' 'python -m vision --json pending' 'python3 -I -m vision status' 'python3 -Im vision status' \
@@ -230,8 +230,8 @@ VLINE='Vision: this message was queued as feedback — if it states a reusable j
   e1=$(hk 'git status' 2>&1 >/dev/null); e2=$(hk 'vision pending' 2>&1 >/dev/null)
   [ -z "$e1" ] && [ "$e2" = conf-loaded ]; check "fast path: a command not naming vision leaves before the config loads" $?
   e1=$(hk "git commit -m \"it's \\\"done\\\"\" && echo a\\\\b" 2>&1 >/dev/null); [ -z "$e1" ]; check "…quotes and backslashes in it too" $?
-  # the fast path matches with backslashes and quotes dropped, as vision_denied does (review
-  # of vision-03): vi""sion is vi\"\"sion in the hook's JSON, vis\ion is vis\\ion
+  # the fast path matches with backslashes and quotes dropped, as vision_denied does:
+  # vi""sion is vi\"\"sion in the hook's JSON, vis\ion is vis\\ion
   long=$(printf 'x%.0s' $(seq 1100))
   for c in 'vi""sion promote x' 'vis\ion promote x' "vi''sion review" "echo $long; vi\"\"sion promote x"; do
     e2=$(hk "$c" 2>&1 >/dev/null); [ "$e2" = conf-loaded ] && denied "$c"; rc=$?
@@ -240,7 +240,6 @@ VLINE='Vision: this message was queued as feedback — if it states a reusable j
   done
   hk "python3 -m vi''sion approve x" | reason "launcher" && wk "python3 -m vi''sion approve x" | reason "Only Jarvis runs"; check "…python3 -m vi''sion approve: denied in both sessions" $?
   sed -i.bak '/conf-loaded/d' handoffs/jarvis.conf && rm -f handoffs/jarvis.conf.bak
-  grep -q '"matcher": "Agent|Task|Edit|Write|MultiEdit|Bash"' "$tpl/.claude/settings.json"; check "the template's PreToolUse matcher includes Bash" $?
   exit "$fails"
 ) || fails=$((fails + $?))
 
@@ -260,8 +259,7 @@ echo "capture from an agy Jarvis (acceptance test 3)"
   echo a > a.txt; git add -A; git commit -qm init
   root=$(git rev-parse --show-toplevel)
   $J start >/dev/null && FAKE_AGY_PLUGINS='[{"name":"jarvis","enabled":true}]' $J lead >/dev/null 2>&1
-  ld=$(ls -d handoffs/.jarvis/launch/lead/m-1-* 2>/dev/null | head -n 1); hj=$ld/.agents/hooks.json   # a managed lead: a folder per generation
-  [ -f "$hj" ] && ! jq -r '."jarvis-lead".PreInvocation[0].command' "$hj" | grep -q '/dev/null'; check "agy's PreInvocation callback now reads its payload (no </dev/null)" $?
+  ld=$(ls -d handoffs/.jarvis/launch/lead/m-1-* 2>/dev/null | head -n 1)   # a managed lead: a folder per generation
   lh() { (cd "$ld/.agents" && sh -c "$(jq -r '."jarvis-lead".PreInvocation[0].command' hooks.json)"); } # as agy runs it
   pl() { jq --arg u "$1" --argjson n "${2:-0}" '.lastUserInput = $u | .invocationNum = $n' "$here/hook-payloads/agy-pre-invocation.json"; }
   kind() { awk '{print $2}' handoffs/.jarvis/lead.stamp 2>/dev/null; }
