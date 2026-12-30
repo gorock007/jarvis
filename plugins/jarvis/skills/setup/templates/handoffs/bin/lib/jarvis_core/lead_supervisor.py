@@ -812,6 +812,7 @@ class Supervisor:
         self.out = bytearray()      # for the terminal
         self.to_child = Typing()     # user input and sends
         self.frozen = False
+        self.unstopped = False       # the last stop didn't end the child: input is held, but Ctrl-C may leave
         self.tty_attrs = None
         self.fl = {}                 # the terminal descriptors' flags, restored in close
         self.job = self.job_done = None
@@ -927,7 +928,11 @@ class Supervisor:
                 continue
             prot = self.protected()
             q = Quiesce(c, prot, self.step) if prot is not None else None
-            res = q.wait() if q else ("isolation", "workers unknown")
+            while q and q.poll() is None:
+                if c.master is not None:
+                    self._from_child(c)  # on macOS a child that printed as it exits isn't gone until that is read
+                time.sleep(0.02)
+            res = q.result if q else ("isolation", "workers unknown")
             if res[0] == "stopped":
                 self._ended(c)
             else:
@@ -1140,8 +1145,8 @@ class Supervisor:
                     self._fail(req["id"], "the new lead exited (status %s) before it accepted" % c.status)
                 elif self.accept_by is not None and self.clock() >= self.accept_by:
                     self.frozen = True
-                    self._stop_child(lambda res: self._fail(req["id"], "no --accept within the deadline; stopped: %s"
-                                                            % res[1]))
+                    self._stop_child(lambda res: self._fail(req["id"], "no --accept within the deadline; %s: %s"
+                                                            % ("stopped" if res[0] == "stopped" else "not stopped", res[1])))
         elif phase == "failed":
             self.frozen = True
             if req["error"] is None and not req["launch_attempted"]:  # a terminal user's --retry
@@ -1246,14 +1251,17 @@ class Supervisor:
         self._stop_child(lambda res: self._stopped(res, rid, row))
 
     def _stop_child(self, done):
+        self.unstopped = False
         prot = self.protected()
         if prot is None:
+            self.unstopped = True
             done(("isolation", "the workers' PIDs can't be listed"))
             return
         c = self.child
         q = self.quiesce = Quiesce(c, prot, self.step)
 
         def finish(res):
+            self.unstopped = res[0] != "stopped"
             if res[0] == "unproven":
                 self._note_left(c, q)
             done(res)
@@ -1387,7 +1395,10 @@ class Supervisor:
         n = min(n, READ_MAX)
         if n == 0:
             return {"ok": True, "text": ""}
-        return {"ok": True, "text": sanitize(bytes(self.tail[-n:]))[-n:]}
+        text = sanitize(bytes(self.tail[-n:]))[-n:]
+        while len(json.dumps(text, ensure_ascii=False).encode("utf-8", "replace")) > MSG_MAX - 1024:
+            text = text[len(text) // 4 + 1:]  # escapes and U+FFFD take more bytes in the reply: its end is what counts
+        return {"ok": True, "text": text}
 
     def _rpc_prepare(self, req, doc):
         rid, text = req.get("request_id"), req.get("text")
@@ -1595,8 +1606,8 @@ class Supervisor:
         if not data:
             return False
         if self.frozen:
-            if self.child is None or self.child.exited:
-                if b"\x03" in data or b"\x04" in data:  # nothing runs: Ctrl-C or Ctrl-D leaves
+            if self.child is None or self.child.exited or (self.unstopped and self.quiesce is None):
+                if b"\x03" in data or b"\x04" in data:  # nothing runs, or it can't be stopped (close says so): leave
                     self.exit_code = 0
             return True  # held: never replayed into the next agent
         if len(self.to_child) + len(data) <= IN_MAX:
@@ -1940,6 +1951,7 @@ def detach(ctx, args, terminal):
     except SupervisorError as e:
         raise Die("lead-supervisor: %s" % e.msg, REFUSED)
     fd, pre = tempfile.mkstemp(prefix="detach.", suffix=".log", dir=launch)
+    fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) | os.O_APPEND)  # _bound empties it: writes go on from its end
     r, w = os.pipe()
     argv = [sys.executable, "-I", "-B", "-X", "utf8", os.path.join(os.path.dirname(os.path.abspath(__file__)), "__main__.py"),
             "lead-supervisor", "run", "--registered-fd", str(w), "--log", pre] + list(args)

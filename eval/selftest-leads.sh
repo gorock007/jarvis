@@ -387,6 +387,9 @@ EOF
         out=$($J lead 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'JARVIS_LEAD_MODEL is empty: an OpenCode Jarvis needs one' && noran
         check "lead=opencode: no model refuses, nothing started" $?
         echo JARVIS_LEAD_MODEL=gpt >> handoffs/jarvis.conf; $J lead >/dev/null 2>&1; [ $? = 1 ] && noran; check "…a model that isn't provider/model refuses" $?
+        echo JARVIS_LEAD_MODEL=prov//m-1 >> handoffs/jarvis.conf; $J lead >/dev/null 2>&1; [ $? = 1 ] && noran; check "…nor does one with an empty part" $?
+        printf '%s\n' JARVIS_LEAD_MODEL=openrouter/org/m-1 JARVIS_LEAD_EFFORT=high >> handoffs/jarvis.conf
+        out=$($J lead 2>&1); printf '%s' "$out" | grep -q 'takes no effort setting'; check "…a model id with a / of its own (openrouter/org/model) is taken" $?
         printf '%s\n' JARVIS_LEAD_MODEL=prov/m-1 JARVIS_LEAD_EFFORT=high >> handoffs/jarvis.conf
         out=$($J lead 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'takes no effort setting'; check "…an effort refuses" $?
         echo JARVIS_LEAD_EFFORT= >> handoffs/jarvis.conf

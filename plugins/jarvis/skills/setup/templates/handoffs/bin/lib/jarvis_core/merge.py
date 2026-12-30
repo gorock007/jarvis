@@ -41,7 +41,7 @@ def verify_exec(ctx, ho, reuse):
     age = cfg.raw("JARVIS_REUSE_MAX_AGE") or "7200"
     if not age.isdigit() or not age.isascii():
         verify_die("JARVIS_REUSE_MAX_AGE takes whole seconds (0 = never reuse), not '%s'" % age)
-    d = os.path.dirname(ctx.runner)
+    d = os.path.dirname(ctx.lib.rstrip("/"))  # beside lib/, through any symlink to bin/jarvis
     py = os.path.join(d, "jarvis-verify.py")
     if not os.path.isfile(py):
         verify_die("no %s — re-run jarvis:setup (nothing run)" % py)
@@ -49,7 +49,7 @@ def verify_exec(ctx, ho, reuse):
             "--bash", ctx.bash, "--max-sec", cfg.raw("JARVIS_VERIFY_MAX_SEC") or "7200",
             "--lock-wait", cfg.raw("JARVIS_LOCK_WAIT") or "3600", "--grace", cfg.raw("JARVIS_STOP_GRACE", ""),
             "--reuse=%d" % reuse, "--max-age", age, "--reuse-env", cfg.raw("JARVIS_REUSE_ENV") or "",
-            "--lock-dir", cfg.raw("JARVIS_LOCK_DIR") or os.path.join(os.environ.get("HOME", ""), ".jarvis/locks")]
+            "--lock-dir", cfg.raw("JARVIS_LOCK_DIR") or os.path.join(ctx.jhome, "locks")]
     sys.stdout.flush()
     sys.stderr.flush()
     os.execve(sys.executable, argv, bridge.bridge_env(os.environ))
@@ -128,7 +128,7 @@ def cmd_merge(ctx, args):
     if reason and outcome != "corrected":
         raise Die("--reason goes only with --outcome corrected")
     status = _first_word(handoff.field("status", at(ho)))
-    brief = _first_word(handoff.field("brief", at(ho)))
+    brief = handoff.brief_of(at(ho))
     agent = handoff.field("agent", at(ho))
     files = handoff.listed_files(at(ho))
     if not files:
@@ -142,7 +142,7 @@ def cmd_merge(ctx, args):
     changed = [p for _, p, _ in entries]
     # a staged rename (git mv) shows only its new path; its old one is a change all the same
     # (unless a new file now stands at the old path: then it is an ordinary change, added as one)
-    gone = {orig for xy, _, orig in entries if orig and xy[0] == "R"} - set(changed)
+    gone = {orig for xy, _, orig in entries if orig and "R" in xy} - set(changed)
     seen = set(changed) | gone
     bad = 0
     for f in files:
@@ -421,6 +421,7 @@ def _commit(ctx, o, ho, status, brief, agent, files, bad, push):
     except OSError as e:
         sys.stderr.write("mv: %s → %s: %s\n" % (ho, dest, e.strerror or e))
 
+    again = ". The handoff has moved to %s: once that is fixed, merge it from there: %s/bin/jarvis merge %s" % (dest, H, dest)
     sha = title = ""
     if paths:
         if skipped:
@@ -428,7 +429,7 @@ def _commit(ctx, o, ho, status, brief, agent, files, bad, push):
         if nofile:
             _say("merge: not committed (no such file): " + " ".join(nofile))
         if not gitio.add(root, [p for p in paths if p not in off]):
-            raise Die("git add failed")
+            raise Die("git add failed" + again)
         title = ""
         try:
             first = textio.read_lines(at(dest))[:1]
@@ -444,7 +445,7 @@ def _commit(ctx, o, ho, status, brief, agent, files, bad, push):
                 trailer = "Co-Authored-By: %s <%s> worker" % (name, w[1] if len(w) > 1 else "")
                 break
         if not gitio.commit(root, msg, paths, trailer):
-            raise Die("commit failed")
+            raise Die("commit failed" + again)
         sha = gitio.head_short(root)
         line = "merged %s · %d files" % (sha, len(files))
         stop_detail = "merged " + sha
@@ -495,7 +496,7 @@ def _commit(ctx, o, ho, status, brief, agent, files, bad, push):
             rec.append(r)
         logs.audit(ctx.state, "merge-outcome", ",".join(rec) or "-", brief,
                    "outcome=%s reason=%s" % (outcome, reason or "-"), sha or "-")
-        jev = os.path.join(os.path.dirname(ctx.runner), "jev.sh")  # $BIN/jev.sh, beside the runner
+        jev = os.path.join(os.path.dirname(ctx.lib.rstrip("/")), "jev.sh")
         if brief and os.access(jev, os.X_OK):
             sys.stdout.flush()
             subprocess.run([jev, "outcome", brief, outcome] + ([reason] if reason else []), cwd=root,

@@ -485,8 +485,18 @@ inst "$F" --upgrade --lead codex
 [ "$(changed_list)" = "$(git_list)" ] && lead_line | grep -q '^jarvis: codex/gpt-6.3-astra'; check "…the list exact, the jarvis: line codex's" $?
 commit "codex"; echo '# stale' > "$R/handoffs/skills/jarvis-run/references/gone.md"; commit "a stale skill file"
 inst "$F" --upgrade; [ $RC = 0 ] && [ ! -e "$R/handoffs/skills/jarvis-run/references/gone.md" ] && said 'gone.md — deleted'; check "a later upgrade keeps the skill copy matching the plugin" $?
-commit "x"; inst "$F" --upgrade --lead opencode --lead-model opencode/big-pickle
+commit "x"; echo finder > "$R/handoffs/skills/jarvis-run/.DS_Store"; git -C "$R" add -f handoffs/skills/jarvis-run/.DS_Store; commit "a Finder file"
+inst "$F" --upgrade; [ $RC = 0 ] && said "changed: nothing" && [ -f "$R/handoffs/skills/jarvis-run/.DS_Store" ]; check "a .DS_Store is no change, and isn't deleted" $?
+inst "$F" --upgrade --lead opencode --lead-model opencode/big-pickle
 [ $RC = 0 ] && conf JARVIS_LEAD_AGENT=opencode && grep -q '^JARVIS_LEAD_MODEL=opencode/big-pickle ' "$R/handoffs/jarvis.conf"; check "--lead opencode --lead-model provider/model" $?
+
+commit "opencode"; printf '%s\n' JARVIS_MODELS_REFRESH_H=1 JARVIS_AGY_QUOTA_REFRESH_MIN=1 >> "$R/handoffs/jarvis.conf"; commit "refresh often"
+inst "$F" --upgrade; sleep 2
+[ $RC = 0 ] && ! grep -qE '^(claude|codex|agy|opencode) ' "$FAKE_LOG" && home_clean; check "refresh hours set in jarvis.conf: its status still runs no agent CLI" $?
+
+oldrepo "$F"; mkdir -p "$tmp/wts"; git -C "$R" worktree add -q --detach "$tmp/wts/r-1/w1"
+OUT=$(JARVIS_WORKTREE_DIR="$tmp/wts"; export JARVIS_WORKTREE_DIR; inst "$F" --upgrade; printf '%s\nrc=%s\n' "$OUT" "$RC")
+said "rc=0" && hand_list | grep -q "a worker worktree is still here.*wts/r-1/w1" && [ -f "$tmp/wts/r-1/w1/AGENTS.md" ]; check "a worker worktree 1.5 kept: named, to remove by hand" $?
 
 newrepo "Makefile=test:"; inst "$F" --yes --host headless; chmod -x "$R/handoffs/bin/jarvis-headless.py"; commit "headless, mode lost"
 inst "$F" --upgrade
@@ -630,6 +640,12 @@ inst "$F" --upgrade; [ $RC = 1 ] && said "uncommitted changes" && said "  AGENTS
 git -C "$R" checkout -q -- . && rm -f "$R/notes.txt"
 printf '\n## Running workers\n- 2026-11-27 08:00 · claude/claude-opus-5-5 high · term abc123 · handoffs/briefs/x.md\n' >> "$R/handoffs/OPEN.md"; commit "a worker"; before=$(sums)
 inst "$F" --upgrade; [ $RC = 1 ] && said "workers are running" && said "term abc123" && [ "$(sums)" = "$before" ] && no_stage; check "OPEN.md lists a running worker: refused" $?
+oldrepo "$F"; mkdir -p "$R/handoffs/.jarvis"; before=$(sums)
+python3 -c 'import time; time.sleep(120)' jarvis-ui.py & uipid=$!
+echo "$uipid Thu Jan  1 00:00:00 1970" > "$R/handoffs/.jarvis/ui.pid"
+inst "$F" --upgrade; [ $RC = 1 ] && said "the web chat is running (pid $uipid)" && [ "$(sums)" = "$before" ] && no_stage; check "1.5's web chat still running: refused, says how to stop it" $?
+kill "$uipid" 2>/dev/null; wait "$uipid" 2>/dev/null
+inst "$F" --upgrade; [ $RC = 0 ]; check "…and once it has stopped, it upgrades" $?
 oldrepo "$F"; echo 'JARVIS_PLUGIN_VERSION=99.0.0' >> "$R/handoffs/jarvis.conf"; commit "from the future"; before=$(sums)
 inst "$F" --upgrade; [ $RC = 1 ] && said "jarvis 99.0.0 upgraded this repo last" && [ "$(sums)" = "$before" ] && no_stage; check "a repo upgraded by a newer plugin: refused" $?
 inst_on "$nopy" "$F" --upgrade; [ $RC = 1 ] && said "no python3 on PATH" && [ "$(sums)" = "$before" ] && no_stage; check "--upgrade without python3: refused, nothing written" $?
@@ -845,11 +861,14 @@ make check && echo a/b"
   grep -q 'workers on codex\.' "$R/handoffs/JARVIS.md" && grep -qF '`make check && echo a/b`' "$R/CLAUDE.md"; check "…workers and checks as typed" $?
   F=$(fakes opencode tmux); newrepo
   tty "$F" "
+9
+0
 2
 
 
 
 "
+  said "9: not on the list" && said "0: not on the list"; check "opencode: a number that isn't on the list is asked again" $?
   [ $RC = 0 ] && grep -q '^JARVIS_LEAD_MODEL=anthropic/claude-sonnet-5-5 ' "$R/handoffs/jarvis.conf"; check "opencode: lists opencode models and takes a number" $?
   said "opencode/big-pickle" && ! said "not an id"; check "…the list holds only well-formed provider/model ids" $?
   newrepo; tty "$F" "" --yes --lead-model opencode/big-pickle

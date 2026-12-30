@@ -437,7 +437,7 @@ def parse_files(text, handoff_rel):
         line = lines[i]
         m = FENCE.match(line)
         if fence:
-            if m and m.group(2)[0] == fence[0] and not m.group(3).strip():
+            if m and m.group(2)[0] == fence[0] and len(m.group(2)) >= len(fence) and not m.group(3).strip():
                 fence = None
             continue
         if m:
@@ -494,7 +494,7 @@ class Verify:
         self.child = None          # (Popen, pgid, start) of the running check
         self.cleaned = False
         self.sig = None
-        self.result = {}
+        self.result, self.owner = {}, {}
         self.run = self.lease = self.lease_path = self.key = self.reused = None
         self.class_specs = {}
 
@@ -613,7 +613,7 @@ class Verify:
             if len(rec) < 4:
                 continue
             out.add(rec[3:].decode("utf-8", "surrogateescape"))
-            if rec[0:1] in (b"R", b"C"):
+            if b"R" in rec[:2] or b"C" in rec[:2]:   # staged, or in the worktree after git add -N
                 if i < len(raw):
                     out.add(raw[i].decode("utf-8", "surrogateescape"))
                 i += 1
@@ -1260,9 +1260,7 @@ class Verify:
                 argv = [self.ctl_runner, "_verify-lock", b["class"], "--"] + argv
             log = os.path.join(self.results, "check-%d.log" % b["n"])
             label = "  check %d/%d · %s · %ds" % (b["n"], n, b["class"], b["timeout"])
-            t0 = time.time()
             code, how, ran = self.supervise(argv, env, log, marker, b)
-            took = int(time.time() - t0)
             self.save_result(check=b["n"])
             if how == "ok" and code == 0:
                 say("%s · passed (%ds)" % (label, ran))
@@ -1280,7 +1278,7 @@ class Verify:
                 say("%s · TIMED OUT after %ds; its process group was stopped" % (label, b["timeout"]))
                 self.show_tail(log)
                 self.save_result(child_exit="-")
-                raise Fail(124, "check %d/%d timed out after %ds (timeout=%d)" % (b["n"], n, took, b["timeout"]))
+                raise Fail(124, "check %d/%d timed out after %ds (timeout=%d)" % (b["n"], n, ran, b["timeout"]))
             say("%s · FAILED (exit %d, %ds) — last %d lines:" % (label, code, ran, TAIL))
             tail = self.show_tail(log)
             self.save_result(child_exit=code)
@@ -1739,7 +1737,8 @@ class Doctor:
         ok = remove_attempt(self.root, t["dir"], t["tree"], t["admin"], (os.path.join(self.vroot, t["key"]),))
         if ok and t["tree"] in self.registered():
             ok = False
-        done.append("removed its worktree" if t["registered"] else "removed its folder")
+        if ok:
+            done.append("removed its worktree" if t["registered"] else "removed its folder")
         res = os.path.join(self.state, "verify-results", t["name"], "result")
         if self.mark_result(res, ok):
             done.append("result marked interrupted")
@@ -1751,7 +1750,7 @@ class Doctor:
             say("doctor: orphaned verification %s: %s" % (where, "; ".join(done)))
         else:
             say("doctor: orphaned verification %s: cleanup FAILED, something is left there or registered "
-                "(git worktree list); %s" % (where, "; ".join(done[:-1]) or "nothing else done"))
+                "(git worktree list); %s" % (where, "; ".join(done) or "nothing else done"))
 
     def mark_result(self, res, ok=True):
         """An attempt's result still at status: running → interrupted."""

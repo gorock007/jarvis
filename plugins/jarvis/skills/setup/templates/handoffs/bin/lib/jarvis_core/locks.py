@@ -45,6 +45,18 @@ class MkdirLock:
             return False
         return a > self.stale_sec if self.stale_strict else a >= self.stale_sec
 
+    def _break(self):
+        """A stale lock removed; False when it isn't stale, or can't be removed (a file in it, say): still held."""
+        if not self._stale():
+            return False
+        try:
+            os.rmdir(self.path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return False
+        return True
+
     def acquire(self):
         """True once held; False when it stays held by someone else (the caller says so, as bash does)."""
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
@@ -56,15 +68,11 @@ class MkdirLock:
                 return True
             except FileExistsError:
                 pass
-            if self.stale_each_try and self._stale():
-                with contextlib.suppress(OSError):
-                    os.rmdir(self.path)
+            if self.stale_each_try and self._break():
                 continue
             i += 1
             if i >= self.tries:
-                if not self.stale_each_try and self._stale():
-                    with contextlib.suppress(OSError):
-                        os.rmdir(self.path)
+                if not self.stale_each_try and self._break():
                     continue
                 return False
             time.sleep(self.interval)

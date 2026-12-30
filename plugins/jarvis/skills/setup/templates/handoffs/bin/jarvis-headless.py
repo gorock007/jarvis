@@ -283,13 +283,17 @@ class Run(object):
 
 # ---------------------------------------------------------------- processes
 
-def ps_table():
-    """pid → {ppid, uid, start} for every live (non-zombie) process; start as bin/jarvis's lstart_of."""
+def ps_table(strict=False):
+    """pid → {ppid, uid, start} for every live (non-zombie) process; start as bin/jarvis's lstart_of.
+    When ps fails: {}, or with strict (whoever stops processes, or needs them gone) a Fail."""
     try:
-        raw = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,uid=,stat=,lstart="], stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, env=dict(os.environ, TZ="UTC", LC_ALL="C")).stdout
-    except OSError:
-        return {}
+        p = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,uid=,stat=,lstart="], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, env=dict(os.environ, TZ="UTC", LC_ALL="C"))
+        raw, why = p.stdout, "exit %d" % p.returncode if p.returncode else ""
+    except OSError as e:
+        raw, why = b"", str(e)
+    if strict and why:
+        raise Fail(EX_FAIL, "ps failed (%s): what still runs is unknown; try again" % why)
     t = {}
     for line in raw.decode("ascii", "replace").splitlines():
         f = line.split()
@@ -338,7 +342,7 @@ def same_process(pid, start, uid):
 
 def ancestors():
     """This process and every process above it: never a signal target."""
-    t, p, seen = ps_table(), os.getpid(), set()
+    t, p, seen = ps_table(strict=True), os.getpid(), set()
     while p and p > 1 and p not in seen:
         seen.add(p)
         p = t.get(p, {}).get("ppid", 0)
@@ -1181,27 +1185,30 @@ def spawn_supervisor(run, n, gen):
 
 
 def restore_after_abort(run, n, gen, status, note):
-    """Under the lock: an unstarted invocation is cancelled. Initial → run closed; resume → as before."""
+    """An unstarted invocation is cancelled, under the lock."""
     with lifecycle_lock(run.dir):
         cur = run.current()
-        if cur.get("generation") != gen:
-            return False
-        req = read_json(os.path.join(run.inv_dir(n), "request.json"), {})
-        if req.get("prior"):
-            prior = req["prior"]
-            prior["schema"], prior["run"], prior["root"] = SCHEMA, run.id, run.root
-            if cur.get("phase") == "closing":
-                prior["phase"] = "closing"
-            run.save(prior)
-        else:
-            cur.update(phase="closing" if cur.get("phase") == "closing" else "closed", ended=now(), closed=now())
-            run.save(cur)
-        res = os.path.join(run.inv_dir(n), "result.json")
-        if not os.path.lexists(res):
-            atomic_json(res, {"schema": SCHEMA, "run": run.id, "invocation": n, "generation": gen, "status": status,
-                              "note": note, "exit_code": None, "signal": None, "result_recognized": False,
-                              "ended": now(), "active_sec": 0})
-        return True
+        if cur.get("generation") == gen:
+            cancel_locked(run, cur, n, gen, status, note)
+
+
+def cancel_locked(run, cur, n, gen, status, note):
+    """The lock held: an unstarted invocation is cancelled. Initial → run closed; resume → as before."""
+    req = read_json(os.path.join(run.inv_dir(n), "request.json"), {})
+    if req.get("prior"):
+        prior = req["prior"]
+        prior["schema"], prior["run"], prior["root"] = SCHEMA, run.id, run.root
+        if cur.get("phase") == "closing":
+            prior["phase"] = "closing"
+        run.save(prior)
+    else:
+        cur.update(phase="closing" if cur.get("phase") == "closing" else "closed", ended=now(), closed=now())
+        run.save(cur)
+    res = os.path.join(run.inv_dir(n), "result.json")
+    if not os.path.lexists(res):
+        atomic_json(res, {"schema": SCHEMA, "run": run.id, "invocation": n, "generation": gen, "status": status,
+                          "note": note, "exit_code": None, "signal": None, "result_recognized": False,
+                          "ended": now(), "active_sec": 0})
 
 
 def activate(a):
@@ -1252,7 +1259,7 @@ def abort(a):
             raise Fail(EX_BUSY, "%s: invocation %d already started; use close" % (run.id, n))
         if cur["phase"] not in ("starting", "closing"):
             raise Fail(EX_FAIL, "%s: nothing prepared to abort (phase %s)" % (run.id, cur["phase"]))
-    restore_after_abort(run, n, gen, "aborted", "aborted before activation")
+        cancel_locked(run, cur, n, gen, "aborted", "aborted before activation")  # checked and done in one hold: it can't start between
     left = wait_gone([{"pid": o.get("supervisor_pid"), "start": o.get("supervisor_start"), "uid": o.get("uid")}],
                      3) if o.get("supervisor_pid") else []
     for p in left:
@@ -1494,7 +1501,9 @@ class Supervisor(object):
             c = run.current()
             if self.mine(c):
                 if rc is not None and c["phase"] == "running":
-                    c["phase"] = "interrupted" if c.get("interrupt_requested") == self.gen else "exited"
+                    # one that ignored the interrupt and finished its turn has simply exited
+                    done = code == 0 and st["result"] and not st["error"]
+                    c["phase"] = "interrupted" if c.get("interrupt_requested") == self.gen and not done else "exited"
                 c.update(ended=now(), exit_code=code, signal=sig, native_session=session, session_error=session_error)
                 run.save(c)
                 phase = c["phase"]
@@ -1578,7 +1587,7 @@ def resume_blocker(run, cur, table=None):
         return "the run is %s" % ph, EX_REFUSED
     if ph not in ("exited", "interrupted"):
         return "invocation %d is %s" % (cur["invocation"], ph), EX_BUSY
-    table = table if table is not None else ps_table()
+    table = table if table is not None else ps_table(strict=True)
     alive = live(owned_procs(run, table), table)
     busy = [p for p in alive if p["role"] in ("cli", "supervisor")]
     if busy:
@@ -1601,14 +1610,16 @@ def interrupt(a):
             raise Fail(EX_NOTRUN, "%s: no running CLI to interrupt" % run.id)
         cur["interrupt_requested"] = cur["generation"]
         run.save(cur)
-    table = ps_table()
+    table = ps_table(strict=True)
     procs = [p for p in live(owned_procs(run, table, only=n), table) if p["role"] != "supervisor"]
     cli = [p for p in procs if p["role"] == "cli"]
     if not cli:
         raise Fail(EX_NOTRUN, "%s: the CLI exited" % run.id)
     cli = cli[0]
     res = signal_verified(cli["pid"], cli["start"], cli["uid"], signal.SIGINT, ancestors())
-    left = wait_gone(procs, a.wait)
+    left = wait_gone(procs, a.wait) or live(procs, ps_table(strict=True))
+    if res == "gone" and not left:
+        raise Fail(EX_NOTRUN, "%s: the CLI exited" % run.id)
     if res == "sent" and not left:
         # the CLI is gone; let the supervisor record the end and exit, so a send right after finds no running phase
         o = read_json(os.path.join(run.inv_dir(n), "owner.json"), {})
@@ -1650,7 +1661,7 @@ def close_run(a):
     protect = ancestors()
     grace = a.grace if a.grace is not None else env_num("JARVIS_STOP_GRACE", 10)
     reap = a.reap if a.reap is not None else int(env_num("JARVIS_REAP", 1))
-    table = ps_table()
+    table = ps_table(strict=True)
     procs = live(owned_procs(run, table), table)
     keep = set(a.keep or [])       # descendants a handoff declared under "Processes left running"; never the CLI
     kept = [p for p in procs if p["role"] == "descendant" and key(p["pid"], p["start"]) in keep]
@@ -1665,6 +1676,7 @@ def close_run(a):
         for p in left:
             audit.append((p["pid"], "KILL", signal_verified(p["pid"], p["start"], p["uid"], signal.SIGKILL, protect)))
         left = wait_gone(left, 3)
+    left = left or live(order, ps_table(strict=True))   # wait_gone can't tell gone from a ps that failed
     if left:
         run.log("=== close: %d owned process(es) still running: %s ===" % (
             len(left), ", ".join(str(p["pid"]) for p in left)))
@@ -1841,7 +1853,7 @@ def job_stop(a):
     protect = ancestors()
     grace = a.grace if a.grace is not None else env_num("JARVIS_STOP_GRACE", 10)
     reap = a.reap if a.reap is not None else int(env_num("JARVIS_REAP", 1))
-    table = ps_table()
+    table = ps_table(strict=True)
     head = {"pid": int(o["pid"]), "start": o["start"], "uid": int(o["uid"])}
     known = snapshot_owned(head, {}, table)
     procs = sorted([dict(e, role="descendant") for e in known.values() if e["alive"]], key=lambda e: -e["depth"])
@@ -1854,6 +1866,7 @@ def job_stop(a):
         audit += [(p["pid"], "KILL", signal_verified(p["pid"], p["start"], p["uid"], signal.SIGKILL, protect))
                   for p in left]
         left = wait_gone(left, 3)
+    left = left or live(procs, ps_table(strict=True))
     if left:
         out({"ok": False, "error": "failed", "job": a.job, "remaining": [brief_proc(p) for p in left],
              "signals": audit})

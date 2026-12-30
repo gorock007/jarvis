@@ -397,6 +397,9 @@ test ! -e src/old.txt && test "$(cat src/renamed.txt)" = old
 EOF
 V handoffs/hX.md >/dev/null 2>&1; check "a rename as a deleted and a created entry; the handoff's own entry is left out" $?
 git mv -k src/renamed.txt src/old.txt
+mv src/old.txt src/renamed.txt; git add -N src/renamed.txt
+V handoffs/hX.md >/dev/null 2>&1; check "…and one made with mv, its new name only marked with git add -N" $?
+git reset -q -- src/renamed.txt; mv src/renamed.txt src/old.txt
 leftover; check "…none of them left anything" $?
 
 echo "10. inputs"
@@ -627,6 +630,13 @@ manifest() { # $1 = checkout, $2 = attempt folder, $3 = PID it names as owner an
 ai="$r/handoffs/.jarvis/verify/standalone-hI/20260101T000000Z-2-bbbbbb"; mkdir -p "$ai"; manifest "$r" "$ai" "$dead"
 out=$(D --apply); printf '%s' "$out" | grep -q "^doctor: orphaned verification handoffs/.jarvis/verify/standalone-hI/${ai##*/}: removed its folder$" && [ ! -e "$ai" ]
 check "an add interrupted before it registered: its owned folder is removed" $?
+mkdir -p "$ai/stuck"; echo x > "$ai/stuck/x"; chmod 500 "$ai/stuck"; manifest "$r" "$ai" "$dead"
+mkdir -p "handoffs/.jarvis/verify-results/${ai##*/}"; echo 'status: running' > "handoffs/.jarvis/verify-results/${ai##*/}/result"
+out=$(D --apply); printf '%s' "$out" | grep -q "standalone-hI/${ai##*/}: cleanup FAILED, .*result marked interrupted$" && ! printf '%s' "$out" | grep -q 'removed its'; check "one it can't remove: FAILED, and not said to be removed" $?
+chmod 700 "$ai/stuck"; rm -rf "${ai%/*}"
+mv handoffs/.jarvis/verify "$tmp/verify.aside" 2>/dev/null; echo x > handoffs/.jarvis/verify
+out=$(V handoffs/hA.md 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -q 'verification error: ' && ! printf '%s' "$out" | grep -q Traceback; check "a verify folder that can't be made: exit 2, saying why" $?
+rm handoffs/.jarvis/verify; mv "$tmp/verify.aside" handoffs/.jarvis/verify 2>/dev/null
 r3="$tmp/r3"; git worktree add -q --detach "$r3" HEAD   # another checkout of the same repository
 mkdir -p "$r3/handoffs/bin" && cp handoffs/bin/jarvis handoffs/bin/jarvis-lock.pl handoffs/bin/jarvis-verify.py "$r3/handoffs/bin/" && cp -R handoffs/bin/lib "$r3/handoffs/bin/" \
   && cp handoffs/jarvis.conf "$r3/handoffs/"

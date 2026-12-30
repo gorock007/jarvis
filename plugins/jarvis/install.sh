@@ -141,7 +141,7 @@ model_ok() { # $1 = lead, $2 = model: prints why not and returns 1
   esac
   printf '%s\n' "$2" | grep -Eq "$MODEL_RE" || { echo "$2 isn't a model id"; return 1; }
   if [ "$1" = opencode ]; then
-    case "$2" in */*/*|*/) echo "$2: give it as provider/model (opencode models lists them)"; return 1 ;; */*) ;;
+    case "$2" in /*|*/|*//*) echo "$2: give it as provider/model (opencode models lists them)"; return 1 ;; */*) ;;
       *) echo "$2: give it as provider/model (opencode models lists them)"; return 1 ;; esac
   fi
   return 0
@@ -298,7 +298,7 @@ u_tree() { # $1 = template folder, $2 = repo folder: $2 staged as a copy of $1 (
   while IFS= read -r f; do
     [ -n "$f" ] && [ ! -e "$1/$f" ] && printf '%s\n' "$2/$f" >> "$UDEL"
   done <<EOF
-$(cd "$2" && find . -type f | sed 's|^\./||')
+$(cd "$2" && find . -type f ! -name .DS_Store | sed 's|^\./||')
 EOF
 }
 flat() { tr '\n\t' '  ' < "$1" | tr -s ' ' | sed 's/^ //; s/ $//'; }   # a file as one line, spaces squeezed
@@ -465,6 +465,11 @@ upgrade() {
   done)
   [ -z "$running" ] || die "workers are running: merge or close them first (handoffs/bin/jarvis status), then run this again
 $running"
+  # 1.x's web chat: this version removes it, the command that stops it included
+  if [ -f handoffs/bin/jarvis-ui.py ] && read -r d s 2>/dev/null < handoffs/.jarvis/ui.pid; then
+    case "$d" in ''|*[!0-9]*) ;; *) ! ps -o command= -p "$d" 2>/dev/null | grep -qF jarvis-ui.py \
+      || die "the web chat is running (pid $d), and this version has no command to stop it: handoffs/bin/jarvis ui --stop, then run this again" ;; esac
+  fi
   [ -s "$SHIPPED" ] || die "$SHIPPED is missing: this clone is incomplete, update it and run this again"
   v_to=$(plugin_version)
   [ -n "$v_to" ] || die "can't read the version in $PLUGIN/.claude-plugin/plugin.json"
@@ -519,6 +524,14 @@ $running"
     set -- "$@" "$f"
   done
   cp -p "$@" "$UN/handoffs/bin/" || die "can't stage handoffs/bin"
+  # worker worktrees 1.4 and 1.5 kept: this version neither lists nor removes them
+  if [ -f handoffs/bin/jarvis-worktree.py ]; then
+    while IFS= read -r d; do
+      [ -z "$d" ] || u_hand "a worker worktree is still here, and this version doesn't know it: $d (keep what you need from it, then git worktree remove $d)"
+    done <<EOF
+$(git worktree list --porcelain | sed -n 's/^worktree //p' | grep -F "$(cd "${JARVIS_WORKTREE_DIR:-${JARVIS_HOME:-$HOME/.jarvis}/worktrees}" 2>/dev/null && pwd -P || echo /nonexistent)/")
+EOF
+  fi
   # helpers a release retired
   for f in jarvis-ui.py jarvis-worktree.py; do
     [ ! -f "handoffs/bin/$f" ] || echo "handoffs/bin/$f" >> "$UDEL"
@@ -709,7 +722,7 @@ EOF
   # agent CLI and write to the home folder from an install.
   mkdir -p "$U/open" || die "can't make $U/open"
   for f in handoffs/OPEN*.md; do [ -f "$f" ] && cp -p "$f" "$U/open/"; done
-  st=$(JARVIS_MODELS_REFRESH_H=0 JARVIS_AGY_QUOTA_REFRESH_MIN=0 handoffs/bin/jarvis status </dev/null 2>&1) || st="jarvis: handoffs/bin/jarvis status failed: $(printf '%s\n' "$st" | tail -n 1)
+  st=$(JARVIS_NO_REFRESH=1 handoffs/bin/jarvis status </dev/null 2>&1) || st="jarvis: handoffs/bin/jarvis status failed: $(printf '%s\n' "$st" | tail -n 1)
 $st"
   for f in handoffs/OPEN*.md; do
     [ -f "$f" ] || continue
@@ -767,9 +780,10 @@ elif [ "$lead" = opencode ]; then
   while :; do
     printf 'Jarvis model, a number or provider/model: '
     IFS= read -r REPLY || die "no model chosen: an OpenCode Jarvis needs one (--lead-model provider/model)"
-    case "$REPLY" in ''|*[!0-9]*) m=$REPLY ;; *) m=$(printf '%s\n' "$list" | sed -n "${REPLY}p") ;; esac
+    case "$REPLY" in ''|*[!0-9]*) m=$REPLY ;; *) m=$(printf '%s\n' "$list" | awk -v n="$REPLY" 'NR == n + 0')
+      [ -n "$m" ] || { say "  $REPLY: not on the list"; continue; } ;; esac
     if why=$(model_ok opencode "$m"); then model=$m; break; fi
-    say "  ${why:-$REPLY: not on the list}"
+    say "  $why"
   done
 elif [ $INTERACTIVE = 1 ]; then
   while :; do

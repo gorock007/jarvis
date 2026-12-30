@@ -391,7 +391,7 @@ def front(rid, req, mode, prepared_at, open_sha):
 
 def canonical(rid, req, secs, mode, prepared_at, open_sha):
     text = front(rid, req, mode, prepared_at, open_sha) + "".join("## %s\n%s\n\n" % (h, secs[h]) for h in HEADINGS)
-    data = text.rstrip("\n").encode("utf-8") + b"\n"
+    data = text.rstrip("\n").encode("utf-8", "replace") + b"\n"  # a byte OPEN.md had that isn't UTF-8 becomes ?
     if len(data) > MAX:
         raise Die("the handover is over %d bytes: shorten it" % MAX, USAGE)
     return data
@@ -843,7 +843,7 @@ def emergency_file(ctx, doc, req, opened, pend, names):
     return path
 
 
-def _open_section(text, title, limit=30):
+def _open_section(text, title, limit):
     out, on = [], False
     for line in text.split("\n"):
         if line.startswith("## "):
@@ -877,22 +877,32 @@ def pending_alerts(ctx):
 
 def emergency(doc, req, opened, pend, names):
     """A handover written entirely in code (mode: emergency) from OPEN, the watcher's pending
-    alerts and the local git status names: nothing invented. Each list is capped so the whole
-    stays well under MAX (at most about 30 KB of listed lines)."""
+    alerts and the local git status names: nothing invented. Its lists are cut shorter until the
+    whole fits MAX: the outgoing lead is gone by now, so nobody could shorten it."""
+    for limit in (30, 15, 5):
+        try:
+            return _emergency(doc, req, opened, pend[:limit], names and names[:2 * limit + 1], limit)
+        except Die:
+            continue
+    return _emergency(doc, req, opened, pend[:1], names and names[:1], 1)
+
+
+def _emergency(doc, req, opened, pend, names, limit):
     text = textio.decode(opened)
+    section = lambda title: _open_section(text, title, limit)  # noqa: E731
     why = "an emergency (%s)" % req["reason"] if req["emergency"] else "no handover published by the deadline"
     secs = {
         "Current objective": "%s. See the OPEN.md snapshot beside this file (%s)." % (UNKNOWN, SNAPSHOT),
         "User decisions and authorization": UNKNOWN + ". Ask the user again before acting on anything not in OPEN.md.",
         "Work completed and evidence": "OPEN.md as it was when this was written is %s, beside this file; nothing else "
                                        "was recovered." % SNAPSHOT,
-        "Next actions in order": "\n".join(["From OPEN.md's To-do, in its order:"] + _open_section(text, "To-do"))
-        if _open_section(text, "To-do") else "none in OPEN.md's To-do",
+        "Next actions in order": "\n".join(["From OPEN.md's To-do, in its order:"] + section("To-do"))
+        if section("To-do") else "none in OPEN.md's To-do",
         "Running workers and ownership": "\n".join(["From OPEN.md (the runs are unchanged; none was restarted):"]
-                                                   + _open_section(text, "Running workers"))
-        if _open_section(text, "Running workers") else "none in OPEN.md",
+                                                   + section("Running workers"))
+        if section("Running workers") else "none in OPEN.md",
         "Pending questions and external actions": "\n".join(
-            (["Questions in OPEN.md:"] + _open_section(text, "Questions for the user") if _open_section(text, "Questions for the user") else [])
+            (["Questions in OPEN.md:"] + section("Questions for the user") if section("Questions for the user") else [])
             + (["Watcher alerts not yet delivered:"] + pend if pend else [])
             + ["Uncertain: anything the outgoing lead sent or wrote just before it stopped. Check before repeating it."]),
         "Files and unfinished changes": "\n".join(["Uncommitted, from git status (whose they are is not known):"] + names)

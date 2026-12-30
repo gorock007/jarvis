@@ -654,7 +654,8 @@ EOF
       # the file as it would be after the edit; text that isn't JSON counts if it names fable
       m=$(printf '%s' "$in" | jq -r --arg cur "$(cat "$p" 2>/dev/null)" --arg vars " $FABLE_REMAP_VARS " '
         def rep($s; $o; $n; $all): ($s | split($o)) as $p
-          | if ($p | length) < 2 then $s elif $all then $p | join($n) else $p[0] + $n + ($p[1:] | join($o)) end;
+          | if $o == "" then $n + $s   # an empty old_string creates the file
+            elif ($p | length) < 2 then $s elif $all then $p | join($n) else $p[0] + $n + ($p[1:] | join($o)) end;
         .tool_input as $t
         | (if .tool_name == "Write" then ($t.content // "")
            elif .tool_name == "Edit" then rep($cur; $t.old_string // ""; $t.new_string // ""; $t.replace_all // false)
@@ -693,7 +694,7 @@ cmd_statusline() {
       fi
       mkdir -p "$STATE" 2>/dev/null && usage_save "$STATE" "$line"
     fi
-    cmd="${JARVIS_STATUSLINE_CMD:-$(jq -r '.statusLine.command // empty' "$HOME/.claude/settings.json" 2>/dev/null)}"
+    cmd="${JARVIS_STATUSLINE_CMD:-$(jq -r '.statusLine.command // empty' "$CLAUDE_DIR/settings.json" 2>/dev/null)}"
   else
     cmd="${JARVIS_STATUSLINE_CMD:-}"; st=failed; ec=dependency
   fi

@@ -26,6 +26,7 @@ import sys
 import tempfile
 import time
 import tracemalloc
+import types
 import unittest
 import unittest.mock
 
@@ -183,6 +184,19 @@ class LocksTest(Temp):
         os.utime(d, (time.time() - 125, time.time() - 125))
         self.assertTrue(m.acquire(), "models_lock: past 2 minutes is stale")
         m.release()
+
+    def test_a_stale_lock_that_cant_be_removed(self):
+        """A file in it (Finder's .DS_Store): given up after the usual tries, not spun on for ever."""
+        old = time.time() - 600
+        for make in (locks.MkdirLock.pending, locks.MkdirLock.models):
+            lk = make(self.tmp)
+            lk.tries, lk.interval = 3, 0.01
+            os.mkdir(lk.path)
+            write(os.path.join(lk.path, ".DS_Store"))
+            os.utime(lk.path, (old, old))
+            with unittest.mock.patch.object(locks.os, "rmdir", side_effect=OSError(66, "not empty")) as rm:
+                rm.side_effect = [OSError(66, "not empty")] * 10 + [KeyboardInterrupt]
+                self.assertFalse(lk.acquire(), lk.path)
 
     def test_flock_excludes_perl_flock(self):
         lk = self.path("r.write-lock")
@@ -1005,6 +1019,60 @@ class HandoffParseTest(Temp):
         self.assertEqual(handoff.listed_files(self.path("missing.md")), [])
         self.assertEqual(handoff.field("status", self.path("missing.md")), "")
 
+    def test_the_verifier_reads_the_same_files(self):
+        """merge commits what merge --check --verify tests: + items count, fenced lines don't, whatever the nesting."""
+        f, v = self.path("h.md"), verify_module()
+        text = "# T\n## Files\n- a.py — modified\n+ b.py — modified\n````\n```\n- no.py — created\n```\n- no2.py\n````\n- c.py — created\n~~~\n- no3.py\n~~~\n"
+        write(f, text)
+        self.assertEqual(handoff.listed_files(f), ["a.py", "b.py", "c.py"])
+        self.assertEqual([p for p, _ in v.parse_files(text, "handoffs/h.md")], ["a.py", "b.py", "c.py"])
+        write(f, "## Files\n- a.py\n```\n- b.py\n")
+        self.assertEqual(handoff.listed_files(f), ["a.py", "b.py"], "an unclosed fence hides nothing")
+
+    def test_brief_of(self):
+        f = self.path("h.md")
+        for value in ("handoffs/briefs/x.md", "`handoffs/briefs/x.md`", "./handoffs/briefs/x.md (respawn)", "`./handoffs/briefs/x.md`"):
+            write(f, "brief: %s\n" % value)
+            self.assertEqual(handoff.brief_of(f), "handoffs/briefs/x.md", value)
+        write(f, "brief:\n")
+        self.assertEqual(handoff.brief_of(f), "")
+
+
+def verify_module():
+    spec = importlib.util.spec_from_file_location("jarvis_verify", str(TPL / "handoffs/bin/jarvis-verify.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class ScopeUnitTest(Temp):
+    def test_a_scope_heading_that_ends_the_brief(self):
+        spec = importlib.util.spec_from_file_location("jarvis_scope", str(TPL / "handoffs/bin/jarvis-scope.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        b = self.path("b.md")
+        write(b, "# x\n\n## Scope")
+        with self.assertRaisesRegex(mod.Unknown, "no '- May touch:' row"):
+            mod.scope_of(b, self.tmp)
+
+
+class VerifyUnitTest(Temp):
+    def test_the_timeout_message_leaves_out_the_lease_wait(self):
+        mod = verify_module()
+        v = mod.Verify(types.SimpleNamespace(root=self.path("."), bash=BASH))
+        v.attempt = v.results = v.tree = self.path("a")
+        os.mkdir(v.attempt)
+        v.blocks = [{"n": 1, "body": "true\n", "class": "light", "timeout": 1}]
+        v.save_result = lambda **kw: None
+
+        def supervise(*args):
+            time.sleep(1.1)  # the wait for the lease
+            return None, "timeout", 0
+        v.supervise = supervise
+        with self.assertRaises(mod.Fail) as e, contextlib.redirect_stdout(io.StringIO()):
+            v.run_checks()
+        self.assertEqual((e.exception.code, e.exception.msg), (124, "check 1/1 timed out after 0s (timeout=1)"))
+
 
 def git(repo, *args):
     return subprocess.run(["git", "-C", repo] + list(args), check=True, stdout=subprocess.PIPE,
@@ -1314,6 +1382,31 @@ class MergeBinTest(Temp):
         self.assertEqual(git(r, "show", "--no-renames", "--name-status", "--format=", "HEAD"), "A\tb.txt\nA\thandoffs/merged/ht.md\n")
         self.assertEqual(git(r, "status", "--porcelain", "--", ".", ":!handoffs/.jarvis"), "")
 
+    def test_mv_then_git_add_n(self):
+        r = self.repo
+        os.rename(os.path.join(r, "old.txt"), os.path.join(r, "new.txt"))
+        git(r, "add", "-N", "new.txt")
+        ho = self.handoff("hn.md", ["old.txt", "new.txt"])
+        rc, out, e = self.jarvis("merge", ho, "--no-push")
+        self.assertEqual((rc, e), (0, ""), out)
+        self.assertEqual(git(r, "show", "--no-renames", "--name-status", "--format=", "HEAD"),
+                         "A\thandoffs/merged/hn.md\nA\tnew.txt\nD\told.txt\n")
+
+    def test_a_refused_commit_says_how_to_go_on(self):
+        r = self.repo
+        write(os.path.join(r, "a.txt"))
+        hook = os.path.join(r, ".git/hooks/pre-commit")
+        write(hook, "#!/bin/sh\nexit 1\n")
+        os.chmod(hook, 0o755)
+        rc, out, e = self.jarvis("merge", self.handoff("hc.md", ["a.txt"]), "--no-push")
+        self.assertEqual(rc, 1)
+        self.assertTrue(e.endswith("jarvis: commit failed. The handoff has moved to handoffs/merged/hc.md: once that is fixed, "
+                                   "merge it from there: handoffs/bin/jarvis merge handoffs/merged/hc.md\n"), e)
+        os.unlink(hook)
+        rc, out, e = self.jarvis("merge", "handoffs/merged/hc.md", "--no-push")
+        self.assertEqual((rc, e), (0, ""), out)
+        self.assertEqual(git(r, "show", "--name-status", "--format=", "HEAD"), "A\ta.txt\nA\thandoffs/merged/hc.md\n")
+
     def test_ignored_handoffs_and_only_a_git_mv_source(self):
         r = self.repo
         git(r, "rm", "-r", "-q", "--cached", "handoffs")
@@ -1517,6 +1610,15 @@ class ProcsTest(ProcTemp):
         self.assertEqual(audit_lines(state)[-1],
                          "T signal run=run3 brief=- pid=%d procstart=%s result=skipped: no longer that process" % (p1.pid, s1))
 
+    def test_reap_left_when_ps_fails(self):
+        p = self.spawn("sleep", "30")
+        row = (str(p.pid), procs.lstart_of(p.pid))
+        with unittest.mock.patch.object(procs, "_run_ps", side_effect=OSError(35, "no more processes")):
+            out = procs.reap_left(self.path("state"), [row], "r", "b.md", protect=set(), sleep_fn=lambda s: None)
+        self.assertEqual(out[0][0], str(p.pid))
+        self.assertIn("unknown, may still run (ps: ", out[0][1])
+        self.assertIsNone(p.poll())
+
     def test_claude_here(self):
         root = self.path("repo")
         os.makedirs(root)
@@ -1616,6 +1718,15 @@ class RunsTest(RunsBase):
         with self.assertRaises(Die) as e:
             runs.run_resolve(self.ctx, "term-a")
         self.assertEqual(e.exception.msg, "term-a starts 3 runs: term-ab term-abc1 term-abc2; give more of the id")
+
+    def test_brief_of_session_reads_either_claude_folder(self):
+        proj = re.sub(r"[^A-Za-z0-9]", "-", self.root)
+        self.put("handoffs/briefs/x.md", "# x\n")
+        home = self.path("home")
+        write(os.path.join(home, ".claude/projects", proj, "sid-h.jsonl"), json.dumps(
+            {"message": {"content": "You are a Jarvis worker. Read AGENTS.md, then do the task in handoffs/briefs/x.md. Go."}}) + "\n")
+        with unittest.mock.patch.dict(os.environ, HOME=home):
+            self.assertEqual(runs.brief_of_session(self.ctx, "sid-h"), "handoffs/briefs/x.md")
 
     def test_brief_of_session_takes_the_whole_terminal_id(self):
         """After /clear only sessions/<terminal> ties a session to its brief: tmux's %1 isn't %12."""
@@ -3758,6 +3869,10 @@ class WatchHandoffTest(WatchBase):
                 self.assertIs(watch.handoff_checks_pending(f), want)
                 self.assertEqual(self.sh('handoff_checks_pending "$1"', f, check=False).returncode == 0, want)
         self.assertFalse(watch.handoff_checks_pending(os.path.join(self.root, "handoffs/none.md")))
+        for line, want in (("pytest -k check_pending: 3 passed", False), ("selftest ok; no checks pending", False),
+                           ("selftest: CHECK_PENDING.", True), ("two checks pending", True)):
+            write(f, "# t\nstatus: done\n## Checks run\n- %s\n" % line)
+            self.assertIs(watch.handoff_checks_pending(f), want, line)
 
     def since(self, value, brief="handoffs/briefs/x.md", epoch="0", status="done", name="2026-10-20-1200-h.md", ctx=None, extra=""):
         ctx = ctx or self.ctx
@@ -4288,6 +4403,35 @@ class WatchTickTest(TickBase):
     def rs_get(self, key, run=None):
         return records.RecordStore(self.state).get(run or self.RUN, key)
 
+    def test_screen_stall_beside_an_earlier_runs_handoff(self):
+        self.handoff(mtime=self.spawned - 3600)
+        self.br.screens[self.RUN] = "frozen"
+        self.tick()
+        self.age(self.scr(), 16)
+        self.tick()
+        self.assertEqual(self.br.sends(self.RUN), [(watch.NUDGE,)], "that handoff isn't this run's")
+
+    def test_machine_events_are_logged_as_the_machines(self):
+        self.br.screens[self.RUN] = "busy"
+        with unittest.mock.patch.object(watch.machine, "watch_events", return_value=[("machine-load:1", "load", " machine load 99;")]):
+            self.tick()
+        self.assertIn("T\tsource\tload:machine\t1", watch_log_lines(self.state))
+
+    def test_an_event_added_during_the_send_stays(self):
+        """jarvis watch --once beside the loop: what it adds while the loop's send runs isn't dropped with the batch sent."""
+        self.handoff()
+        real = watch.deliver
+
+        def deliver(t, term, events, kinds):
+            watch.pending_put(self.state, self.pending("opened"), kinds + " prompt", events + " worker w9 waits;")
+            return real(t, term, events, kinds)
+        with unittest.mock.patch.object(watch, "deliver", deliver):
+            self.tick()
+        self.assertEqual((self.pending("kinds"), self.pending("events")), (" prompt", " worker w9 waits;"))
+        self.tick()
+        self.assertEqual(self.br.sends("jt")[-1], ("[jarvis watch] worker w9 waits;",))
+        self.assertFalse(self.has_pending())
+
     def test_batch_hold(self):
         self.config(JARVIS_BATCH_SEC="600")
         self.handoff()
@@ -4456,10 +4600,10 @@ class WatchTickTest(TickBase):
         self.br.screens[self.RUN] = "moved"
         self.tick()
         self.age(self.scr(), 30)
-        self.handoff(mtime=1)
+        self.handoff(mtime=self.spawned + 5)
         self.tick()
         self.assertEqual([s[0] for s in self.br.sends("jt")][1:], ["[jarvis watch] handoff handoffs/2026-12-06-1000-w.md (done);"],
-                         "a handoff for the line's brief, any time: no stall")
+                         "a handoff for the line's brief since the run was spawned: no stall")
 
     def test_stale_screens(self):
         for n in ("screen-gone", "screen-" + self.RUN, ".screen-x", "screen-"):
@@ -4934,6 +5078,13 @@ class BudgetTest(WatchBase):
         self.assertEqual(L(self.ctx, self.BRIEF)["min"], "90", "only the header counts")
         self.assertEqual(L(self.ctx, "handoffs/briefs/none.md")["min"], "90")
 
+    def test_handoff_of_prefers_the_one_to_merge(self):
+        write(os.path.join(self.root, "handoffs/merged/2026-12-09-1000-old.md"), "# o\nstatus: partial\nbrief: %s\n" % self.BRIEF)
+        self.assertEqual(budget.handoff_of(self.ctx, self.BRIEF), "handoffs/merged/2026-12-09-1000-old.md")
+        self.handoff()
+        sh = lambda: bash_fn(RUNS_PRELUDE + 'handoff_of "$1"', self.root, self.BRIEF, env=C_ENV).stdout.decode().strip()  # noqa: E731
+        self.assertEqual((budget.handoff_of(self.ctx, self.BRIEF), sh()), ("handoffs/2026-12-06-1000-w.md",) * 2)
+
     def test_settings(self):
         """jarvis.conf's own values: unlimited is no limit, 600k is read as a brief's is, and one that can't be
         read stops the next spawn, never a running worker."""
@@ -5350,7 +5501,10 @@ class WatchLoopTest(TickBase):
             p = self.spawn("sleep", "30")
             write(os.path.join(self.state, "watch.owner.json"), json.dumps({"job": "jb-2", "pid": p.pid, "start": procs.lstart_of(p.pid)}))
             n = len(self.hl_calls)
-            self.assertEqual(self.run_cmd(["--start"]), (0, "jarvis watch is already running (pid )\n", ""))
+            self.assertEqual(self.run_cmd(["--start"]), (0, "jarvis watch is already running (pid %d)\n" % p.pid, ""))
+            rc, out, err = self.run_cmd(["--onec"])
+            self.assertEqual((rc, out), (2, ""))
+            self.assertIn("usage: jarvis watch [--once", err)
             self.assertEqual(len(self.hl_calls), n, "no second job")
 
     def test_headless_start_failure(self):

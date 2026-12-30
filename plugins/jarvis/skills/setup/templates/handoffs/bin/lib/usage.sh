@@ -6,7 +6,7 @@ cmd_usage() {
   local audit unified json merged ignored wakes reading a
   have python3 || die "python3 is needed for jarvis usage"
   have jq || die "jq is needed for jarvis usage"
-  audit="$(cd "$(dirname "$0")" && pwd)/cc_usage_audit.py"
+  audit="${JARVIS_LIB%/lib}/cc_usage_audit.py"
   unified="${audit%/*}/jarvis-usage.py"
   [ -f "$audit" ] || die "no $audit — re-run jarvis:setup"
   # Match band's account-wide reading, with the same repo-local fallback.

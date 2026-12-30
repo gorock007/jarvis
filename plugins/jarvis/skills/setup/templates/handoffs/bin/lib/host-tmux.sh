@@ -18,7 +18,7 @@ tmux_spawn() {
   for a in "$@"; do prompt="$prompt Read this attached file first: $a"; done
   # a script file, not a tmux command string: tmux runs those in the user's shell, and
   # the launch line is written for sh
-  mkdir -p "$STATE/launch"
+  mkdir -p "$STATE/launch" || return 1
   launch="$STATE/launch/$name.sh"
   {
     echo "# written by jarvis spawn; tmux runs it in the worker's window"
@@ -39,7 +39,7 @@ tmux_spawn() {
     # OpenCode and agy have no session-end event a hook can rely on: their exit is the end
     case "$agent" in opencode|agy) [ -n "${SPAWN_BRIEF:-}" ] && echo "$(tmux_sq "$ROOT/$BIN/jarvis") hook event ended </dev/null" ;; esac
     echo "exec tail -f /dev/null"
-  } > "$launch"
+  } > "$launch" || return 1
   id=$(tmux new-window -d -P -F '#{pane_id}' -t "$sess:" -n "$name" -c "$ROOT" \
     -e "JARVIS_AGENT=$agent" -e "JARVIS_MODEL=$model" -e "JARVIS_EFFORT=$effort" -e "JARVIS_PROMPT=$prompt" \
     "sh $(tmux_sq "$ROOT/$launch")") || return 1
@@ -258,12 +258,16 @@ tmux_read() { # the screen plus scrollback, trailing blank lines dropped, then t
 tmux_send() {
   local id=$1 k
   if [ "${2:-}" = --keys ]; then
-    for k in $(printf '%s' "${3:-}" | tr ',' ' '); do
+    keys_of "${3:-}"
+    for k in ${KEYS[@]+"${KEYS[@]}"}; do
       case "$k" in
         enter) k=Enter ;; esc|escape) k=Escape ;; tab) k=Tab ;; shift+tab) k=BTab ;; space) k=Space ;;
         up) k=Up ;; down) k=Down ;; left) k=Left ;; right) k=Right ;; backspace) k=BSpace ;;
         ctrl+?) k="C-${k#ctrl+}" ;; alt+*) k="M-${k#alt+}" ;; f[0-9]|f1[0-2]) k=$(printf '%s' "$k" | tr f F) ;;
         ?) tmux send-keys -t "$id" -l -- "$k" || return 1; continue ;;
+        # tmux's own names; it would type any other word into the pane as text
+        [CMS]-?*|Enter|Escape|Tab|BTab|Space|BSpace|Up|Down|Left|Right|Home|End|PageUp|PageDown|PgUp|PgDn|PPage|NPage|DC|Delete|IC|Insert|F[0-9]|F1[0-2]) ;;
+        *) echo "tmux: no key '$k'" >&2; return 1 ;;
       esac
       tmux send-keys -t "$id" "$k" || return 1
     done

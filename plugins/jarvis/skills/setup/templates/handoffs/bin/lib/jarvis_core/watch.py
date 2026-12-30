@@ -40,7 +40,8 @@ EVENT_KINDS = ("working", "stop", "permission", "waiting", "ended")
 _SP = "[ \t\n\v\f\r]"  # [[:space:]]
 _INT = re.compile(r"[ \t\n\v\f\r]*[-+]?[0-9]+[ \t\n\v\f\r]*")  # what test's -ge takes
 _CHECKS = re.compile("^## Checks run%s*$" % _SP)
-_PLACEHOLDER = re.compile(r"results pending|full_brew2|check_pending|checks pending")
+# not "no checks pending", nor a test that is called check_pending ("pytest -k check_pending: 3 passed")
+_PLACEHOLDER = re.compile(r"(?<!no )(?:results|checks) pending|(?:full_brew2|check_pending)\W*$")
 _LONE = re.compile(r"^(pending|tbd|todo|running\.\.\.|in progress(\.\.\.)?)$")
 _BULLET = re.compile("^%s*([-*+]%s*)?" % (_SP, _SP))
 _TRAIL = re.compile("%s*$" % _SP)
@@ -520,13 +521,13 @@ def watch_stall(t, run, src, key, text):
     t.log("source", "stall:" + src)
 
 
-def watch_once(t, key, kind, text):
-    """An event added once, by its dedup key (a headless worker's)."""
+def watch_once(t, key, kind, text, src="headless"):
+    """An event added once, by its dedup key (a headless worker's, or this machine's)."""
     if t.has(key):
         return
     t.add(key)
     t.event(text, kind)
-    t.log("source", kind + ":headless")
+    t.log("source", kind + ":" + src)
 
 
 def hl_val(d, *path):
@@ -934,7 +935,8 @@ def watch_worker(t, line, active):
         else:
             stale = _div(now - _mtime(scr), 60)
             m = _LINE_BRIEF.search(line)
-            if stale >= cfg.stall_min and not handoff_since(ctx, m.group(0) if m else "", 0):
+            # since this run was spawned: an earlier run's handoff may still sit there
+            if stale >= cfg.stall_min and not handoff_since(ctx, m.group(0) if m else "", rs.get(run, "spawned") or 0):
                 watch_stall(t, run, "screen", "stall %s %s" % (run, sum_),
                             "worker %s's screen hasn't changed in %d min and it has no handoff — read its terminal" % (who, stale))
 
@@ -1586,9 +1588,19 @@ def refresh_min(ctx):
     return int(v) if _DIGITS.fullmatch(v or "") and len(v) <= 4 and int(v) <= 1440 else 15
 
 
-def _drop_pending(state):
-    with contextlib.suppress(OSError):
-        os.unlink(pending_path(state))
+def _drop_pending(state, events, kinds):
+    """The delivered batch goes; what another watcher's tick (watch --once) added meanwhile stays."""
+    lk = _lock(state)
+    try:
+        now_events, now_kinds = pending_get(state, "events"), pending_get(state, "kinds")
+        if lk and now_events != events and now_events.startswith(events):
+            pending_put(state, str(_now()), now_kinds[len(kinds):], now_events[len(events):], "", "", _pending_meta(state))
+            return
+        with contextlib.suppress(OSError):
+            os.unlink(pending_path(state))
+    finally:
+        if lk:
+            lk.release()
 
 
 def _lock(state):
@@ -1625,7 +1637,7 @@ def watch_tick(ctx, br=None, pat=None, settings=None, pr=None, ho=None):
     for line in openmd.running_lines(ctx.open):
         watch_worker(t, line, active)
     for key, kind, text in machine.watch_events(ctx, t.has):  # machine load and leftover selftest tmux servers
-        watch_once(t, key, kind, text)
+        watch_once(t, key, kind, text, "machine")
     # a frozen-screen record whose worker is no longer running is stale (stop_run removes its own)
     try:
         names = os.listdir(state)
@@ -1712,7 +1724,7 @@ def _settle(t, new, new_kinds, pr=None, send=True):
         return False
     events, kinds = pending_get(state, "events"), pending_get(state, "kinds")
     if not events:
-        _drop_pending(state)
+        _drop_pending(state, events, kinds)
         return False
     term = openmd.jarvis_terminal(ctx.open)
     if not term:  # the batch waits for a Jarvis session; nojarvis is logged once per batch
@@ -1724,7 +1736,7 @@ def _settle(t, new, new_kinds, pr=None, send=True):
             _say("%s events but no Jarvis session in %s:%s" % (_hm(), _open_name(ctx), new))
         return False
     if deliver(t, term, events, kinds):
-        _drop_pending(state)
+        _drop_pending(state, events, kinds)
     return True
 
 
@@ -2086,6 +2098,8 @@ def pr_status(ctx):
         if conf.checks and st.get("checks_off", 0) > _now():
             print("PR checks: gh's login can't read this repo's checks; next try %s"
                   % time.strftime("%Y-%m-%d %H:%M", time.localtime(st["checks_off"])))
+    if conf.warning:
+        print("PR polling: %s" % conf.warning)
     p = watch_pending.read(ctx.state)
     if p is not None and p.bad:
         print("PR alerts: watch.pending's PR metadata is unreadable: held until jarvis watch --ack %s" % pending_token(ctx.state))
@@ -2111,12 +2125,6 @@ def _owner(state):
     return d if isinstance(d, dict) else {}
 
 
-def _pid_shown(state):
-    """The PID in watch.pid, for "already running (pid …)"."""
-    w = read_watch_pid(state)
-    return w[0] if w else ""
-
-
 def watch_start_headless(ctx):
     """watch --start on headless: a background job of the helper's (jarvis-watch), recorded by
     PID, start time, UID and generation in watch.owner.json; under watch.start.lock, and only
@@ -2137,8 +2145,9 @@ def watch_start_headless(ctx):
         except OSError:
             raise Die("another jarvis watch --start is starting the watcher")
     try:
-        if watch_running(ctx) is not None:
-            print("jarvis watch is already running (pid %s)" % _pid_shown(state))
+        pid = watch_running(ctx)
+        if pid is not None:
+            print("jarvis watch is already running (pid %d)" % pid)
             return 0
         with contextlib.suppress(OSError):
             os.unlink(os.path.join(state, "watch.pid"))
@@ -2233,6 +2242,8 @@ def _pr_loop(ctx, settings, sync=False, pr=None):
     conf = settings.pr
     if conf.error:
         _say("jarvis watch: PR polling stays off: %s" % conf.error, err=True)
+    if conf.warning:
+        _say("jarvis watch: %s" % conf.warning, err=True)
     if not conf.enabled:
         return None
     loop = PrLoop(ctx, conf, sync=sync)
@@ -2245,6 +2256,8 @@ def cmd_watch(ctx, args, br=None, sleep=time.sleep, ticks=None, pr=None):
     """jarvis watch [--once | --start | --stop | --ack <token> | --pr-status]. ticks bounds the
     loop and pr stands in for its poller (tests)."""
     arg = args[0] if args else ""
+    if arg not in ("", "--once", "--start", "--stop", "--ack", "--pr-status"):
+        raise Die("usage: jarvis watch [--once | --start | --stop | --ack <token> | --pr-status] (not %s)" % arg, 2)
     if arg == "--ack":
         return watch_pending_ack(ctx, args[1] if len(args) > 1 else "")
     if arg == "--stop":
@@ -2267,8 +2280,9 @@ def cmd_watch(ctx, args, br=None, sleep=time.sleep, ticks=None, pr=None):
     if arg == "--start":
         if ctx.host == "headless":
             return watch_start_headless(ctx)
-        if watch_running(ctx) is not None:
-            print("jarvis watch is already running (pid %s)" % _pid_shown(ctx.state))
+        pid = watch_running(ctx)
+        if pid is not None:
+            print("jarvis watch is already running (pid %d)" % pid)
             return 0
         rc, out, err = br.host("run", "jarvis-watch", "handoffs/bin/jarvis watch")
         _relay(out, err)
@@ -2279,9 +2293,9 @@ def cmd_watch(ctx, args, br=None, sleep=time.sleep, ticks=None, pr=None):
     pid_file = os.path.join(ctx.state, "watch.pid")
     w = read_watch_pid(ctx.state)
     again = w is not None and w[0] == str(os.getpid())  # this process, back after an upgrade's re-exec
-    if not again and watch_running(ctx) is not None \
-            and not (ctx.config.raw("JARVIS_HEADLESS_JOB", "") and not os.path.isfile(pid_file)):
-        raise Die("jarvis watch is already running (pid %s)" % _pid_shown(ctx.state))
+    pid = None if again else watch_running(ctx)
+    if pid is not None and not (ctx.config.raw("JARVIS_HEADLESS_JOB", "") and not os.path.isfile(pid_file)):
+        raise Die("jarvis watch is already running (pid %d)" % pid)
     pat = Patterns.load(br)
     fsutil.atomic_replace(pid_file, watch_pid_line() + "\n", 0o600)
     if not again:  # the first pass only learns what's already there

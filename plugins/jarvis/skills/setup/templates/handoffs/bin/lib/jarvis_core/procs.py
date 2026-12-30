@@ -238,12 +238,16 @@ def reap_left(state, alive_procs, run, brief, protect=None, timeout=10, sleep_fn
     if hard:
         signal_procs(state, "KILL", hard, run, brief, protect)
         sleep_fn(1)
-    still = {r[0] for r in alive_of(hard)}
     hard_pids = {r[0] for r in hard}
     out = []
     for r in procs:
-        if r[0] in still:
-            out.append((r[0], "still running after KILL"))
+        try:
+            alive = len(r) >= 2 and same_proc(r[0], r[1], strict=True)
+        except Unknown as e:
+            out.append((r[0], "unknown, may still run (%s)" % e))
+            continue
+        if alive:
+            out.append((r[0], "still running after KILL" if r[0] in hard_pids else "still running"))
         elif r[0] in hard_pids:
             out.append((r[0], "stopped (KILL)"))
         else:

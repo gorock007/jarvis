@@ -56,7 +56,9 @@ export CLAUDE_CONFIG_DIR="$tmp/cc" JARVIS_LOCK_DIR="$tmp/locks" FAKE_OPEN=jarvis
       $J status 2>&1 | grep -qx 'role: lead · branch: main · notes: handoffs/OPEN-bob.md'; check "team: JARVIS_OPEN overrides JARVIS_OWNER" $?
       rm handoffs/jarvis.local.conf; echo 'JARVIS_OWNER=alice' > handoffs/.jarvis/local.conf
       $J status 2>&1 | grep -qx 'role: lead · branch: main · notes: handoffs/OPEN.alice.md'; check "team: the legacy handoffs/.jarvis/local.conf still works" $?
-      rm handoffs/.jarvis/local.conf; echo 'JARVIS_OWNER=alice' > handoffs/jarvis.local.conf
+      rm handoffs/.jarvis/local.conf; printf 'JARVIS_OWNER=alice\n[ -d /nonexistent ] && JARVIS_HOST=tmux\n' > handoffs/jarvis.local.conf
+      $J status 2>&1 | grep -qx 'role: lead · branch: main · notes: handoffs/OPEN.alice.md'; check "team: …and one whose last line is false" $?
+      echo 'JARVIS_OWNER=alice' > handoffs/jarvis.local.conf
 
       # catch-up: a merge that will push fast-forwards to what bob pushed, whatever the role
       bob bob.txt hi; echo ff > ff.txt; tho hff ff.txt

@@ -375,6 +375,16 @@ else
   check "cc_usage_audit: an unreadable folder is a diagnostic, not absent" $?
 fi
 chmod 700 "$tmp/locked"
+mkdir -p "$tmp/half/-p/s1/subagents"
+python3 -c 'import json, sys, time
+t = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 60))
+print(json.dumps({"type": "assistant", "isSidechain": True, "requestId": "r1", "timestamp": t,
+                  "message": {"model": "claude-sonnet-4-6", "usage": {"input_tokens": 1000, "output_tokens": 10}}}))' > "$tmp/half/-p/s1/subagents/agent-a.jsonl"
+cp "$tmp/half/-p/s1/subagents/agent-a.jsonl" "$tmp/half/-p/s1.jsonl"; chmod 000 "$tmp/half/-p/s1.jsonl"
+python3 -I -B "$audit" --root "$tmp/half" --json > "$tmp/half.json"; rc=$?
+[ $rc = 0 ] && jq -e '.total_usd > 0' "$tmp/half.json" >/dev/null
+check "cc_usage_audit: a session whose own transcript can't be opened still counts its subagents" $?
+chmod 600 "$tmp/half/-p/s1.jsonl"
 err=$(python3 -I -B "$audit" --root "$audit" --json 2>&1 >/dev/null); rc=$?
 [ $rc = 1 ] && printf '%s' "$err" | grep -q 'is not a directory'; check "cc_usage_audit: a file as --root is a diagnostic" $?
 
@@ -638,6 +648,14 @@ def _():
     w = rows(r.report())[("codex", "gpt-x", "worker")]
     eq((w["active_sec"]["hook_turn"], w["runs_started"], w["runs_observed"]), (5400.0, 1, 1), "union, one run")
     eq(w["tokens"]["input_tokens"], 150, "separate units")
+
+
+@case("a run wholly before the window has no row")
+def _():
+    r = Repo()
+    r.run("OLD", "codex", T0 - 5 * H, model="gpt-old", end=T0 - 4 * H)
+    r.run("NEW", "codex", T0 + H, model="gpt-new", end=T0 + 2 * H)
+    eq(sorted(k[1] for k in rows(r.report()) if k[0] == "codex"), ["gpt-new"], "rows")
 
 
 @case("UTC and offset boundaries: [since, until), runs launched before since cut, not dropped")

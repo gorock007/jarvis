@@ -158,11 +158,10 @@ doc_verify() { # $1 = "" (report; exits 3 when --apply has work) | --quiet | --a
   [ -d "$STATE/verify" ] || grep -qsx 'verify_status: running' "$RUNS"/* \
     || git worktree list --porcelain 2>/dev/null | grep -qF "/$STATE/verify/" || return 0
   have python3 || { [ "$1" = --quiet ] || echo "  not checked: no python3 on PATH"; return 0; }
-  d=$(dirname "$0")
-  case "$d" in /*) ;; *) d="$JARVIS_CALLER_PWD/$d" ;; esac
+  d=${JARVIS_LIB%/lib}
   [ -f "$d/jarvis-verify.py" ] || { [ "$1" = --quiet ] || echo "  not checked: no $d/jarvis-verify.py — re-run jarvis:setup"; return 0; }
-  python3 -I "$d/jarvis-verify.py" doctor --root "$ROOT" --runner "$d/$(basename "$0")" \
-    --lock-dir "${JARVIS_LOCK_DIR:-$HOME/.jarvis/locks}" --grace "$JARVIS_STOP_GRACE" ${1:+"$1"}
+  python3 -I "$d/jarvis-verify.py" doctor --root "$ROOT" --runner "$d/jarvis" \
+    --lock-dir "${JARVIS_LOCK_DIR:-$JHOME/locks}" --grace "$JARVIS_STOP_GRACE" ${1:+"$1"}
 }
 
 cmd_doctor() {
@@ -198,7 +197,6 @@ cmd_doctor() {
     out=$(doc_verify --quiet)
     [ $((n1 + n2 + n3 + n4)) -gt 0 ] || [ -n "$out" ] || return 0
     [ "$n4" -gt 0 ] && out="$out · $n4 headless run$([ "$n4" = 1 ] || echo s) to look at"
-    [ -n "$out" ] && out=" · $out"
     [ "$n1" -gt 0 ] && out="$out · $n1 finished worker$([ "$n1" = 1 ] || echo s) still running"
     [ "$n2" -gt 0 ] && out="$out · $n2 finished terminal$([ "$n2" = 1 ] || echo s) open"
     [ "$n3" -gt 0 ] && out="$out · $n3 lost run$([ "$n3" = 1 ] || echo s)"
@@ -228,7 +226,7 @@ cmd_doctor() {
 
   echo "terminals${HOST:+ on $HOST}:"
   if [ $listed = 0 ]; then
-    echo "  the host can't be asked${HOST:- (no host)}: terminals and lost runs not checked"
+    echo "  the host can't be asked (${HOST:-no host}): terminals and lost runs not checked"
   else
     [ -n "$terms" ] || echo "  none"
     printf '%s\n' "$terms" | awk '$2 == "unknown"' | grep -q . && type "${HOST}_titles" >/dev/null 2>&1 \

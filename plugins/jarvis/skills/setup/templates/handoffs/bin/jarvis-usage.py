@@ -323,7 +323,6 @@ class Report:
             if run["role"] == "worker" and run["brief"] and run["start"] is not None and run["id"] == self.owner(run["id"]):
                 attempts[run["brief"]].append(run["start"])
         for run in self.runs.values():
-            row = self.run_row(run)
             start, end = run["start"], run["end"]
             started = self.in_window(start)
             ended = self.in_window(end)
@@ -333,6 +332,7 @@ class Report:
             events = [e for e in self.by_run.get(run["id"], ()) if self.in_window(e["observed_at_ms"])]
             if run["child"] or not (started or ended or wall or events):
                 continue
+            row = self.run_row(run)  # only now: a run outside the window has no row
             self.present.add(run["id"])
             row["runs_started"] += started
             row["completed_runs"] += ended

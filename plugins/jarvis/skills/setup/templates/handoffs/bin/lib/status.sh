@@ -137,7 +137,7 @@ cmd_status() {
     id=$(printf '%s' "$line" | sed -n 's/.*term \([^ ]*\).*/\1/p')
     brief=$(printf '%s' "$line" | grep -o "$H/briefs/[^ ]*\.md" | head -n 1)
     ho=""
-    [ -n "$brief" ] && ho=$(grep -l "^brief:[[:space:]]*$brief" "$H"/*.md 2>/dev/null | head -n 1)
+    [ -n "$brief" ] && ho=$(grep -l "^brief:[^A-Za-z0-9_]*$brief" "$H"/*.md 2>/dev/null | head -n 1)
     printf '  %s %s %s' "$(short "$id")" "$(printf '%s' "$line" | awk -F' · ' '{print $2}')" "$(basename "${brief:-?}" .md)"
     if [ -n "$ho" ]; then printf '  → %s (%s)\n' "$ho" "$(field status "$ho")"; else echo; fi
     run_ok "$id" && [ -f "$RUNS/$id" ] && printf '      budget: %s\n' "$(budget_line "$id")"
@@ -166,7 +166,8 @@ EOF
   for ho in "$H"/*.md; do
     [ -f "$ho" ] || continue
     case "$(basename "$ho")" in OPEN.md|OPEN.*.md|OPEN-*.md|TEMPLATE.md|JARVIS.md|LESSONS.md|NOTES.md) continue ;; esac
-    brief=$(field brief "$ho")
+    # shellcheck disable=SC2016 # the backticks are literal: a brief field may be `quoted`
+    brief=$(field brief "$ho" | sed -e 's/^[^A-Za-z0-9_]*//' -e 's/[`[:space:]].*//')
     running_lines | grep -q "${brief:-@@none@@}" && continue
     echo "handoff not tied to a running worker: $ho ($(field status "$ho"))"
   done

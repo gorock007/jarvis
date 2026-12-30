@@ -5,7 +5,9 @@
 Every process a test starts (supervisors, fake CLIs, their children, sentinels, jobs) is
 recorded with its start time and stopped by PID in tearDown.
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -16,7 +18,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
+import unittest.mock
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE.parent / "plugins/jarvis/skills/setup/templates/handoffs/bin/jarvis-headless.py"
@@ -632,7 +636,8 @@ class Live(unittest.TestCase):
     def test_prepare_expires_and_abort(self):
         p = self.cli("prepare", "--agent", "claude", "--brief", "handoffs/briefs/2026-11-30-task.md", "--prompt", "x")
         self.assertTrue(hl.same_process(p["supervisor_pid"], p["supervisor_start"], os.getuid()))
-        d = wait_until(lambda: (lambda d: d if not d["supervisor"]["alive"] else None)(self.describe(p["run"])),
+        # both: one describe can read the phase just before the supervisor's last write and ps just after its exit
+        d = wait_until(lambda: (lambda d: d if not d["supervisor"]["alive"] and d["phase"] == "closed" else None)(self.describe(p["run"])),
                        10, "prepared supervisor to expire")
         self.assertEqual((d["phase"], d["result"]["status"]), ("closed", "expired"))
         self.cli("activate", "--run", p["run"], "--generation", p["generation"], code=1)
@@ -724,13 +729,66 @@ class Live(unittest.TestCase):
 
     def test_interrupt_ignored_is_pause_failed(self):
         p, _ = self.spawn("codex", mode="ignore-int")
-        wait_until(lambda: self.describe(p["run"])["phase"] == "running", 10, "running")
+        out = self.root / "handoffs/.jarvis/headless" / p["run"] / "invocations/1/stdout.jsonl"
+        wait_until(lambda: out.exists() and "note" in out.read_text(), 10, "the fake CLI, which ignores SIGINT before it prints")
         cli = self.describe(p["run"])["cli"]
         r = self.cli("interrupt", "--run", p["run"], "--wait", "1", code=1)
         self.assertEqual((r["result"], r["remaining"][0]["pid"]), ("pause_failed", cli["pid"]))
         self.assertTrue(hl.same_process(cli["pid"], cli["start"], os.getuid()))     # no TERM/KILL escalation
         self.cli("close", "--run", p["run"], "--grace", "2")
         self.assertFalse(hl.same_process(cli["pid"], cli["start"], os.getuid()))
+
+    def test_a_turn_that_outlives_its_interrupt_has_exited(self):
+        (self.bin / "codex").write_text("#!/bin/bash\ntrap '' INT\nprintf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\""
+                                        + CODEX_ID + "\"}'\nsleep 3\nprintf '%s\\n' '{\"type\":\"turn.completed\",\"usage\":{}}'\n")
+        p, _ = self.spawn("codex")
+        wait_until(lambda: self.describe(p["run"])["phase"] == "running", 10, "running")
+        self.assertEqual(self.cli("interrupt", "--run", p["run"], "--wait", "0.2", code=1)["result"], "pause_failed")
+        d = self.settled(p["run"])
+        self.assertEqual((d["phase"], d["exit_code"], d["result"]["status"]), ("exited", 0, "exited"))
+
+    def test_interrupt_of_a_cli_that_just_exited(self):
+        p, _ = self.spawn("claude", mode="child")
+        wait_until(lambda: self.describe(p["run"])["descendants"], 10, "child enrolled")
+
+        def exits_first(pid, start, uid, sig, protect):
+            os.kill(pid, signal.SIGINT)
+            wait_until(lambda: not hl.same_process(pid, start, uid), 10, "the CLI to exit")
+            return "gone"
+        with unittest.mock.patch.object(hl, "signal_verified", exits_first), self.assertRaises(hl.Fail) as e:
+            hl.interrupt(types.SimpleNamespace(root=str(self.root), run=p["run"], wait=5))
+        self.assertEqual(e.exception.code, hl.EX_NOTRUN)
+
+    def test_nothing_is_closed_while_ps_fails(self):
+        p, _ = self.spawn("codex", mode="ignore-int")
+        wait_until(lambda: self.describe(p["run"])["phase"] == "running", 10, "running")
+        cli = self.describe(p["run"])["cli"]
+        a = types.SimpleNamespace(root=str(self.root), run=p["run"], grace=1, reap=1, keep=None, wait=1)
+        for how in ({"side_effect": BlockingIOError(35, "no more processes")},
+                    {"return_value": subprocess.CompletedProcess([], 1, b"", b"")}):
+            for act in (hl.close_run, hl.interrupt):
+                with unittest.mock.patch.object(hl.subprocess, "run", **how), self.assertRaises(hl.Fail):
+                    act(a)
+        self.assertTrue(hl.same_process(cli["pid"], cli["start"], os.getuid()))
+        self.assertNotEqual(self.describe(p["run"])["phase"], "closed")
+        self.cli("close", "--run", p["run"], "--grace", "2")
+        self.assertFalse(hl.same_process(cli["pid"], cli["start"], os.getuid()))
+
+    def test_abort_is_one_step(self):
+        q = self.cli("prepare", "--agent", "codex", "--brief", "handoffs/briefs/2026-11-30-task.md", "--prompt", "x")
+        real, held = hl.cancel_locked, []
+
+        def cancel(run, *args):
+            try:
+                with hl.lifecycle_lock(run.dir, timeout=0):
+                    held.append(False)
+            except hl.Fail:
+                held.append(True)
+            return real(run, *args)
+        with unittest.mock.patch.object(hl, "cancel_locked", cancel), contextlib.redirect_stdout(io.StringIO()):
+            hl.abort(types.SimpleNamespace(root=str(self.root), run=q["run"], generation=q["generation"]))
+        self.assertEqual(held, [True], "nothing can start between the check and the cancelling")
+        self.assertEqual(self.describe(q["run"])["phase"], "closed")
 
     def test_interrupt_reaches_a_shell_cli(self):
         # a shell can't trap a signal ignored when it started: the supervisor's own SIGINT

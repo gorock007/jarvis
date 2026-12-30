@@ -26,10 +26,8 @@ lock_spec() { # $1 = class: its "<scope> <capacity>" from jarvis.conf, else the 
   printf '%s' "$v"
 }
 
-lock_pl() { # the lease helper beside this script, wherever it was called from
-  local d
-  d=$(dirname "$0")
-  case "$d" in /*) ;; *) d="$JARVIS_CALLER_PWD/$d" ;; esac
+lock_pl() { # the lease helper beside this script, wherever it was called from and through any symlink
+  local d=${JARVIS_LIB%/lib}
   [ -f "$d/jarvis-lock.pl" ] || lock_die "no $d/jarvis-lock.pl — re-run jarvis:setup (the command was not run)"
   printf '%s/jarvis-lock.pl' "$d"
 }
@@ -60,7 +58,7 @@ cmd_lock() {
     lock_die "needs perl for the kernel lock, and there's none on PATH; install perl (the command was not run)"
   fi
   pl=$(lock_pl) || exit 2
-  JARVIS_CALLER_PWD="$JARVIS_CALLER_PWD" JARVIS_LOCK_DIR="${JARVIS_LOCK_DIR:-$HOME/.jarvis/locks}" \
+  JARVIS_CALLER_PWD="$JARVIS_CALLER_PWD" JARVIS_LOCK_DIR="${JARVIS_LOCK_DIR:-$JHOME/locks}" \
     JARVIS_LOCK_POLL="${JARVIS_LOCK_POLL:-1}" JARVIS_REUSE_MAX_AGE="${JARVIS_REUSE_MAX_AGE:-7200}" \
     JARVIS_REUSE_ENV="${JARVIS_REUSE_ENV:-}" \
     exec perl "$pl" run "$class" "$scope" "$cap" "$ROOT" "$wait" "$reuse" "$@"
@@ -87,6 +85,6 @@ cmd_resources() {
   case "${1:-}" in ""|--json) ;; *) lock_die "usage: jarvis resources [--json]" ;; esac
   have perl || lock_die "needs perl"
   pl=$(lock_pl) || exit 2
-  JARVIS_LOCK_DIR="${JARVIS_LOCK_DIR:-$HOME/.jarvis/locks}" JARVIS_REUSE_MAX_AGE="${JARVIS_REUSE_MAX_AGE:-7200}" \
+  JARVIS_LOCK_DIR="${JARVIS_LOCK_DIR:-$JHOME/locks}" JARVIS_REUSE_MAX_AGE="${JARVIS_REUSE_MAX_AGE:-7200}" \
     exec perl "$pl" resources "$@"
 }

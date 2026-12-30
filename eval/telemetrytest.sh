@@ -254,6 +254,13 @@ class Telemetry(unittest.TestCase):
         self.start(native='too-early', spawned=4, at=4000)
         self.assertFalse(any(e['event'] == 'turn.start' and e['native_run'] == 'too-early' for e in self.events()))
 
+    def test_08b_closing_a_merged_run_adds_nothing(self):
+        self.start()
+        self.emit('run.end', 3000, native_run='worker-a', outcome='merged')
+        self.emit('run.end', 60000, native_run='worker-a', outcome='closed')
+        self.ledger(400000).replay()
+        self.assertEqual([(e['event'], e['outcome']) for e in self.events()], [('run.start', None), ('run.end', 'merged')])
+
     def test_09_leads_clear_supersession_worker_rejection(self):
         worker = self.start()
         self.emit('run.start', 1500, native_run='worker-a', agent='codex', role='lead', source='registry',
@@ -1263,6 +1270,16 @@ class Producers(unittest.TestCase):
         self.assertEqual({(e['role'], e['session_key']) for e in rows}, {('lead', t.digest('claude', 'SX'))})
         for repo in (r, x):
             self.clean(repo, secrets=('SECRET-lead-prompt', 'SECRET-lead-answer'))
+
+    def test_03b_team_mode_named_in_a_conf(self):
+        r = self.repo(conf=['JARVIS_HOST=fake'])
+        (r / 'handoffs/jarvis.local.conf').write_text('JARVIS_OWNER=ana\n')
+        self.claim(r, 'lead-t')
+        (r / 'handoffs/OPEN.md').rename(r / 'handoffs/OPEN.ana.md')
+        self.j(r, 'hook', 'prompt', env={'FAKE_SELF': 'lead-t'}, stdin=json.dumps(
+            {'session_id': 'S1', 'transcript_path': self.transcript(r, 't.jsonl'), 'prompt': 'go', 'prompt_id': 'p1'}))
+        self.hook(r, 'stop', {'session_id': 'S1', 'prompt_id': 'p1'})
+        self.assertIn('turn.end', [e['event'] for e in self.events(r)])
 
     def launched(self, r, agent, gen):
         """What jarvis lead records before its launch script runs (cmd_lead)."""

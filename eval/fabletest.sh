@@ -407,6 +407,11 @@ echo '{"availableModels":["opus"]}' > .claude/settings.json
 js=$(jq -nc --arg f "$sb/.claude/settings.json" '{tool_name: "Edit", tool_input: {file_path: $f, old_string: "\"opus\"", new_string: "\"opus\",\"fab\""}}')
 out=$(hk "$js"); [ -z "$out" ]; check "allows the first of two Edits that would assemble fable" $?
 echo '{"availableModels":["opus","fab"]}' > .claude/settings.json   # as the Edit tool would leave it
+# each input built in a line of its own: bash 3.2 misreads \" inside "$(…)"
+js=$(jq -nc --arg f "$sb/.claude/settings.new.json" '{tool_name: "Edit", tool_input: {file_path: $f, old_string: "", new_string: "{\"availableModels\":[\"fable\"]}"}}')
+js2=$(printf '%s' "$js" | jq -c '{tool_name: "MultiEdit", tool_input: {file_path: .tool_input.file_path, edits: [.tool_input]}}')
+hk "$js" | grep -q deny && hk "$js2" | grep -q deny
+check "a settings file created by an Edit or MultiEdit with an empty old_string: denied" $?
 js=$(jq -nc --arg f "$sb/.claude/settings.json" '{tool_name: "Edit", tool_input: {file_path: $f, old_string: "b\"", new_string: "ble\""}}')
 case "$js" in *[Ff][Aa][Bb][Ll][Ee]*) false ;; esac && hk "$js" | grep -q deny; check "denies the second, which completes it" $?
 echo '{"availableModels":["opus"]}' > .claude/settings.json

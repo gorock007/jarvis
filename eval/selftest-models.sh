@@ -83,6 +83,7 @@ gone: codex gpt-6.1-terra — still mapped to light in jarvis.conf; accept a rep
     out=$($J models accept claude claude-fable-6 --tier top 2>&1); rc=$?
     [ $rc = 1 ] && printf '%s\n' "$out" | grep -q 'jarvis fable allow' && cmp -s handoffs/jarvis.conf "$tmp/mr.conf"; check "accept refuses a Fable id, jarvis.conf untouched" $?
     $J models accept claude claude-opus-6 --tier huge >/dev/null 2>&1; [ $? = 2 ] && cmp -s handoffs/jarvis.conf "$tmp/mr.conf"; check "accept refuses an unknown tier" $?
+    $J models accept claude claude-opus-6 --tier , >/dev/null 2>&1; [ $? = 2 ] && cmp -s handoffs/jarvis.conf "$tmp/mr.conf"; check "accept refuses --tier with no tier in it" $?
     $J models accept nope x --tier top >/dev/null 2>&1; [ $? = 2 ]; check "accept refuses an unknown CLI" $?
 
     : > "$md/opencode.fail"; out=$($J models check 2>&1); rc=$?

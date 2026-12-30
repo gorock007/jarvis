@@ -476,6 +476,9 @@ def accept(ctx, args):
             "handoffs/bin/jarvis fable allow <brief>" % m)
         return 1
     ts = textio.words(tiers.replace(",", " "))
+    if not ts:
+        err("jarvis models: --tier names no tier (one of: %s)" % " ".join(TIERS))
+        return 2
     for t in ts:
         if t not in TIERS:
             err("jarvis models: unknown tier '%s' (one of: %s)" % (t, " ".join(TIERS)))
@@ -518,7 +521,7 @@ def ignore(ctx, args):
 
 def status_line(ctx):
     """One line when a refresh found something; start a refresh at most every JARVIS_MODELS_REFRESH_H hours."""
-    h = ctx.config.raw("JARVIS_MODELS_REFRESH_H", "") or "24"
+    h = "0" if os.environ.get("JARVIS_NO_REFRESH") else ctx.config.raw("JARVIS_MODELS_REFRESH_H", "") or "24"
     if os.path.isfile(seen_path(ctx)):
         try:
             rows = read_seen(ctx)

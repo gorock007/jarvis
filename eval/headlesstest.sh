@@ -125,7 +125,13 @@ until_() { # $1 = tenths of a second at most, then a command: until it passes
   shift
   until "$@"; do i=$((i + 1)); [ $i -ge "$n" ] && return 1; sleep 0.1; done
 }
-phase_at() { [ "$(hdesc "$1" '"\(.invocation) \(.phase)"')" = "$2 $3" ]; }   # $1 run, $2 invocation, $3 phase
+phase_at() { # $1 run, $2 invocation, $3 phase. An ended turn counts once its supervisor is gone too: it
+  # records the end first, then writes the "ended" event, and a resume is refused until it has exited
+  case "$3" in
+    exited|interrupted) [ "$(hdesc "$1" '"\(.invocation) \(.phase) \(.supervisor.alive)"')" = "$2 $3 false" ] ;;
+    *) [ "$(hdesc "$1" '"\(.invocation) \(.phase)"')" = "$2 $3" ] ;;
+  esac
+}
 hwait() { until_ 250 phase_at "$1" "${3:-1}" "$2"; }                         # $1 run, $2 phase, $3 invocation (1)
 mk() { # $1 slug, $2 worker, $3 model, $4 effort: a brief in handoffs/briefs/
   { printf '# %s\nworker: %s\nmodel: %s\n' "$1" "$2" "$3"; [ -n "${4:-}" ] && printf 'effort: %s\n' "$4"

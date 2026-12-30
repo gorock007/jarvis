@@ -122,6 +122,9 @@ out=$($J lock nosuch -- true 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -q '
 out=$(JARVIS_LOCK_odd="nowhere x" $J lock odd -- true 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -q "isn't"; check "malformed class: exit 2" $?
 $J lock 'Bad-Name' -- true 2>/dev/null; [ $? = 2 ]; check "a class name outside [a-z0-9_]: exit 2" $?
 
+touch "$tmp/afile"
+out=$(JARVIS_LOCK_DIR="$tmp/afile" $J lock docker -- true 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -q "^jarvis lock: can't create $tmp/afile: "; check "a lock folder that can't be made: exit 2, saying why" $?
+
 echo "8. resources"
 bg_in "$r1" "$J" lock docker --wait 30 -- true; q8=$bgpid; sleep 0.3
 printf 'pid: 99999\nstart: 1\ncmd: ghost run\n' > "$JARVIS_LOCK_DIR/ghost.slot0"
@@ -131,6 +134,9 @@ printf '%s\n' "$out" | sed -n '/^ghost/,/^[a-z]/p' | grep -q 'slot 0  free  (sta
 $J resources --json | perl -MJSON::PP -e 'my %k = map { $_->{key} => $_ } @{ decode_json(join "", <STDIN>) };
   exit !($k{docker}{slots}[0]{held} && $k{docker}{queue}{waiting} == 1 && !$k{ghost}{slots}[0]{held} && $k{ghost}{slots}[0]{stale})'; check "--json says the same" $?
 stop "$h5"; wait "$q8"
+
+(unset JARVIS_LOCK_DIR; export JARVIS_HOME="$tmp/jhome"
+  $J lock docker -- true && $J resources | grep -q docker && [ -d "$tmp/jhome/locks" ]); check "with JARVIS_HOME set, leases and resources use its locks folder" $?
 
 echo "6. nesting, exit status, directory"
 out=$($J lock docker --wait 5 -- "$J" lock docker --wait 5 -- sh -c 'exit 3' 2>&1); rc=$?

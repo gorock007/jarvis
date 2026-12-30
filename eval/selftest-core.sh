@@ -40,10 +40,14 @@ need jq
     $J spawn handoffs/briefs/b1.md >/dev/null 2>&1 && $J spawn handoffs/briefs/b2.md >/dev/null 2>&1; check "spawns two Claude workers under the cap" $?
     grep -q 'terminal: term-1' handoffs/briefs/b1.md; check "spawn writes the terminal into the brief" $?
     grep -q -- '--model claude-opus-5-5 --effort high' "$FAKE_LOG"; check "spawn passes model and effort from the header" $?
+    printf '# q\nstatus: done\nbrief: `./handoffs/briefs/b1.md`\n' > handoffs/hq.md
+    out=$($J status 2>/dev/null); rm handoffs/hq.md
+    printf '%s\n' "$out" | grep -q ' b1  → handoffs/hq.md (done)$' && ! printf '%s\n' "$out" | grep -q 'not tied to a running worker: handoffs/hq.md'; check "status ties a handoff to its worker when its brief: is in backticks" $?
     # Superset's launch takes no env: the worker's hooks find its brief through the run record
     (unset JARVIS_ROLE JARVIS_BRIEF; SUPERSET_TERMINAL_ID=term-1 $J hook event stop </dev/null)
     ! grep 'agents create' "$FAKE_LOG" | grep -q JARVIS_ && grep -q '"kind":"stop"' handoffs/.jarvis/events/b1.jsonl; check "spawn on Superset: the worker's hook event lands in its brief's event file" $?
     rm -rf handoffs/.jarvis/events
+    out=$(perl -e 'alarm 20; exec @ARGV' "$J" spawn handoffs/briefs/b3.md --after 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q -- '--after needs the partial handoff'; check "spawn: --after with nothing behind it is refused" $?
     $J spawn handoffs/briefs/b3.md >/dev/null 2>&1; [ $? = 1 ]; check "refuses a third Claude worker (cap 3, Jarvis included)" $?
     mv handoffs/bin/jev.sh "$tmp/jev.real"; printf '#!/bin/sh\necho "jev: brief lint: 4 of 5 missing"; exit 1\n' > handoffs/bin/jev.sh; chmod +x handoffs/bin/jev.sh
     out=$($J spawn handoffs/briefs/b4.md 2>&1); check "OpenCode doesn't count toward the cap" $?
@@ -71,6 +75,8 @@ need jq
     [ $? = 1 ] && printf '%s' "$out" | grep -q "screen hasn't changed in 1 s: the text didn't arrive"; check "send: accepted but the screen never changed exits 1" $?
     FAKE_SCREEN_FILE=$sf $J send term-3 --keys esc >/dev/null && grep -q 'terminal term-3 --keys esc --json$' "$FAKE_LOG"; check "send --keys still goes through" $?
     FAKE_SCREEN_FILE=$sf $J send not-ours 'hi' 2>/dev/null | grep -q '^sent to not-ours · not a worker jarvis spawned$'; check "send: an id jarvis didn't spawn is named as such" $?
+    : > "$FAKE_LOG"; out=$(FAKE_SCREEN_FILE=$sf $J send term-3 please run the tests 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'quote the text' \
+      && ! FAKE_SCREEN_FILE=$sf $J send term-3 --keys a b 2>/dev/null && [ ! -s "$FAKE_LOG" ]; check "send: unquoted text is refused, never cut to its first word" $?
     # a short id, as status prints it, reaches the run it starts
     for r in term-9f00ba7 term-8aa term-8bb; do printf 'run: %s\nbrief: handoffs/briefs/b4.md\nagent: opencode\nhost: superset\nstate: running\n' "$r" > "handoffs/.jarvis/runs/$r"; done
     : > "$FAKE_LOG"; out=$(FAKE_SCREEN_FILE=$sf $J send term-9 'short' 2>&1)
@@ -86,6 +92,15 @@ need jq
     now=$(date +%s)
     echo "{\"model\":{},\"rate_limits\":{\"five_hour\":{\"used_percentage\":40,\"resets_at\":$((now + 4 * 3600))}}}" \
       | JARVIS_STATUSLINE_CMD='cat >/dev/null; echo mine' $J statusline | grep -qx mine; check "statusline tap runs the user's statusline" $?
+    mkdir -p "$tmp/sl" && echo '{"statusLine":{"command":"echo config-dir"}}' > "$tmp/sl/settings.json"
+    echo '{}' | CLAUDE_CONFIG_DIR="$tmp/sl" $J statusline | grep -qx config-dir; check "…found in CLAUDE_CONFIG_DIR's settings when that is set" $?
+    (cd handoffs && bin/jarvis usage --days 1 >/dev/null 2>&1); check "usage runs by a relative path from another folder" $?
+    ln -s "$PWD/handoffs/bin/jarvis" "$tmp/linked-jarvis"
+    "$tmp/linked-jarvis" usage --days 1 >/dev/null 2>&1 && [ "$("$tmp/linked-jarvis" lock docker -- echo ran 2>/dev/null)" = ran ]; check "…and through a symlink, as lock does" $?
+    # the bytes Ultron is given for each key: ? and * never as file names
+    ( JARVIS_LIB=handoffs/bin/lib; . "$JARVIS_LIB/hosts.sh"; . "$JARVIS_LIB/host-ultron.sh"
+      ultron_chat() { return 1; }; ult() { printf '%s' "$5" | od -An -tx1 | tr -d ' \n' >> "$tmp/ukeys"; echo >> "$tmp/ukeys"; }
+      ultron_send s --keys 'ctrl+j,ctrl+a,?,*' ); [ "$(tr '\n' ' ' < "$tmp/ukeys")" = "0a 01 3f 2a " ]; check "Ultron's keys: ctrl+j is a newline, ? and * themselves" $?
     $J band | grep -q '^amber .*on pace for 200%'; check "40% in the first hour is amber (pace)" $?
     echo "{\"five_hour\":{\"used_percentage\":30,\"resets_at\":$((now + 2 * 3600))},\"ts\":$now}" > "$JARVIS_HOME/usage.json"
     $J band | grep -q '^green'; check "30% three hours in is green" $?

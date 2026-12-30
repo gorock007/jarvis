@@ -117,7 +117,7 @@ lead_validate() { # the configured lead's model, effort and permissions; says wh
   if [ "$a" = opencode ]; then
     case "$m" in
       "") echo "JARVIS_LEAD_MODEL is empty: an OpenCode Jarvis needs one, as provider/model (opencode models lists them)"; return 1 ;;
-      */*/*|/*|*/|*[[:space:]]*) echo "JARVIS_LEAD_MODEL=$m: give it as provider/model"; return 1 ;;
+      /*|*/|*//*|*[[:space:]]*) echo "JARVIS_LEAD_MODEL=$m: give it as provider/model"; return 1 ;;
       */*) ;;
       *) echo "JARVIS_LEAD_MODEL=$m: give it as provider/model"; return 1 ;;
     esac

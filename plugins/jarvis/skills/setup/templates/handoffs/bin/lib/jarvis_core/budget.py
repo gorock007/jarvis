@@ -359,8 +359,8 @@ def format_line(ctx, run):
 # ---------------------------------------------------------------- handoffs
 
 def _brief_rx(brief):
-    """grep's "^brief:[[:space:]]*<brief>": the brief as a basic regex (its dots match any character)."""
-    return re.compile("^brief:[ \t\n\v\f\r]*" + re.escape(brief).replace("\\.", "."), re.M)
+    """grep's "^brief:[^A-Za-z0-9_]*<brief>" (it may be `quoted`): the brief as a basic regex (its dots match any character)."""
+    return re.compile("^brief:[^A-Za-z0-9_\n]*" + re.escape(brief).replace("\\.", "."), re.M)
 
 
 def _handoffs_for(ctx, brief):
@@ -400,8 +400,9 @@ def budget_handoff(ctx, brief, epoch, allow_blocked=True):
 
 
 def handoff_of(ctx, brief):
-    """lib/leftovers.sh's handoff_of: the latest handoff written for a brief, merged or not."""
+    """lib/leftovers.sh's handoff_of: the latest handoff written for a brief: one still to merge, else the last merged."""
     hs = _handoffs_for(ctx, brief)
+    hs = [h for h in hs if not h.startswith(H + "/merged/")] or hs
     return hs[-1] if hs else ""
 
 

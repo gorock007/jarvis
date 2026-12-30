@@ -49,9 +49,19 @@ need tmux jq
     grep -q '^started:.*terminal: %1' handoffs/briefs/2026-10-20-1200-tw.md && grep -q '· term %1 ·' handoffs/OPEN.md; check "…and recorded in the brief and OPEN.md" $?
     poll shows 10 '^fake model=m1 effort=low'; check "read shows the screen; model and effort reach the agent" $?
     poll shows 10 'Read this attached file first: note.txt'; check "--attach names the file in the prompt" $?
+    if [ "$(id -u)" != 0 ]; then
+      printf '# t\nworker: fake\nmodel: m1\neffort: low\nstarted: <x>\n' > handoffs/briefs/2026-10-20-1201-ro.md
+      n=$(tmux -L "$sock" list-windows -a | wc -l); chmod 500 handoffs/.jarvis/launch
+      T spawn handoffs/briefs/2026-10-20-1201-ro.md >/dev/null 2>&1; rc=$?; chmod 700 handoffs/.jarvis/launch
+      [ $rc != 0 ] && [ "$(tmux -L "$sock" list-windows -a | wc -l)" = "$n" ]; check "a launch script that can't be written: spawn fails, no window opened" $?
+      rm -f handoffs/briefs/2026-10-20-1201-ro.md
+    fi
     T send %1 "Answers: 1. yes
 2. no" && poll shows 5 '^got: Answers: 1\. yes 2\. no$'; check "send types one line and presses Enter" $?
     T send %1 --keys "a,b,enter" && poll shows 5 '^got: ab$'; check "send --keys presses keys" $?
+    out=$(T send %1 --keys return 2>&1); [ $? != 0 ] && printf '%s' "$out" | grep -q "tmux: no key 'return'" && ! T send %1 --keys ctrl+shift+a >/dev/null 2>&1
+    check "…a name tmux doesn't know is refused, not typed as text" $?
+    T send %1 --keys '?,*,enter' && poll shows 5 '^got: ?\*$'; check "…and ? and * are themselves (nothing of a refused name before them)" $?
     # A long send, to a raw-mode reader (a cooked tty line stops at 1024 bytes on macOS)
     # through a tmux that logs each send-keys and can fail the n-th piece
     tw="$tmp/tb-wrap"; mkdir -p "$tw"

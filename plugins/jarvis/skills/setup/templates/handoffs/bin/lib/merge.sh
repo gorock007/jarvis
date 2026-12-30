@@ -12,6 +12,8 @@ cmd_read() {
 
 cmd_send() {
   [ $# -ge 2 ] || die "usage: jarvis send <terminal> <text> | jarvis send <terminal> --keys <k,k>"
+  # unquoted text would arrive as its first word
+  [ $# -le "$([ "$2" = --keys ] && echo 3 || echo 2)" ] || die "too many words: quote the text, jarvis send <terminal> \"<text>\" (nothing sent)"
   local t=$1 sec=${JARVIS_SEND_CHECK_SEC:-3} before after="" n=0 who st rc
   t=$(run_resolve "$t") || exit 1
   if [ "$2" = --keys ]; then host send "$t" --keys "${3:-}"; return; fi
