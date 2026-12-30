@@ -2111,12 +2111,6 @@ def _owner(state):
     return d if isinstance(d, dict) else {}
 
 
-def _pid_shown(state):
-    """The PID in watch.pid, for "already running (pid …)"."""
-    w = read_watch_pid(state)
-    return w[0] if w else ""
-
-
 def watch_start_headless(ctx):
     """watch --start on headless: a background job of the helper's (jarvis-watch), recorded by
     PID, start time, UID and generation in watch.owner.json; under watch.start.lock, and only
@@ -2137,8 +2131,9 @@ def watch_start_headless(ctx):
         except OSError:
             raise Die("another jarvis watch --start is starting the watcher")
     try:
-        if watch_running(ctx) is not None:
-            print("jarvis watch is already running (pid %s)" % _pid_shown(state))
+        pid = watch_running(ctx)
+        if pid is not None:
+            print("jarvis watch is already running (pid %d)" % pid)
             return 0
         with contextlib.suppress(OSError):
             os.unlink(os.path.join(state, "watch.pid"))
@@ -2245,6 +2240,8 @@ def cmd_watch(ctx, args, br=None, sleep=time.sleep, ticks=None, pr=None):
     """jarvis watch [--once | --start | --stop | --ack <token> | --pr-status]. ticks bounds the
     loop and pr stands in for its poller (tests)."""
     arg = args[0] if args else ""
+    if arg not in ("", "--once", "--start", "--stop", "--ack", "--pr-status"):
+        raise Die("usage: jarvis watch [--once | --start | --stop | --ack <token> | --pr-status] (not %s)" % arg, 2)
     if arg == "--ack":
         return watch_pending_ack(ctx, args[1] if len(args) > 1 else "")
     if arg == "--stop":
@@ -2267,8 +2264,9 @@ def cmd_watch(ctx, args, br=None, sleep=time.sleep, ticks=None, pr=None):
     if arg == "--start":
         if ctx.host == "headless":
             return watch_start_headless(ctx)
-        if watch_running(ctx) is not None:
-            print("jarvis watch is already running (pid %s)" % _pid_shown(ctx.state))
+        pid = watch_running(ctx)
+        if pid is not None:
+            print("jarvis watch is already running (pid %d)" % pid)
             return 0
         rc, out, err = br.host("run", "jarvis-watch", "handoffs/bin/jarvis watch")
         _relay(out, err)
@@ -2279,9 +2277,9 @@ def cmd_watch(ctx, args, br=None, sleep=time.sleep, ticks=None, pr=None):
     pid_file = os.path.join(ctx.state, "watch.pid")
     w = read_watch_pid(ctx.state)
     again = w is not None and w[0] == str(os.getpid())  # this process, back after an upgrade's re-exec
-    if not again and watch_running(ctx) is not None \
-            and not (ctx.config.raw("JARVIS_HEADLESS_JOB", "") and not os.path.isfile(pid_file)):
-        raise Die("jarvis watch is already running (pid %s)" % _pid_shown(ctx.state))
+    pid = None if again else watch_running(ctx)
+    if pid is not None and not (ctx.config.raw("JARVIS_HEADLESS_JOB", "") and not os.path.isfile(pid_file)):
+        raise Die("jarvis watch is already running (pid %d)" % pid)
     pat = Patterns.load(br)
     fsutil.atomic_replace(pid_file, watch_pid_line() + "\n", 0o600)
     if not again:  # the first pass only learns what's already there

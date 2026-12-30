@@ -158,11 +158,10 @@ doc_verify() { # $1 = "" (report; exits 3 when --apply has work) | --quiet | --a
   [ -d "$STATE/verify" ] || grep -qsx 'verify_status: running' "$RUNS"/* \
     || git worktree list --porcelain 2>/dev/null | grep -qF "/$STATE/verify/" || return 0
   have python3 || { [ "$1" = --quiet ] || echo "  not checked: no python3 on PATH"; return 0; }
-  d=$(dirname "$0")
-  case "$d" in /*) ;; *) d="$JARVIS_CALLER_PWD/$d" ;; esac
+  d=${JARVIS_LIB%/lib}
   [ -f "$d/jarvis-verify.py" ] || { [ "$1" = --quiet ] || echo "  not checked: no $d/jarvis-verify.py — re-run jarvis:setup"; return 0; }
-  python3 -I "$d/jarvis-verify.py" doctor --root "$ROOT" --runner "$d/$(basename "$0")" \
-    --lock-dir "${JARVIS_LOCK_DIR:-$HOME/.jarvis/locks}" --grace "$JARVIS_STOP_GRACE" ${1:+"$1"}
+  python3 -I "$d/jarvis-verify.py" doctor --root "$ROOT" --runner "$d/jarvis" \
+    --lock-dir "${JARVIS_LOCK_DIR:-$JHOME/locks}" --grace "$JARVIS_STOP_GRACE" ${1:+"$1"}
 }
 
 cmd_doctor() {

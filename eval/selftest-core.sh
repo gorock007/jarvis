@@ -44,6 +44,7 @@ need jq
     (unset JARVIS_ROLE JARVIS_BRIEF; SUPERSET_TERMINAL_ID=term-1 $J hook event stop </dev/null)
     ! grep 'agents create' "$FAKE_LOG" | grep -q JARVIS_ && grep -q '"kind":"stop"' handoffs/.jarvis/events/b1.jsonl; check "spawn on Superset: the worker's hook event lands in its brief's event file" $?
     rm -rf handoffs/.jarvis/events
+    out=$(perl -e 'alarm 20; exec @ARGV' "$J" spawn handoffs/briefs/b3.md --after 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q -- '--after needs the partial handoff'; check "spawn: --after with nothing behind it is refused" $?
     $J spawn handoffs/briefs/b3.md >/dev/null 2>&1; [ $? = 1 ]; check "refuses a third Claude worker (cap 3, Jarvis included)" $?
     mv handoffs/bin/jev.sh "$tmp/jev.real"; printf '#!/bin/sh\necho "jev: brief lint: 4 of 5 missing"; exit 1\n' > handoffs/bin/jev.sh; chmod +x handoffs/bin/jev.sh
     out=$($J spawn handoffs/briefs/b4.md 2>&1); check "OpenCode doesn't count toward the cap" $?
@@ -71,6 +72,8 @@ need jq
     [ $? = 1 ] && printf '%s' "$out" | grep -q "screen hasn't changed in 1 s: the text didn't arrive"; check "send: accepted but the screen never changed exits 1" $?
     FAKE_SCREEN_FILE=$sf $J send term-3 --keys esc >/dev/null && grep -q 'terminal term-3 --keys esc --json$' "$FAKE_LOG"; check "send --keys still goes through" $?
     FAKE_SCREEN_FILE=$sf $J send not-ours 'hi' 2>/dev/null | grep -q '^sent to not-ours · not a worker jarvis spawned$'; check "send: an id jarvis didn't spawn is named as such" $?
+    : > "$FAKE_LOG"; out=$(FAKE_SCREEN_FILE=$sf $J send term-3 please run the tests 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'quote the text' \
+      && ! FAKE_SCREEN_FILE=$sf $J send term-3 --keys a b 2>/dev/null && [ ! -s "$FAKE_LOG" ]; check "send: unquoted text is refused, never cut to its first word" $?
     # a short id, as status prints it, reaches the run it starts
     for r in term-9f00ba7 term-8aa term-8bb; do printf 'run: %s\nbrief: handoffs/briefs/b4.md\nagent: opencode\nhost: superset\nstate: running\n' "$r" > "handoffs/.jarvis/runs/$r"; done
     : > "$FAKE_LOG"; out=$(FAKE_SCREEN_FILE=$sf $J send term-9 'short' 2>&1)
@@ -86,6 +89,9 @@ need jq
     now=$(date +%s)
     echo "{\"model\":{},\"rate_limits\":{\"five_hour\":{\"used_percentage\":40,\"resets_at\":$((now + 4 * 3600))}}}" \
       | JARVIS_STATUSLINE_CMD='cat >/dev/null; echo mine' $J statusline | grep -qx mine; check "statusline tap runs the user's statusline" $?
+    (cd handoffs && bin/jarvis usage --days 1 >/dev/null 2>&1); check "usage runs by a relative path from another folder" $?
+    ln -s "$PWD/handoffs/bin/jarvis" "$tmp/linked-jarvis"
+    "$tmp/linked-jarvis" usage --days 1 >/dev/null 2>&1 && [ "$("$tmp/linked-jarvis" lock docker -- echo ran 2>/dev/null)" = ran ]; check "…and through a symlink, as lock does" $?
     $J band | grep -q '^amber .*on pace for 200%'; check "40% in the first hour is amber (pace)" $?
     echo "{\"five_hour\":{\"used_percentage\":30,\"resets_at\":$((now + 2 * 3600))},\"ts\":$now}" > "$JARVIS_HOME/usage.json"
     $J band | grep -q '^green'; check "30% three hours in is green" $?

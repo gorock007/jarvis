@@ -41,7 +41,7 @@ def verify_exec(ctx, ho, reuse):
     age = cfg.raw("JARVIS_REUSE_MAX_AGE") or "7200"
     if not age.isdigit() or not age.isascii():
         verify_die("JARVIS_REUSE_MAX_AGE takes whole seconds (0 = never reuse), not '%s'" % age)
-    d = os.path.dirname(ctx.runner)
+    d = os.path.dirname(ctx.lib.rstrip("/"))  # beside lib/, through any symlink to bin/jarvis
     py = os.path.join(d, "jarvis-verify.py")
     if not os.path.isfile(py):
         verify_die("no %s — re-run jarvis:setup (nothing run)" % py)
@@ -49,7 +49,7 @@ def verify_exec(ctx, ho, reuse):
             "--bash", ctx.bash, "--max-sec", cfg.raw("JARVIS_VERIFY_MAX_SEC") or "7200",
             "--lock-wait", cfg.raw("JARVIS_LOCK_WAIT") or "3600", "--grace", cfg.raw("JARVIS_STOP_GRACE", ""),
             "--reuse=%d" % reuse, "--max-age", age, "--reuse-env", cfg.raw("JARVIS_REUSE_ENV") or "",
-            "--lock-dir", cfg.raw("JARVIS_LOCK_DIR") or os.path.join(os.environ.get("HOME", ""), ".jarvis/locks")]
+            "--lock-dir", cfg.raw("JARVIS_LOCK_DIR") or os.path.join(ctx.jhome, "locks")]
     sys.stdout.flush()
     sys.stderr.flush()
     os.execve(sys.executable, argv, bridge.bridge_env(os.environ))
@@ -495,7 +495,7 @@ def _commit(ctx, o, ho, status, brief, agent, files, bad, push):
             rec.append(r)
         logs.audit(ctx.state, "merge-outcome", ",".join(rec) or "-", brief,
                    "outcome=%s reason=%s" % (outcome, reason or "-"), sha or "-")
-        jev = os.path.join(os.path.dirname(ctx.runner), "jev.sh")  # $BIN/jev.sh, beside the runner
+        jev = os.path.join(os.path.dirname(ctx.lib.rstrip("/")), "jev.sh")
         if brief and os.access(jev, os.X_OK):
             sys.stdout.flush()
             subprocess.run([jev, "outcome", brief, outcome] + ([reason] if reason else []), cwd=root,

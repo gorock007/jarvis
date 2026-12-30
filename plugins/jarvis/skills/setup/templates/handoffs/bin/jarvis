@@ -208,7 +208,7 @@ if [ -f "$H/jarvis.local.conf" ] || [ -f "$STATE/local.conf" ]; then
   JARVIS_M=${JARVIS_ROLE+set}; JARVIS_ENV_ROLE=${JARVIS_ROLE:-}; unset JARVIS_ROLE
   for JARVIS_M_F in "$H/jarvis.local.conf" "$STATE/local.conf"; do
     # shellcheck disable=SC1090
-    [ -f "$JARVIS_M_F" ] && . "$JARVIS_M_F" && TEAM_CONF="$TEAM_CONF${TEAM_CONF:+ }$JARVIS_M_F"
+    [ -f "$JARVIS_M_F" ] && { . "$JARVIS_M_F"; TEAM_CONF="$TEAM_CONF${TEAM_CONF:+ }$JARVIS_M_F"; }   # whatever its last line returned
   done
   TEAM_ROLE=${JARVIS_ROLE:-lead}; unset JARVIS_ROLE
   [ -n "$JARVIS_M" ] && export JARVIS_ROLE="$JARVIS_ENV_ROLE"

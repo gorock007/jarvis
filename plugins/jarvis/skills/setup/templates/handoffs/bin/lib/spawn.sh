@@ -18,7 +18,7 @@ cmd_spawn() {
   local brief="" after="" force=0 atts="" worker model effort tier canon prompt perms name b b_full agy_red ifs
   while [ $# -gt 0 ]; do
     case "$1" in
-      --after) after="${2:-}"; shift 2 ;;
+      --after) [ $# -ge 2 ] || die "--after needs the partial handoff (nothing spawned)"; after=$2; shift 2 ;;
       --attach) [ -f "${2:-}" ] || die "no file to attach: ${2:-}"; atts="$atts${atts:+
 }$2"; shift 2 ;;
       --force) force=1; shift ;;
@@ -166,8 +166,7 @@ spawn_overlap() { # $1 = brief
   local running out="" rc=0 why="" d
   running=$(overlap_running)
   [ -n "$running" ] || return 0
-  d=$(dirname "$0")
-  case "$d" in /*) ;; *) d="$JARVIS_CALLER_PWD/$d" ;; esac
+  d=${JARVIS_LIB%/lib}
   if ! have python3; then why="no python3 on PATH"
   elif [ ! -f "$d/jarvis-scope.py" ]; then why="no $BIN/jarvis-scope.py (re-run jarvis:setup)"
   else

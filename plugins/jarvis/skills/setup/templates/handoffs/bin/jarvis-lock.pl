@@ -229,7 +229,7 @@ sub cmd_run {
   # again) runs straight away: waiting on its own lease would never end.
   run_here($caller, @argv) if grep { $_ eq $key } split /:/, ($ENV{JARVIS_LOCKS_HELD} // '');
 
-  -d $DIR or make_path($DIR, { mode => 0700 }) or -d $DIR or fail "can't create $DIR: $!";
+  -d $DIR or eval { make_path($DIR, { mode => 0700 }) } or -d $DIR or fail "can't create $DIR: " . ($@ =~ /: (.*?) at \S+ line/ ? $1 : $!);
   if (defined $where) {
     my $wf = "$DIR/$key.where";
     my $cur = '';

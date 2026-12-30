@@ -5350,7 +5350,10 @@ class WatchLoopTest(TickBase):
             p = self.spawn("sleep", "30")
             write(os.path.join(self.state, "watch.owner.json"), json.dumps({"job": "jb-2", "pid": p.pid, "start": procs.lstart_of(p.pid)}))
             n = len(self.hl_calls)
-            self.assertEqual(self.run_cmd(["--start"]), (0, "jarvis watch is already running (pid )\n", ""))
+            self.assertEqual(self.run_cmd(["--start"]), (0, "jarvis watch is already running (pid %d)\n" % p.pid, ""))
+            rc, out, err = self.run_cmd(["--onec"])
+            self.assertEqual((rc, out), (2, ""))
+            self.assertIn("usage: jarvis watch [--once", err)
             self.assertEqual(len(self.hl_calls), n, "no second job")
 
     def test_headless_start_failure(self):
