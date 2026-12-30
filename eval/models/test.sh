@@ -328,7 +328,7 @@ if [ "$rc" = 0 ] && jq -e '.version == 1 and (.tasks | length) == 2 and all(.tas
    && jq -e 'all(.tasks[]; [.[]] | unique | length == 4)' "$K" >/dev/null; then
   ok "lineup make: every model's draft per task as Draft 1..N, tags from the suite's tags.txt"
 else bad "lineup make" "$o"; fi
-! grep -qiE 'claude|gemini|codex|agy|opus|neon|argon' "$L" && ! find "$out/lineup" | grep -qiE 'claude|gemini|codex' \
+! grep -qiE 'claude|gemini|codex|agy|opus|neon|argon' "$L" && ! (cd "$out/lineup" && find .) | grep -qiE 'claude|gemini|codex' \
   && has "$o" "Draft" && has "$o" "names a model or vendor" && ok "lineup.json and draft files name no model; leaks are flagged" \
   || bad "lineup leaks" "$o"
 label_of() { jq -r --arg t "$1" --arg m "$2" '.tasks[$t] | to_entries[] | select(.value == $m) | .key | ltrimstr("Draft ")' "$K"; }

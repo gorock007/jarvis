@@ -97,7 +97,8 @@ pairs_make() {
   echo "next: eval/models/blind.sh $out pairs vote"
 }
 
-voted() { [ -s "$votes" ] && jq -e --arg id "$1" 'select(.pair == $id)' "$votes" >/dev/null 2>&1; }
+# any(inputs), one answer for the whole file: with a select per line, jq 1.6 takes -e's status from the last line alone
+voted() { [ -s "$votes" ] && jq -en --arg id "$1" 'any(inputs; .pair == $id)' "$votes" >/dev/null 2>&1; }
 
 pairs_vote() {
   [ -f "$pairs" ] || die "no pairs yet: eval/models/blind.sh $out pairs make"
@@ -248,7 +249,7 @@ lineup_make() {
   echo "next: eval/models/blind.sh $out vote"
 }
 
-judged() { [ -s "$lvotes" ] && jq -e --arg t "$1" 'select(.task == $t)' "$lvotes" >/dev/null 2>&1; }
+judged() { [ -s "$lvotes" ] && jq -en --arg t "$1" 'any(inputs; .task == $t)' "$lvotes" >/dev/null 2>&1; }
 ask() { printf '%s ' "$1"; IFS= read -r reply || { echo; return 1; }; }
 
 # Interview for one task. Returns 0 when saved, 1 when skipped, 2 to quit.
