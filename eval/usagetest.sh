@@ -11,10 +11,7 @@ trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 export JARVIS_HOME="$tmp/jh" # Never read the caller's machine-wide subscription state.
 # Fixture commits need an identity; a CI runner has none configured.
 export GIT_AUTHOR_NAME=usagetest GIT_AUTHOR_EMAIL=usagetest@example.invalid GIT_COMMITTER_NAME=usagetest GIT_COMMITTER_EMAIL=usagetest@example.invalid
-fails=0
-ok() { echo "  ok    $1"; }
-bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
-check() { if [ "$2" = 0 ]; then ok "$1"; else bad "$1"; fi; }
+. "$here/check.sh" || exit 1
 
 repo="$tmp/repo"
 home="$tmp/home"

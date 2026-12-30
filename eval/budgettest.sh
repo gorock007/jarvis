@@ -27,10 +27,7 @@ hl_cleanup() { # every headless run the test started, closed by the helper (veri
   done
 }
 trap 'hl_cleanup; rm -rf "$tmp"' EXIT
-fails=0
-ok() { echo "  ok    $1"; }
-bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
-check() { if [ "$2" = 0 ]; then ok "$1"; else bad "$1"; fi; }
+. "$here/check.sh" || exit 1
 for c in jq python3; do
   command -v $c >/dev/null 2>&1 || { echo "budgettest: skipped ($c not installed)"; echo "budgettest: all passed"; exit 0; }
 done

@@ -206,22 +206,7 @@ stop_children() { # each child suite leads a process group of its own: end the w
 trap stop_children EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-exec </dev/null   # a hook run with no input given must not wait on the caller's terminal or pipe
-export JEV_LOG_DIR="$tmp/log"
-# spawn counts every Claude session on the machine and reads ~/.jarvis: keep the real ones out
-export HOME="$tmp/home" JARVIS_HOME="$tmp/jh" CLAUDE_CONFIG_DIR="$tmp/cc" GIT_AUTHOR_NAME=selftest GIT_AUTHOR_EMAIL=selftest@example.invalid GIT_COMMITTER_NAME=selftest GIT_COMMITTER_EMAIL=selftest@example.invalid
-# A caller's worker or host env (a worker's JARVIS_ROLE=worker, its terminal's REX_BLOCK,
-# TMUX, an outer `jarvis lock`'s lock dir…) would change what bin/jarvis does under test:
-# the suite starts from none of it.
-unset REX_BLOCK REX_BIN SUPERSET_WORKSPACE_ID SUPERSET_TERMINAL_ID ULTRON_SESSION_ID TMUX TMUX_PANE \
-  JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN JARVIS_HOST JARVIS_OWNER JARVIS_OPEN JARVIS_OVERLAP JARVIS_PUSH \
-  JARVIS_VERIFY_CONTEXT JARVIS_SPAWN_LEASE JARVIS_SPAWN_RAN JARVIS_HEADLESS_JOB ANTIGRAVITY_AGENT \
-  JARVIS_LOCK_DIR JARVIS_LOCKS_HELD JARVIS_LOCK_NOINHERIT \
-  CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT \
-  JARVIS_REX_BIN \
-  JARVIS_PR_POLL_MIN JARVIS_GH_BIN JARVIS_PR_REPO JARVIS_PR_WARM_SEC JARVIS_PR_COLD_SEC JARVIS_PR_AMBER_MIN JARVIS_PR_IGNORE_AUTHORS
-export JARVIS_MODELS_REFRESH_H=0 JARVIS_AGY_QUOTA_REFRESH_MIN=0   # jarvis status lists the real agent CLIs' models, and reads agy's quota, in the background otherwise
-export JARVIS_LOAD_WARN=0   # the watcher and status would warn about this machine's real load
+. "$here/test-env.sh" || exit 1
 fails=0
 ok() { echo "  ok    $1"; }
 bad() { echo "  FAIL  $1"; fails=$((fails + 1)); echo "  FAIL  $1" >> "$tmp/failed"; }
@@ -263,7 +248,7 @@ if want "selftest --list and --filter"; then
     "$BASH" "$here/selftest.sh" --filter 'CALLER ENV' 2>&1); rc=$?
   [ $rc = 0 ] && [ "$(printf '%s\n' "$out" | grep -c '^  ok ')" = 1 ] && printf '%s' "$out" | grep -q '^selftest: all passed'; check "--filter runs only its section, any case; a worker's env is cleared" $?
   # a copy of this script beside one suite that fails: what a failed run leaves to read
-  mkdir -p "$tmp/st-copy/eval/briefs" "$tmp/st-copy/eval/terminals"; cp "$here/selftest.sh" "$tmp/st-copy/eval/"
+  mkdir -p "$tmp/st-copy/eval/briefs" "$tmp/st-copy/eval/terminals"; cp "$here/selftest.sh" "$here/test-env.sh" "$tmp/st-copy/eval/"
   printf 'echo "  ok    fine"; echo "  FAIL  a planted check"; echo "      why it failed"; echo "locktest: 1 failed"; exit 1\n' > "$tmp/st-copy/eval/locktest.sh"
   out=$(TMPDIR="$tmp/st-tmp" "$BASH" "$tmp/st-copy/eval/selftest.sh" --filter eval/locktest.sh 2>&1 | tail -n 7)
   printf '%s\n' "$out" | grep -A2 '^failed checks:' | grep -qx '  FAIL  a planted check' && [ "$(printf '%s\n' "$out" | tail -n 1)" = 'selftest: 1 failed' ]; check "a failed run ends with the failed checks by name" $?

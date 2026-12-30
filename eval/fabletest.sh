@@ -18,10 +18,7 @@ tpl="$here/../plugins/jarvis/skills/setup/templates"
 tmp=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/jarvis-fgate.XXXXXX")" && pwd -P)
 trap 'for p in $(cat "$tmp"/pty/*/*.pid 2>/dev/null); do kill -9 "$p" 2>/dev/null; done; chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
 case "$tmp" in *[Ff][Aa][Bb][Ll][Ee]*) echo "fabletest: TMPDIR names fable, which would hide the hook cases: set TMPDIR elsewhere" >&2; exit 2 ;; esac
-fails=0
-ok() { echo "  ok    $1"; }
-bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
-check() { if [ "$2" = 0 ]; then ok "$1"; else bad "$1"; fi; }
+. "$here/check.sh" || exit 1
 command -v jq >/dev/null 2>&1 || { echo "fabletest: skipped (jq not installed)"; echo "fabletest: all passed"; exit 0; }
 
 export JARVIS_HOME="$tmp/jh" CLAUDE_CONFIG_DIR="$tmp/cc" CODEX_HOME="$tmp/codex" SUPERSET_HOME_DIR="$tmp/sshome"

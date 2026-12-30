@@ -19,10 +19,7 @@ groups="$tmp/groups"
 trap 'for g in $(cat "$groups" 2>/dev/null); do kill -9 -- "-$g" "$g" 2>/dev/null; done; rm -rf "$tmp"' EXIT
 export JARVIS_LOCK_DIR="$tmp/locks" JARVIS_LOCK_POLL=0.05
 unset JARVIS_LOCKS_HELD JARVIS_LOCK_WAIT JARVIS_REUSE_ENV JARVIS_REUSE_MAX_AGE SUPERSET_WORKSPACE_ID SUPERSET_TERMINAL_ID TMUX TMUX_PANE ULTRON_SESSION_ID REX_BLOCK
-fails=0
-ok() { echo "  ok    $1"; }
-bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
-check() { if [ "$2" = 0 ]; then ok "$1"; else bad "$1"; fi; }
+. "$here/check.sh" || exit 1
 
 ts() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; }
 . "$here/proc-lib.sh"   # waitfor, bg_in, stop

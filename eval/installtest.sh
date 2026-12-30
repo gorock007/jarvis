@@ -27,10 +27,7 @@ unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT ANTIGRAVITY_AGENT
   JARVIS_HEADLESS_EVENTS JARVIS_HEADLESS_GENERATION JARVIS_HEADLESS_INVOCATION JARVIS_HEADLESS_JOB TMUX SUPERSET_WORKSPACE_ID ULTRON_SESSION_ID REX_BLOCK
 mkdir -p "$HOME" "$JARVIS_HOME" "$CLAUDE_CONFIG_DIR"
 export FAKE_LOG="$tmp/fake.log"
-fails=0
-ok() { echo "  ok    $1"; }
-bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
-check() { if [ "$2" = 0 ]; then ok "$1"; else bad "$1"; fi; }
+. "$here/check.sh" || exit 1
 
 # The system tools, one symlink each, so no real agent CLI or host on this machine is seen.
 # bash is the one running this test: install.sh is run with it, and handoffs/bin/jarvis's

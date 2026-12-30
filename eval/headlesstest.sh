@@ -29,10 +29,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/groups.sh"; groups_main "$0" "$@"
 tpl="$here/../plugins/jarvis/skills/setup/templates"
 fakes="$here/headless_fakes.py"
-fails=0
-ok() { echo "  ok    $1"; }
-bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
-check() { if [ "$2" = 0 ]; then ok "$1"; else bad "$1"; fi; }
+. "$here/check.sh" || exit 1
 for c in jq python3 perl git; do
   command -v $c >/dev/null 2>&1 || { echo "headlesstest: skipped ($c not installed)"; echo "headlesstest: all passed"; exit 0; }
 done

@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Shared by the eval/selftest-*.sh child suites, sourced inside each one's brace group
-# after `set -u`: here/tpl, a throwaway tmp (removed on exit), the same caller-env
-# isolation as eval/selftest.sh, ok/bad/check, the fake `superset`, a poll helper and
+# after `set -u`: here/tpl, a throwaway tmp (removed on exit), the caller-env isolation of
+# test-env.sh, ok/bad/check (check.sh), the fake `superset`, a poll helper and
 # the closing line eval/selftest.sh's suite pool reads ("<suite>: all passed").
 here=$(cd "$(dirname "$0")" && pwd)
 tpl="$here/../plugins/jarvis/skills/setup/templates"
@@ -10,24 +10,8 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/jev-$st_name.XXXXXX") || exit 1
 trap 'chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-exec </dev/null   # a hook run with no input given must not wait on the caller's terminal or pipe
-export JEV_LOG_DIR="$tmp/log"
-# spawn counts every Claude session on the machine and reads ~/.jarvis: keep the real ones out
-export HOME="$tmp/home" JARVIS_HOME="$tmp/jh" CLAUDE_CONFIG_DIR="$tmp/cc" GIT_AUTHOR_NAME=selftest GIT_AUTHOR_EMAIL=selftest@example.invalid GIT_COMMITTER_NAME=selftest GIT_COMMITTER_EMAIL=selftest@example.invalid
-# A caller's worker or host env (a worker's JARVIS_ROLE=worker, its terminal's REX_BLOCK,
-# TMUX, an outer `jarvis lock`'s lock dir…) would change what bin/jarvis does under test.
-unset REX_BLOCK REX_BIN SUPERSET_WORKSPACE_ID SUPERSET_TERMINAL_ID ULTRON_SESSION_ID TMUX TMUX_PANE \
-  JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN JARVIS_HOST JARVIS_OWNER JARVIS_OPEN JARVIS_OVERLAP JARVIS_PUSH \
-  JARVIS_VERIFY_CONTEXT JARVIS_SPAWN_LEASE JARVIS_SPAWN_RAN JARVIS_HEADLESS_JOB ANTIGRAVITY_AGENT \
-  JARVIS_LOCK_DIR JARVIS_LOCKS_HELD JARVIS_LOCK_NOINHERIT \
-  CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT \
-  JARVIS_PR_POLL_MIN JARVIS_GH_BIN JARVIS_PR_REPO JARVIS_PR_WARM_SEC JARVIS_PR_COLD_SEC JARVIS_PR_AMBER_MIN JARVIS_PR_IGNORE_AUTHORS
-export JARVIS_MODELS_REFRESH_H=0 JARVIS_AGY_QUOTA_REFRESH_MIN=0   # jarvis status lists the real agent CLIs' models, and reads agy's quota, in the background otherwise
-export JARVIS_LOAD_WARN=0   # the watcher and status would warn about this machine's real load
-fails=0
-ok() { echo "  ok    $1"; }
-bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
-check() { if [ "$2" = 0 ]; then ok "$1"; else bad "$1"; fi; }
+. "$here/test-env.sh" || exit 1
+. "$here/check.sh" || exit 1
 # wait_until <seconds> <command…>: poll every 0.1 s until the command holds (0) or time runs out (1)
 wait_until() {
   local n=$(($1 * 10))

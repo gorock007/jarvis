@@ -59,7 +59,7 @@ kill "$p"; wait "$p"; rc=$?
 r=0; for q in $(cat "$tmp/pids"); do kill -0 "$q" 2>/dev/null && r=1; done; [ $rc = 143 ] && [ $r = 0 ]; check "TERM ends every group's process" $?
 
 echo "selftest-lib.sh"
-mkdir -p "$tmp/eval"; cp "$here/selftest-lib.sh" "$tmp/eval/"
+mkdir -p "$tmp/eval"; cp "$here/selftest-lib.sh" "$here/check.sh" "$here/test-env.sh" "$tmp/eval/"
 cat > "$tmp/eval/selftest-toy.sh" <<'EOT'
 set -u
 . "$(cd "$(dirname "$0")" && pwd)/selftest-lib.sh"
