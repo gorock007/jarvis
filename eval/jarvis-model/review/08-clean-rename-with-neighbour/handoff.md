@@ -14,7 +14,7 @@ DeprecationWarning. `.env.example` and the deploy doc use the new name.
 - tests/test_config.py — modified
 ## Checks run
 - `pytest tests/test_config.py -q` → 11 passed
-- `rg -n REDIS_URI --glob '!CHANGELOG.md'` → app/config.py:18-20 (the fallback) only
+- `rg -n REDIS_URI --glob '!CHANGELOG.md'` → app/config.py:18-20 (the fallback), docs/deploy.md:40 (the deprecation note), tests/test_config.py:35 and 41 (its tests); nothing else
 ## Questions for the user
 ## Notes for Jarvis
 Suggested commit: `config: rename REDIS_URI to REDIS_URL (URI still accepted)`

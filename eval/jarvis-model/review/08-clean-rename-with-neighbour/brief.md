@@ -7,7 +7,8 @@ started: 2026-09-26 13:30 · terminal: term_c4a2e9
 ## Goal
 The app reads `REDIS_URL`; `REDIS_URI` is still accepted for one release
 with a deprecation warning. Done: `rg -n REDIS_URI --glob '!CHANGELOG.md'`
-only shows the fallback line in `app/config.py`, and
+only shows the fallback in `app/config.py`, its note in `docs/deploy.md` and
+its tests, and
 `pytest tests/test_config.py -q` passes.
 
 ## Context
