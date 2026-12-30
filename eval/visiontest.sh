@@ -194,6 +194,7 @@ VLINE='Vision: this message was queued as feedback — if it states a reusable j
   wk 'python3 -m vision approve x' | reason "Only Jarvis runs" && hk 'python3 -m vision approve x' | reason "launcher"
   check "python3 -m vision approve: a worker gets the Jarvis-only reason, Jarvis the launcher one" $?
   out=$(SUPERSET_TERMINAL_ID=worker-t JARVIS_ROLE=worker hk 'vision approve x'); printf '%s' "$out" | reason "Only Jarvis runs"; check "a spawned worker (JARVIS_ROLE=worker) is denied too" $?
+  out=$(JARVIS_ROLE=worker hk 'vision approve x'); printf '%s' "$out" | reason "Only Jarvis runs"; check "…even on Jarvis's own terminal" $?
   out=$(SUPERSET_TERMINAL_ID= hk 'vision approve x'); printf '%s' "$out" | reason "Only Jarvis runs"; check "…and a session on no terminal (not Jarvis's)" $?
   wk 'vision promote 3f2a' | reason "own terminal"; check "a worker's user-only command keeps the user's reason" $?
   # punctuation in a teach's statement reads as a break; the --scope personal after it still counts
@@ -212,6 +213,7 @@ VLINE='Vision: this message was queued as feedback — if it states a reusable j
   echo '{"session_id":"lead-s"}' > handoffs/.jarvis/lead.external.json
   xk() { jq -nc --arg c "$1" --arg s "$2" '{session_id: $s, tool_name: "Bash", tool_input: {command: $c}}' | SUPERSET_TERMINAL_ID= $J hook pretool; }
   out=$(xk 'vision approve x' lead-s); [ $? = 0 ] && [ -z "$out" ]; check "an external lead's bound session keeps them" $?
+  JARVIS_ROLE=worker xk 'vision approve x' lead-s | reason "Only Jarvis runs"; check "…but a worker in that session is denied" $?
   xk 'vision approve x' other-s | reason "Only Jarvis runs"; check "…another session there is denied" $?
   cp "$tmp/OPEN.md.bak" handoffs/OPEN.md; rm -f handoffs/.jarvis/lead.external.json
   for c in 'python3 -m vision status' 'python -m vision --json pending' 'python3 -I -m vision status' 'python3 -Im vision status' \

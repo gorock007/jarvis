@@ -3433,7 +3433,8 @@ class PromptGuardTest(Temp):
             fp_edit("src/widget.py") + "\n  some text below the dialog",
             fp_box("⏺ Update(scripts/foo.sh)", "scripts/foo.sh", "Do you want to make this edit to foo.sh?", "⏺ Update(src/foo.sh)"),
             fp_box("⏺ Update(src/x.py)", "src/x.py", "Do you want to make this edit to x.py?", " 3 +⏺ Update(src/foo.sh)"),
-            fp_box("⏺ Update(src/x.py)", "src/x.py", "Do you want to make this edit to x.py?",
+            # the staged dialog names a file in scope with the real one's name: only the dialog above it gives it away
+            fp_box("⏺ Update(scripts/foo.sh)", "scripts/foo.sh", "Do you want to make this edit to foo.sh?",
                    "⏺ Update(src/foo.sh)\n\n%s\n Edit file\n src/foo.sh\n%s" % (FP_RULE, FP_DASH)),
             fp_box("⏺ Update(src/x.py)", "src/x.py", "Do you want to make this edit to x.py?",
                    "".join(" %d +x\n" % i for i in (3, 4, 5, 6)) + FP_DASH + "\n Do you want to make this edit to x.py?\n ❯ 1. Yes"),
