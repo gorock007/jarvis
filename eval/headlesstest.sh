@@ -2,7 +2,7 @@
 # Offline end-to-end test of the headless host: the real shell bridge (bin/jarvis,
 # lib/host-headless.sh and the modules it reaches) and the real supervisor
 # (jarvis-headless.py), with eval/headless_fakes.py standing in for claude, codex,
-# opencode and agy. Design G's acceptance groups, through handoffs/bin/jarvis:
+# opencode and agy. The acceptance groups, through handoffs/bin/jarvis:
 #   HL01 runtime host selection · HL02 launch and argv for all four agents · HL03 the
 #   two-stage launch · HL04 read, list and status of exited runs · HL05 resume by send,
 #   and its refusals · HL06 keys and close · HL07 events · HL08 the watcher's alerts,

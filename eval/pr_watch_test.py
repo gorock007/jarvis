@@ -1130,7 +1130,7 @@ class PendingTest(Temp):
 
 
 class DecideTest(unittest.TestCase):
-    """watch_pending.decide, row by row (the design's wake matrix), on a fake clock."""
+    """watch_pending.decide, row by row (the wake matrix), on a fake clock."""
 
     def meta(self, urgent=None, first=1000, items=True):
         m = watch_pending.new_meta(None)

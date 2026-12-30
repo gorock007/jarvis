@@ -193,7 +193,7 @@ Do you want to proceed?
       fp_setup claude '`src/`'
       echo '- May touch: `src/`' >> handoffs/briefs/fp.md
       fp_tick "$(fp_edit src/widget.py)"; fp_woke; check "fast edit: ambiguous scope lists fail closed" $?
-      # Review of ad5b044, finding 1: diff text inside the dialog must never name the file.
+      # Diff text inside the dialog must never name the file.
       q='Do you want to make this edit to foo.sh?'
       fp_setup claude '`src/`' '`scripts/foo.sh`'
       fp_tick "$(fp_box '⏺ Update(scripts/foo.sh)' scripts/foo.sh "$q" '⏺ Update(src/foo.sh)')"
@@ -218,7 +218,7 @@ $fp_dash
       fp_setup claude '`src/`'; fp_tick "$(fp_edit src/widget.py)
   some text below the dialog"
       fp_woke; check "fast edit: text after the dialog fails closed" $?
-      # Finding 2: case variants (and hard links) of exclusions stay excluded on any filesystem.
+      # Case variants (and hard links) of exclusions stay excluded on any filesystem.
       touch src/secret.py; ln -f src/private.py src/hard.py
       fp_setup claude '`src/`' '`src/secret.py`'
       fp_tick "$(fp_edit src/Secret.py)"; fp_woke; check "fast edit: src/Secret.py is excluded by Must not touch src/secret.py" $?
@@ -242,7 +242,7 @@ $fp_dash
       fp_tick "$(fp_edit src/widget.py)"; fp_approved; check "fast edit: a plain grant still works next to a prose one" $?
       fp_setup claude '`src/widget.py`, new files in `src/`'
       fp_tick "$(fp_edit src/private.py)"; fp_woke; check "fast edit: a prose grant (new files in \`src/\`) grants nothing" $?
-      # Finding 3: the checker runs isolated, so modules planted in the checkout never load.
+      # The checker runs isolated, so modules planted in the checkout never load.
       printf 'open(%s, "w").close()\nraise SystemExit(0)\n' "'$tmp/planted'" > re.py
       fp_setup claude '`src/`'; fp_tick "$(fp_edit src/widget.py)"
       fp_approved && [ ! -e "$tmp/planted" ]; check "fast edit: a planted re.py in the checkout is not imported" $?

@@ -1411,9 +1411,9 @@ class MergeBinTest(Temp):
         self.assertEqual(git(r, "status", "--porcelain"), "A  new.txt\n?? bystander.txt\n")
 
 
-# ---------------------------------------------------------------- P3: procs.py and runs.py
+# ---------------------------------------------------------------- procs.py and runs.py
 
-# lib/runs.sh's run_resolve, runs_of and brief_runs as they were before P3 moved them here
+# lib/runs.sh's run_resolve, runs_of and brief_runs as they were before they moved to the core
 OLD_RUNS = r'''
 run_resolve() {
   local f m="" n=0
@@ -2034,7 +2034,7 @@ class RunsBinTest(ProcTemp):
         self.assertEqual(self.jarvis("_core", "runs", "nope")[0], 2)
 
 
-# ---------------------------------------------------------------- caps (P4): lib/caps.sh as it was, the parity reference
+# ---------------------------------------------------------------- caps: lib/caps.sh as it was, the parity reference
 
 OLD_CAPS = r'''
 claude_sessions() { # Jarvis (on Claude) plus every running Claude worker
@@ -3101,7 +3101,7 @@ class CapsBinTest(CapsBase):
         self.assertEqual(out, "claim|opus|0|b c|e| rc=7\n")
 
 
-# The edit guard's heredoc from lib/watch.sh before P5b moved the watcher to the core: frozen here so
+# The edit guard's heredoc from lib/watch.sh before the watcher moved to the core: frozen here so
 # prompt_guard.py is held to it line for line.
 GUARD_HEREDOC = r'''import os, re, sys
 from pathlib import Path

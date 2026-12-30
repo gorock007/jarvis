@@ -610,7 +610,7 @@ v141repo "$FV" "*"; p0=$(pre); inst "$FV" --upgrade
 [ $RC = 0 ] && [ "$(pre)" = "$p0" ]; check "…nor one that matches every tool (*)" $?
 # the pretool hook sharing a group with a hook of the user's (the merge puts it into a user
 # group with the same matcher): that group keeps its matcher, so the user's hook never starts
-# firing on Bash; the pretool hook alone goes into a Bash group of its own (review of vision-03)
+# firing on Bash; the pretool hook alone goes into a Bash group of its own
 v141repo "$FV"
 jq '.hooks.PreToolUse[1].hooks = [{type: "command", command: "my-guard"}] + .hooks.PreToolUse[1].hooks' \
   "$R/.claude/settings.json" > "$tmp/s.json" && mv "$tmp/s.json" "$R/.claude/settings.json" && commit "a hook of our own beside jarvis's"

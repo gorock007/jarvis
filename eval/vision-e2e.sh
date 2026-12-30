@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Vision's phase-1 definition of done (design.md items 1-9) and acceptance test 9, end to end:
+# Vision's definition of done (design.md items 1-9) and acceptance test 9, end to end:
 # the real `vision` CLI (VISION_BIN, default `vision` on PATH; skipped when absent), the real
 # bin/jarvis hooks and the jarvis:run playbook's exact commands, across two throwaway Jarvis
 # projects A and B with JARVIS_VISION=1 and a temporary VISION_HOME. No model, no network.

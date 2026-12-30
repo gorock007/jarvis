@@ -182,8 +182,8 @@ VLINE='Vision: this message was queued as feedback — if it states a reusable j
     'cd ~/src/vision && git status' 'grep -rn promote vision/' 'git log --oneline' 'python3 -m unittest discover -s tests'; do
     out=$(hk "$c"); [ $? = 0 ] && [ -z "$out" ]; check "allows: $c" $?
   done
-  # Jarvis-only commands (audit F10): denied in a worker's session, Jarvis's own keeps them;
-  # python -m vision (F11): denied in every session
+  # Jarvis-only commands: denied in a worker's session, Jarvis's own keeps them;
+  # python -m vision: denied in every session
   reason() { jq -e --arg w "$1" '.hookSpecificOutput | .hookEventName == "PreToolUse" and .permissionDecision == "deny" and (.permissionDecisionReason | test($w))' >/dev/null; }
   wk() { SUPERSET_TERMINAL_ID=worker-t hk "$1"; }
   for c in 'vision approve 3f2a --relay y' 'vision reject 3f2a' 'vision edit 3f2a --statement x' 'vision correct 3f2a --statement x' \
@@ -230,8 +230,8 @@ VLINE='Vision: this message was queued as feedback — if it states a reusable j
   e1=$(hk 'git status' 2>&1 >/dev/null); e2=$(hk 'vision pending' 2>&1 >/dev/null)
   [ -z "$e1" ] && [ "$e2" = conf-loaded ]; check "fast path: a command not naming vision leaves before the config loads" $?
   e1=$(hk "git commit -m \"it's \\\"done\\\"\" && echo a\\\\b" 2>&1 >/dev/null); [ -z "$e1" ]; check "…quotes and backslashes in it too" $?
-  # the fast path matches with backslashes and quotes dropped, as vision_denied does (review
-  # of vision-03): vi""sion is vi\"\"sion in the hook's JSON, vis\ion is vis\\ion
+  # the fast path matches with backslashes and quotes dropped, as vision_denied does:
+  # vi""sion is vi\"\"sion in the hook's JSON, vis\ion is vis\\ion
   long=$(printf 'x%.0s' $(seq 1100))
   for c in 'vi""sion promote x' 'vis\ion promote x' "vi''sion review" "echo $long; vi\"\"sion promote x"; do
     e2=$(hk "$c" 2>&1 >/dev/null); [ "$e2" = conf-loaded ] && denied "$c"; rc=$?

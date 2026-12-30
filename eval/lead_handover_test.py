@@ -1,6 +1,6 @@
-"""Offline tests of automatic lead handover's state and policy layer (Phase 2A), its
-supervisor (2B-1: lib/jarvis_core/lead_supervisor.py, through fake CLIs in test-owned PTYs)
-and the managed lead's command line (2B-2a: lib/jarvis_core/lead_cli.py, run in-process
+"""Offline tests of automatic lead handover's state and policy layer, its
+supervisor (lib/jarvis_core/lead_supervisor.py, through fake CLIs in test-owned PTYs)
+and the managed lead's command line (lib/jarvis_core/lead_cli.py, run in-process
 against those supervisors):
 lib/jarvis_core/lead_state.py (lead-owner.json, its lock, pure transitions, the effective-owner
 resolver, request archives) and lib/jarvis_core/lead_quota.py (settings, normalized quota
@@ -983,7 +983,7 @@ class SnapshotJobTest(Temp):
         self.assertEqual(p.returncode, 2)
 
 
-# ---------------------------------------------------------------- the supervisor (2B-1)
+# ---------------------------------------------------------------- the supervisor
 
 FAKE_CLI = r'''
 import json, os, select, signal, socket, subprocess, sys, time
@@ -1452,7 +1452,7 @@ class HandoverRunTest(SupTemp):
         self.assertEqual(self.live_clis(), [])
         rec = [r for r in lead_supervisor.records(self.state) if r["generation"] == 1][0]
         self.assertIn(det, [x[0] for x in rec["left"]], "what still ran is on the record")
-        # finding 1: a retry launches nothing while the unproven stop's leftover runs, here or after a restart
+        # a retry launches nothing while the unproven stop's leftover runs, here or after a restart
         doc = lead_state.update(self.state, lambda d: lead_state.retry(d, rid, time.time(), 120)[0])
         rid2 = doc["request"]["id"]
         self.rpc("handover", request_id=rid2)
@@ -1679,7 +1679,7 @@ class QuiesceTest(SupTemp):
         return sup
 
     def test_child_dead_at_its_gate(self):
-        """Finding 9: EPIPE on the gate is a SpawnError, every descriptor closed, the child reaped."""
+        """EPIPE on the gate is a SpawnError, every descriptor closed, the child reaped."""
         script, marker = self.never()
         before = sorted(os.listdir("/dev/fd"))
 
@@ -1692,7 +1692,7 @@ class QuiesceTest(SupTemp):
         self.assertFalse(os.path.exists(marker))
 
     def test_unrecordable_launch_fails_cleanly(self):
-        """Finding 9: a record that can't be written (SupervisorError from private_dir) is a failed launch, not a crash."""
+        """A record that can't be written (SupervisorError from private_dir) is a failed launch, not a crash."""
         script, marker = self.never()
         self.write(lead_supervisor.run_dir(self.state), "a file where lead-run should be")
         sup = self.supervisor()
@@ -1703,7 +1703,7 @@ class QuiesceTest(SupTemp):
         self.assertFalse(os.path.exists(marker), "never exec'd")
 
     def test_new_child_gets_nothing_of_the_old(self):
-        """Finding 3: input queued for, and the screen of, an earlier generation never reach the next."""
+        """Input queued for, and the screen of, an earlier generation never reach the next."""
         script = os.path.join(self.d, "s-1.sh")
         self.write(script, "#!/bin/sh\nexec '%s' -I -B '%s' idle 1 '%s'\n" % (PY, os.path.join(self.d, "fake_cli.py"), self.d), 0o755)
         sup = self.supervisor()
@@ -1718,7 +1718,7 @@ class QuiesceTest(SupTemp):
         self.assertEqual(self.drained(lead_supervisor.Quiesce(c, set(), 0.5), c)[0], "stopped")
 
     def test_ps_failure_is_never_gone(self):
-        """Finding 4: a ps that fails is "unknown": nothing signalled before, unproven after, refused in start and recover."""
+        """A ps that fails is "unknown": nothing signalled before, unproven after, refused in start and recover."""
         def broken():
             raise lead_supervisor.procs.Unknown("ps: boom")
         far = lead_supervisor.Child(4206649, "Thu_Jan_01_00:00:00_1970", 1, own=False)  # past every system's PID range
@@ -1759,7 +1759,7 @@ class QuiesceTest(SupTemp):
         self.assertFalse(os.path.exists(lead_supervisor.socket_path(self.sjhome, self.root, self.open)))
 
     def test_one_table_per_poll_and_isolation_before_the_first_signal(self):
-        """Findings 5 and 6: each poll reads ps once (ancestors from that table), and a worker that turns
+        """Each poll reads ps once (ancestors from that table), and a worker that turns
         up in the lead's group before the first signal still means nothing is signalled."""
         c = self.spawn_fake("idle")
         until(lambda: self.pid_of(1), what="the fake CLI")
@@ -1782,7 +1782,7 @@ class QuiesceTest(SupTemp):
         self.assertEqual(self.drained(lead_supervisor.Quiesce(c, set(), 0.5), c)[0], "stopped")
 
     def test_recycled_group_id_is_never_ours(self):
-        """Finding 7: once the leader is gone, a process with its old group id is counted only while a
+        """Once the leader is gone, a process with its old group id is counted only while a
         pinned member proves the group the lead's; a recycled one is ignored, an unprovable one unproven."""
         lead, start, uid = 4206649, "Thu_Jan_01_00:00:00_1970", os.getuid()
         me = {os.getpid(): (os.getppid(), os.getpgrp(), uid, False, "Thu_Jan_01_00:00:01_1970")}
@@ -1858,7 +1858,7 @@ class StartTest(SupTemp):
                                           ("agy", "gemini-4-neon-high", ""), ["true"])
 
     def test_socket_opens_before_the_state_changes(self):
-        """Finding 8: a socket path over the limit or a bind that fails leaves the state as it was."""
+        """A socket path over the limit or a bind that fails leaves the state as it was."""
         long_home = "/tmp/" + "j" * 100
         with self.assertRaises(lead_supervisor.SupervisorError):
             self.supervisor(long_home).start()
@@ -1884,7 +1884,7 @@ class StartTest(SupTemp):
 
 class TypingTest(unittest.TestCase):
     def test_sends_are_typed_in_pieces(self):
-        """Finding 11: a send goes in pieces of at most 256 bytes cut after a space and never inside a
+        """A send goes in pieces of at most 256 bytes cut after a space and never inside a
         character, 0.1 s apart, its Enter 0.5 s after; the user's keystrokes go as they come."""
         data = ("".join("w%03d " % i for i in range(150)) + "é" * 300).encode()
         ps = lead_supervisor.pieces(data)
@@ -1943,7 +1943,7 @@ class OpenRowTest(Temp):
                 lead_supervisor.replace_session_row(self.state, self.open, "jt-1 · agy/gemini-4-neon-high", "jt-1 · x/y")
 
     def test_a_write_meanwhile_is_a_conflict_even_with_the_same_bytes(self):
-        """Finding 12: the file is checked again (inode, size, mtime, bytes) right before the in-place write."""
+        """The file is checked again (inode, size, mtime, bytes) right before the in-place write."""
         before = Path(self.open).read_bytes()
 
         def rewrite():
@@ -1986,7 +1986,7 @@ class HandleTest(Temp):
         self.assertEqual(lead_supervisor.sanitize(b"\x1b[1;31mred\x1b[0m\r\nok\x07\x1b]0;title\x07!"), "red\nok!")
 
     def test_a_bad_request_is_an_error_reply(self):
-        """Finding 2 (and 10): nothing a client sends raises out of handle; read with bytes=0 reads nothing."""
+        """Nothing a client sends raises out of handle; read with bytes=0 reads nothing."""
         sup = lead_supervisor.Supervisor(self.state, self.root, "/x/OPEN.md", self.jhome, "jt-1", "fakeh",
                                          ("agy", "m", ""), ["true"])
         lead_state.create(self.state, owner("agy"))
@@ -2071,7 +2071,7 @@ class HandleTest(Temp):
         self.assertEqual(sup.exit_code, 0)
 
 
-# ---------------------------------------------------------------- the managed lead's command line (2B-2a)
+# ---------------------------------------------------------------- the managed lead's command line
 
 BODY = "# Lead handover\n" + "".join("## %s\n%s\n" % (h, "Ship the parser." if i == 0 else "none")
                                      for i, h in enumerate(lead_cli.HEADINGS))
@@ -3283,7 +3283,7 @@ class WatchTemp(SupTemp):
 
 
 class WatchFenceTest(WatchTemp):
-    """watch.py's deliveries to a managed lead (2C-1): held while a handover is in flight, pinned
+    """watch.py's deliveries to a managed lead: held while a handover is in flight, pinned
     to the generation each tick read, the pending batch untouched by a failed or stale send,
     old clear markers archived, and a wake that may have reached the outgoing lead noted."""
 
@@ -3646,7 +3646,7 @@ class WatchHoldTest(WatchTemp):
 
 
 class AutoTemp(WatchTemp, CliTemp):
-    """The automatic handover (2C-2a) end to end: an agy lead (generation 1) under a real
+    """The automatic handover end to end: an agy lead (generation 1) under a real
     supervisor in the WatchTemp checkout, Claude its configured fallback. Quota files
     (JARVIS_HOME's agy-quota.json and usage.json) and an intact, empty provider ledger are
     written here; the target's CLI is a fake that records it ran (the preflight only looks
@@ -3712,7 +3712,7 @@ class AutoTemp(WatchTemp, CliTemp):
 
 class AutoHandoverTest(AutoTemp):
     """The watcher opens a quota handover on its own, once, and starts its preparation through
-    the supervisor (never through deliver); the 2C-1 hold fences delivery from then on."""
+    the supervisor (never through deliver); the hold fences delivery from then on."""
 
     def test_low_quota_with_no_events_one_request_one_preparation(self):
         self.behave(gen2="accept")
@@ -4052,7 +4052,7 @@ def zombie(pid):
 
 
 class AgyRefreshTest(AutoTemp):
-    """The watcher's agy quota refresh (2C-2b): a second BoundedJob in watch.Handover, run by
+    """The watcher's agy quota refresh: a second BoundedJob in watch.Handover, run by
     the real jarvis-provider.py on a fake agy, or a fake argv; never the host's agy."""
 
     USAGE = {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [
@@ -4249,7 +4249,7 @@ class AgyRefreshTest(AutoTemp):
 
 
 class ScreenScopeTest(AutoTemp):
-    """2C-2a review: a lead's screen is never read with no generation to pin to, and a screen
+    """A lead's screen is never read with no generation to pin to, and a screen
     limit never takes a hook's generation from the environment."""
 
     def test_no_screen_read_while_the_owner_is_unavailable_or_invalid(self):
@@ -4316,7 +4316,7 @@ class RcBridge(RecBridge):
 
 
 class WatchFollowUpTest(WatchTemp):
-    """The 2C-1 review's follow-ups: unknown outcomes, deliver's own hold check, private
+    """Unknown outcomes, deliver's own hold check, private
     archive folders, refused PR deliveries and Claude clears, the pin on every Claude send."""
 
     PR, outbox, pr, phase = WatchHoldTest.PR, WatchHoldTest.outbox, WatchHoldTest.pr, WatchHoldTest.phase
