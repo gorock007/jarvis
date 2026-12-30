@@ -197,7 +197,6 @@ cmd_doctor() {
     out=$(doc_verify --quiet)
     [ $((n1 + n2 + n3 + n4)) -gt 0 ] || [ -n "$out" ] || return 0
     [ "$n4" -gt 0 ] && out="$out · $n4 headless run$([ "$n4" = 1 ] || echo s) to look at"
-    [ -n "$out" ] && out=" · $out"
     [ "$n1" -gt 0 ] && out="$out · $n1 finished worker$([ "$n1" = 1 ] || echo s) still running"
     [ "$n2" -gt 0 ] && out="$out · $n2 finished terminal$([ "$n2" = 1 ] || echo s) open"
     [ "$n3" -gt 0 ] && out="$out · $n3 lost run$([ "$n3" = 1 ] || echo s)"
@@ -227,7 +226,7 @@ cmd_doctor() {
 
   echo "terminals${HOST:+ on $HOST}:"
   if [ $listed = 0 ]; then
-    echo "  the host can't be asked${HOST:- (no host)}: terminals and lost runs not checked"
+    echo "  the host can't be asked (${HOST:-no host}): terminals and lost runs not checked"
   else
     [ -n "$terms" ] || echo "  none"
     printf '%s\n' "$terms" | awk '$2 == "unknown"' | grep -q . && type "${HOST}_titles" >/dev/null 2>&1 \

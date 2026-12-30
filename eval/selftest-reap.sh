@@ -248,6 +248,10 @@ sb="$tmp/sb"; mkdir -p "$sb"
     [ "$(printf '%s\n' "$out" | grep -c '^doctor: ')" -ge 5 ] && printf '%s' "$out" | grep -q "^doctor: left $d6 open: its agent is busy"; check "…and a printed line for each" $?
     kill "$pd6" 2>/dev/null; export FAKE_OPEN="jarvis-t $d1 term-u"; wait_until 5 gone "$pd6"
     [ -z "$($J doctor --quiet)" ] && ! $J status | grep -q '^doctor:' && ! $J start | grep -q '^doctor:'; check "clean: --quiet, status and start say nothing" $?
+    out=$( . handoffs/bin/lib/doctor.sh; HOST=fakeh BIN=handoffs/bin; for f in jarvis_terminal doc_procs doc_terms doc_lost doc_verify; do eval "$f() { :; }"; done
+      host() { return 1; }; doc_headless() { echo "hl-1 orphaned - -"; }; cmd_doctor --quiet; cmd_doctor 2>/dev/null )
+    printf '%s\n' "$out" | grep -qx 'doctor: 1 headless run to look at — handoffs/bin/jarvis doctor'; check "doctor --quiet with only a headless run to name" $?
+    printf '%s\n' "$out" | grep -qF "the host can't be asked (fakeh): terminals"; check "doctor names the host it can't ask" $?
     # Jarvis with no prompt-hook record: the Claude process above `jarvis doctor` in Jarvis's terminal
     sh -c 'echo $PPID' > "$tmp/me"; me=$(cat "$tmp/me")
     printf '{"pid":%s,"sessionId":"%s","cwd":"%s","procStart":"%s","status":"busy"}\n' "$me" "$(uuid)" "$cwd" \
