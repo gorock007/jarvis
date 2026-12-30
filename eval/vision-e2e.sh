@@ -57,7 +57,8 @@ echo "vision-e2e: private state $state"
 # The library's trap removes its separate harness tmp; persistent state is removed
 # only after successful completion, never on a failed assertion or user pause.
 stop_if_failed() { [ "$fails" = 0 ] || { echo "vision-e2e: $fails failed; retained $state"; exit 1; }; }
-must() { "$@" || { bad "required command: $*"; stop_if_failed; }; }
+exec 3>&1   # must's own messages go here: its stdout is often redirected to a file
+must() { "$@" 3>&- || { bad "required command: $*"; stop_if_failed; } >&3; }
 vconf() {
   sed -i.bak '/^JARVIS_VISION/d' handoffs/jarvis.conf && rm -f handoffs/jarvis.conf.bak
   printf 'JARVIS_VISION=%s\nJARVIS_VISION_BIN=%q\n' "$1" "$2" >> handoffs/jarvis.conf
