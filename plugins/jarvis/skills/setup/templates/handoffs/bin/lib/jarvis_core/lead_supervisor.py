@@ -382,9 +382,9 @@ def spawn(script, cwd, env, on_forked, winsize=None):
     return pid, start, master
 
 
-def _reap(pid, timeout=5.0, kill=False):
+def _reap(pid, kill=False):
     """Reap our child pid; with kill, KILL it first while it is still our unreaped child (so its PID can't be another's)."""
-    end = time.monotonic() + timeout
+    end = time.monotonic() + 5.0
     while time.monotonic() < end:
         try:
             if os.waitpid(pid, os.WNOHANG)[0]:
@@ -412,8 +412,8 @@ class Quiesce:
     result: ("stopped", how) | ("isolation", why) | ("unproven", why), None while it runs."""
     SIGS = (("INT", signal.SIGINT), ("TERM", signal.SIGTERM), ("KILL", signal.SIGKILL))
 
-    def __init__(self, child, protected, step=STEP_SEC, clock=time.monotonic, table=ps_table):
-        self.child, self.step, self.clock, self.table = child, step, clock, table
+    def __init__(self, child, protected, step=STEP_SEC, table=ps_table):
+        self.child, self.step, self.table = child, step, table
         self.protected = set(protected)
         self.seen = {}     # pid -> start: the child, its group's members and descendants, pinned when seen
         self.unknown = {}  # pid -> start: in the child's group id, not provably the child's
@@ -501,14 +501,14 @@ class Quiesce:
         elif not self.alive and (self.child.status is not None or not self.child.own):
             how = "already gone" if self.stage < 0 else "after %s" % self.SIGS[self.stage][0]
             self.result = ("stopped", how)
-        elif self.stage < 0 or self.clock() >= self.until:
+        elif self.stage < 0 or time.monotonic() >= self.until:
             if self.stage == len(self.SIGS) - 1:
                 left = " ".join(map(str, self.alive))
                 self.result = ("unproven", "pid %s still running %g s after KILL" % (left, self.step))
             else:
                 self.stage += 1
                 self._signal(self.SIGS[self.stage][1], tab)
-                self.until = self.clock() + self.step
+                self.until = time.monotonic() + self.step
         return self.result
 
     def _signal(self, sig, tab):
@@ -571,14 +571,14 @@ def sanitize(data):
 
 # ---------------------------------------------------------------- input for the child
 
-def pieces(data, size=PIECE):
-    """data in pieces of at most size bytes, each cut after its last space when it has one
-    past its first byte, else never inside a UTF-8 character (lib/host-rex.sh's rex_send)."""
+def pieces(data):
+    """data in pieces of at most PIECE bytes, each cut after its last space when it has one
+    past its first byte, else never inside a UTF-8 character (lib/hosts.sh's send_split)."""
     out = []
-    while len(data) > size:
-        cut = data.rfind(b" ", 1, size - 1) + 1
+    while len(data) > PIECE:
+        cut = data.rfind(b" ", 1, PIECE - 1) + 1
         if cut <= 1:
-            cut = size
+            cut = PIECE
             while cut > 1 and data[cut] & 0xC0 == 0x80:
                 cut -= 1
         out.append(data[:cut])
@@ -740,12 +740,12 @@ def peer_uid(conn):
     return None
 
 
-def call(path, req, timeout=10.0):
+def call(path, req):
     """One request to a supervisor; its reply as a dict. OSError when it can't be reached."""
     line = (json.dumps(req, separators=(",", ":")) + "\n").encode("utf-8")
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        s.settimeout(timeout)
+        s.settimeout(10.0)
         s.connect(path)
         s.sendall(line)
         buf = b""
@@ -791,15 +791,13 @@ class Supervisor:
     ID" and prints {"eligible": bool, "reason": str}, the target recheck before quiescence."""
 
     def __init__(self, state, checkout, open_, jhome, terminal, host, primary, prepare_argv, env=None,
-                 stdin=0, stdout=1, step=STEP_SEC, ready_sec=90, protected=None, clock=time.time,
-                 job_sec=JOB_SEC, log_max=None):
+                 step=STEP_SEC, ready_sec=90, protected=None, log_max=None):
         self.state, self.checkout, self.open, self.jhome = state, checkout, open_, jhome
         self.terminal, self.host, self.primary = terminal, host, primary
         self.prepare_argv = list(prepare_argv)
         self.env = dict(os.environ if env is None else env)
-        self.stdin, self.stdout, self.step, self.ready_sec = stdin, stdout, step, ready_sec
+        self.stdin, self.stdout, self.step, self.ready_sec = 0, 1, step, ready_sec
         self.protected = protected if protected is not None else (lambda: set())
-        self.clock, self.job_sec = clock, job_sec
         self.log_max = log_max       # detached: stdout is a log file, emptied past this size
         self.boot = secrets.token_hex(16)
         self.lock = LifetimeLock(state)
@@ -964,12 +962,12 @@ class Supervisor:
 
     # -------------------------------------------------- state helpers
 
-    def _update(self, change, tries=40, **checks):
-        for i in range(tries):
+    def _update(self, change, **checks):
+        for i in range(40):
             try:
                 return lead_state.update(self.state, change, **checks)
             except lead_state.Busy:
-                if i == tries - 1:
+                if i == 39:
                     raise
                 time.sleep(0.05)
 
@@ -977,10 +975,10 @@ class Supervisor:
         """A generation's record exists before the state names it: a launched generation with
         no record is one recover can't vouch for."""
         write_record(self.state, {"boot_id": self.boot, "generation": gen, "request_id": rid, "pid": None,
-                                  "start": None, "script": None, "recorded_at": self.clock(), "ended_at": None})
+                                  "start": None, "script": None, "recorded_at": time.time(), "ended_at": None})
 
     def _ended(self, c):
-        self._record(c, ended_at=self.clock(), exit=c.status)
+        self._record(c, ended_at=time.time(), exit=c.status)
 
     def _note_left(self, c, q):
         """An unproven stop: what still ran, on the child and in its record, so no launch (here,
@@ -1017,7 +1015,7 @@ class Supervisor:
 
     def _job(self, argv, done):
         env = dict(self.env, JARVIS_LEAD_BOOT=self.boot)
-        self.job = lead_quota.BoundedJob(argv, timeout=self.job_sec, env=env, cwd=self.checkout).start()
+        self.job = lead_quota.BoundedJob(argv, timeout=JOB_SEC, env=env, cwd=self.checkout).start()
         self.job_done = done
 
     def _script(self, res):
@@ -1050,7 +1048,7 @@ class Supervisor:
 
         def on_forked(pid, start):
             write_record(self.state, {"boot_id": self.boot, "generation": gen, "request_id": rid, "pid": pid,
-                                      "start": start, "script": script, "recorded_at": self.clock(), "ended_at": None})
+                                      "start": start, "script": script, "recorded_at": time.time(), "ended_at": None})
 
         self.to_child.clear()  # nothing typed for, or shown by, an earlier generation reaches this one
         self.tail.clear()
@@ -1064,7 +1062,7 @@ class Supervisor:
         if rid is not None:
             doc = lead_state.load(self.state)
             ready = ((doc or {}).get("request") or {}).get("settings", {}).get("ready_sec")
-            self.accept_by = self.clock() + (ready if type(ready) is int and ready > 0 else self.ready_sec)
+            self.accept_by = time.time() + (ready if type(ready) is int and ready > 0 else self.ready_sec)
             self.notice("generation %d started (%s): it accepts with jarvis handover --accept %s" % (gen, script, rid))
 
     def _launch_failed(self, rid, why):
@@ -1116,7 +1114,7 @@ class Supervisor:
         phase, req = doc["phase"], doc["request"]
         c = self.child
         if self.stopping:
-            return self._stop_tick(doc)
+            return self._stop_tick()
         if phase == "active":
             if c is not None and c.gen == doc["active"]["generation"] and c.exited:
                 self._ended(c)
@@ -1124,7 +1122,7 @@ class Supervisor:
             self.frozen = False
         elif phase == "preparing":
             src_gone = c is None or c.exited
-            if req["ready"] is not None or self.clock() >= req["deadline_at"] or src_gone:
+            if req["ready"] is not None or time.time() >= req["deadline_at"] or src_gone:
                 self._recheck(doc)
         elif phase == "quiescing":
             if self.checked != req["id"]:
@@ -1138,7 +1136,7 @@ class Supervisor:
                 if c.exited:
                     self._ended(c)
                     self._fail(req["id"], "the new lead exited (status %s) before it accepted" % c.status)
-                elif self.accept_by is not None and self.clock() >= self.accept_by:
+                elif self.accept_by is not None and time.time() >= self.accept_by:
                     self.frozen = True
                     self._stop_child(lambda res: self._fail(req["id"], "no --accept within the deadline; %s: %s"
                                                             % ("stopped" if res[0] == "stopped" else "not stopped", res[1])))
@@ -1181,7 +1179,7 @@ class Supervisor:
 
     def _abort(self, rid, why):
         try:
-            _, closed = self._update_pair(lambda d: lead_state.abort_request(d, rid, why, self.clock()), request_id=rid)
+            _, closed = self._update_pair(lambda d: lead_state.abort_request(d, rid, why, time.time()), request_id=rid)
         except (lead_state.Conflict, lead_state.StateError, lead_state.Busy):
             return
         self._archive(closed)
@@ -1286,7 +1284,7 @@ class Supervisor:
             return self._fail(rid, "OPEN's session row: %s" % e)
         self.notice("handover %s: starting %s/%s as generation %d" % (rid, t["agent"], t["model"], gen))
 
-    def _stop_tick(self, doc):
+    def _stop_tick(self):
         if self.child is not None and not self.child.exited:
             self.frozen = True
             self._stop_child(lambda res: self._stop_done(res))
@@ -1434,7 +1432,7 @@ class Supervisor:
             return {"ok": False, "error": "generation %d is not this supervisor's live child" % req["generation"], "code": "generation"}
         if ns is not None and not (isinstance(ns, str) and re.fullmatch(r"[A-Za-z0-9._:/@%+-]{1,200}", ns)):
             return {"ok": False, "error": "native_session %r" % ns, "code": "usage"}
-        _, closed = self._update_pair(lambda d: lead_state.accept(d, rid, req["generation"], ns, self.clock()),
+        _, closed = self._update_pair(lambda d: lead_state.accept(d, rid, req["generation"], ns, time.time()),
                                       phase="starting", request_id=rid)
         err = self._archive(closed)
         self.accept_by = None
@@ -1444,7 +1442,7 @@ class Supervisor:
 
     def _rpc_cancel(self, req, doc):
         rid = req.get("request_id")
-        _, closed = self._update_pair(lambda d: lead_state.cancel(d, rid, self.clock()), phase="preparing", request_id=rid)
+        _, closed = self._update_pair(lambda d: lead_state.cancel(d, rid, time.time()), phase="preparing", request_id=rid)
         err = self._archive(closed)
         self.pending_prepare = None
         self.frozen = False
@@ -1711,8 +1709,8 @@ def _bad_fields(req):
     return None
 
 
-def _reap_wait(c, timeout=2.0):
-    end = time.monotonic() + timeout
+def _reap_wait(c):
+    end = time.monotonic() + 2.0
     while c.poll() is None and time.monotonic() < end:
         time.sleep(0.01)
 
@@ -1748,7 +1746,7 @@ def missing_records(doc, recs):
     return sorted(need - have)
 
 
-def recover(state, protected, step=STEP_SEC, clock=time.time):
+def recover(state, protected, step=STEP_SEC):
     """jarvis lead --recover: with no supervisor running, verify and stop the recorded
     children of a dead one, then end its transition failed (an active lead keeps its owner
     with no supervisor). Never signals a reused PID or anything unrecorded; refuses when a
@@ -1759,14 +1757,14 @@ def recover(state, protected, step=STEP_SEC, clock=time.time):
     except SupervisorError as e:
         return e.code, [e.msg]
     try:
-        return _recover(state, protected, step, clock)
+        return _recover(state, protected, step)
     except procs.Unknown as e:
         return REFUSED, ["can't tell which processes run (%s): stopped here, the state is left as it is" % e]
     finally:
         lock.release()
 
 
-def _recover(state, protected, step, clock):
+def _recover(state, protected, step):
     out = []
     try:
         doc = lead_state.load(state)
@@ -1792,14 +1790,14 @@ def _recover(state, protected, step, clock):
         info = procs.proc_info(pid, strict=True)
         if info and (info["start"] != start or info["uid"] != os.getuid()):
             out.append("generation %d: pid %d was reused (started %s, not %s): left alone" % (r["generation"], pid, info["start"], start))
-            _mark_ended(state, r, clock, "pid reused")
+            _mark_ended(state, r, "pid reused")
             continue
         c = Child(pid, start, r["generation"], own=False)
         q = Quiesce(c, protected, step)
         kind, why = q.wait()
         if kind == "stopped":
             out.append("generation %d: pid %d stopped (%s)" % (r["generation"], pid, why))
-            _mark_ended(state, r, clock, why)
+            _mark_ended(state, r, why)
         else:
             out.append("generation %d: pid %d %s" % (r["generation"], pid, why))
             unproven.append(pid)
@@ -1825,8 +1823,8 @@ def _recover(state, protected, step, clock):
     return OK, out
 
 
-def _mark_ended(state, r, clock, why):
-    r = dict(r, ended_at=clock(), exit=why)
+def _mark_ended(state, r, why):
+    r = dict(r, ended_at=time.time(), exit=why)
     with_suppress(lead_state.write_atomic, record_path(state, r["boot_id"], r["generation"]), lead_state.dumps(r))
 
 

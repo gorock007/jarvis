@@ -630,11 +630,11 @@ def snapshot(ctx, now, settings=None):
     return {"schema": 1, "now": now, "observations": obs, "health": health}
 
 
-def job_env(ctx, base=None):
-    """The snapshot job's environment: base's (the process environment) less every JARVIS_*,
+def job_env(ctx):
+    """The snapshot job's environment: the process environment less every JARVIS_*,
     plus ctx as core_env would give it (JARVIS_CORE_* and the JARVIS_* settings bash resolved),
     so the child's Context.from_env is ctx."""
-    env = {k: v for k, v in (os.environ if base is None else base).items() if not k.startswith("JARVIS_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("JARVIS_")}
     for k, attr in (("ROOT", "root"), ("ROOTP", "rootp"), ("OPEN", "open"), ("HOST", "host"), ("TEAM_ROLE", "team_role"),
                     ("TEAM_CONF", "team_conf"), ("JHOME", "jhome"), ("CLAUDE_DIR", "claude_dir"), ("BASH", "bash"),
                     ("RUNNER", "runner"), ("CALLER_PWD", "caller_pwd"), ("LIB", "lib")):

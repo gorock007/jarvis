@@ -617,10 +617,10 @@ def cmd_claim(ctx, args, br=None):
 
 # ---------------------------------------------------------------- jarvis sessions, _core caps
 
-def cmd_sessions(ctx, args, br=None):
+def cmd_sessions(ctx, args):
     if args:
         raise Die("usage: jarvis sessions", 2)
-    c = cap_counts(ctx, "", br)
+    c = cap_counts(ctx, "")
     print("claude sessions: %s" % cap_summary(c))
     print("counting toward the caps (busy, active in the last %s min, Jarvis's, or being spawned):"
           % ctx.config.raw("JARVIS_ACTIVE_MIN"))
@@ -651,7 +651,7 @@ def shell_lines(c):
     return out
 
 
-def cmd_caps(ctx, args, br=None):
+def cmd_caps(ctx, args):
     """_core caps counts [--shell] [run]: cap_counts' fields, as NAME=value lines bash can eval (--shell) or JSON."""
     if not args or args[0] != "counts":
         raise Die("_core caps: no op %s (counts)" % (args[0] if args else "given"), 2)
@@ -660,7 +660,7 @@ def cmd_caps(ctx, args, br=None):
     a = a[1:] if sh else a
     if len(a) > 1:
         raise Die("usage: jarvis _core caps counts [--shell] [run]", 2)
-    c = cap_counts(ctx, a[0] if a else "", br)
+    c = cap_counts(ctx, a[0] if a else "")
     if sh:
         print("\n".join(shell_lines(c)))
     else:

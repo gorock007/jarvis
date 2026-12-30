@@ -44,9 +44,9 @@ def bud(ctx):
     return records.RecordStore(ctx.state, "budget")
 
 
-def _num(s, default=0):
-    """A record's counter: its digits, else default (bash's case "" | *[!0-9]*)."""
-    return int(s) if _DIGITS.fullmatch(s or "") else default
+def _num(s):
+    """A record's counter: its digits, else 0 (bash's case "" | *[!0-9]*)."""
+    return int(s) if _DIGITS.fullmatch(s or "") else 0
 
 
 def _watch_sec(ctx):

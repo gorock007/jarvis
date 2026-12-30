@@ -389,7 +389,7 @@ def tmux_stop(sock):
 
 # ---------------------------------------------------------------- status and the watcher
 
-def status_lines(ctx, load=None, cpus=None, table=None):
+def status_lines(ctx, load=None, cpus=None):
     """jarvis status's lines: the load warning, the leftover selftest tmux servers."""
     out = []
     try:
@@ -397,7 +397,7 @@ def status_lines(ctx, load=None, cpus=None, table=None):
     except ValueError:
         out.append("JARVIS_LOAD_WARN=%s: give a number, 0 = no load warning" % ctx.config.raw("JARVIS_LOAD_WARN"))
         over = None
-    table = ps_table() if table is None else table
+    table = ps_table()
     if over:
         out.append(load_text(ctx, over, table))
     left = leftover_servers(table)
@@ -410,7 +410,7 @@ def _digest(items):
     return hashlib.sha1(",".join(items).encode()).hexdigest()[:12]
 
 
-def watch_events(ctx, seen, load=None, cpus=None, now=None, table=None):
+def watch_events(ctx, seen, load=None, cpus=None, now=None):
     """(key, kind, text) for the watcher's watch_once: the load once per episode (ps only when
     its key is new), the leftover servers once per set (looked for every TMUX_SCAN_SEC)."""
     out = []
@@ -426,7 +426,7 @@ def watch_events(ctx, seen, load=None, cpus=None, now=None, table=None):
     now = time.time() if now is None else now
     scan = now - _last_tmux_scan[0] >= TMUX_SCAN_SEC
     if (key and not seen(key)) or scan:
-        table = ps_table() if table is None else table
+        table = ps_table()
     if key and not seen(key):
         out.append((key, "load", load_text(ctx, over, table).replace(";", ",")))
     if scan:

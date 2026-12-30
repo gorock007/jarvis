@@ -238,9 +238,9 @@ def read_watch_pid(state):
     return (f[0], f[1] if len(f) > 1 else "")
 
 
-def watch_pid_line(pid=None):
+def watch_pid_line():
     """What a watcher writes to watch.pid: its PID and start time (after exec, the same process's)."""
-    pid = os.getpid() if pid is None else pid
+    pid = os.getpid()
     return "%d %s" % (pid, procs.lstart_of(pid))
 
 
