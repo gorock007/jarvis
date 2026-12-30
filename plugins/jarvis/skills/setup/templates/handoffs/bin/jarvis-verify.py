@@ -19,7 +19,7 @@ files are read from the checkout. Its state:
                  the running check's group, the lease; also the context a nested
                  `jarvis lock` reads (JARVIS_VERIFY_CONTEXT)
       tree/      the worktree: HEAD, the listed changes, declared inputs
-      control/   private copies of bin/jarvis and jarvis-lock.pl for the lock shim
+      control/   private copies of bin/jarvis, lib/ and jarvis-lock.pl for the lock shim
       checks/    each block's script, byte for byte
   handoffs/.jarvis/verify-results/<attempt>/                  kept: result, check-N.log
 
@@ -157,8 +157,6 @@ def stop_group(pgid, start, grace, direct=True):
         leader = lstart_of(pgid)
         if leader and start and leader != start:
             return                    # the PID is someone else's now
-        if not leader and not group_members(pgid):
-            return
     for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 2)):
         if not group_members(pgid):   # a group with live members still has its ID: it is the one we started
             return
@@ -179,7 +177,7 @@ def backlink_ok(admin, tree):
         back = open(os.path.join(admin, "gitdir")).read().strip()
     except OSError:
         return False
-    return os.path.realpath(back) == os.path.realpath(os.path.join(tree, ".git")) or back == os.path.join(tree, ".git")
+    return os.path.realpath(back) == os.path.realpath(os.path.join(tree, ".git"))
 
 
 def remove_attempt(root, attempt, tree, admin, parents=()):
@@ -489,13 +487,13 @@ class Verify:
     def __init__(self, a):
         self.a = a
         self.root = os.path.realpath(a.root)
-        self.attempt = self.results = self.tree = self.admin = None
+        self.attempt = self.results = self.tree = None
         self.watchdog = self.wd_w = None
-        self.child = None          # (Popen, pgid, start) of the running check
+        self.child = None          # (Popen, pgid) of the running check
         self.cleaned = False
         self.sig = None
         self.result, self.owner = {}, {}
-        self.run = self.lease = self.lease_path = self.key = self.reused = None
+        self.run = self.lease_path = self.key = self.reused = None
         self.class_specs = {}
 
     # ---- signals: one cleanup path
@@ -555,7 +553,6 @@ class Verify:
         if self.run and not shutil.which("perl"):
             raise Fail(2, "no perl on PATH, so run %s's record can't be updated under its lock (nothing run)" % self.run)
         heavy = sorted({b["class"] for b in self.blocks if b["class"] != "light"})
-        self.class_specs = {}
         for c in heavy:
             p = subprocess.run([a.runner, "_verify-class", c], cwd=self.root, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE)
@@ -642,9 +639,7 @@ class Verify:
             full = os.path.join(self.root, p)
             try:
                 st = os.lstat(full)
-            except FileNotFoundError:
-                st = None
-            except NotADirectoryError:
+            except (FileNotFoundError, NotADirectoryError):
                 st = None
             if st is not None and not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
                 raise Fail(2, "## Files: %s is %s, not a file or a symlink" %
@@ -679,7 +674,6 @@ class Verify:
         if bad:
             say("\n".join(bad))
             raise Fail(1, "file list doesn't match the checkout — nothing run")
-        self.head_info = head
         self.listed = listed
         self.unlisted = sorted(x for x in changed
                                if x not in listed and x != self.handoff_rel and not x.startswith("handoffs/"))
@@ -763,7 +757,7 @@ class Verify:
         os.ftruncate(fd, 0)
         os.lseek(fd, 0, 0)
         os.write(fd, rec_text(rec).encode())
-        self.lease, self.lease_path = fd, slot
+        self.lease_path = slot
 
     def record(self, final, kv):
         """Write verify_* keys to the run record through bin/jarvis _run-set, under its lock; a final
@@ -862,7 +856,6 @@ class Verify:
                         break
                     data += chunk
                 if b"done" not in data:
-                    self.watchdog = None
                     self.owner = read_rec(os.path.join(self.attempt, "owner")) or self.owner
                     self.stop_group(self.owner.get("pgid"), self.owner.get("pgid_start"), self.a.grace, direct=False)
                     self.remove_attempt()
@@ -969,7 +962,6 @@ class Verify:
                     with open(full, "rb") as f:
                         h.update(b"F\0" + rp + b"\0" + oct(st.st_mode & 0o777).encode() + b"\0"
                                  + hashlib.sha256(f.read()).digest())
-            dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(dirpath, x))]
         return h.hexdigest()
 
     def verify_key(self):
@@ -1147,7 +1139,6 @@ class Verify:
                                  + b"\0" + hashlib.sha256(f.read()).digest())
                 else:
                     raise Fail(2, "dependency %s: %s is a special file" % (os.path.relpath(base, self.root), rp))
-            dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(dirpath, x))]
         return h.hexdigest()
 
     def copy_dependency(self, d):
@@ -1158,9 +1149,7 @@ class Verify:
         for attempt in (1, 2):
             before = self.dep_manifest(src)
 
-            def ignore_nothing(dirpath, names):
-                return []
-            shutil.copytree(src, dest, symlinks=True, ignore=ignore_nothing, copy_function=shutil.copyfile)
+            shutil.copytree(src, dest, symlinks=True, copy_function=shutil.copyfile)
             for dirpath, dirs, files in os.walk(src, followlinks=False):  # copyfile drops modes; set them
                 for name in files:
                     full = os.path.join(dirpath, name)
@@ -1331,8 +1320,6 @@ class Verify:
                 self.reap()
                 return 75, "queue", 0
             time.sleep(0.05)
-        if started is None and os.path.exists(marker):
-            started = time.time()
         ran = int(time.time() - started) if started else 0
         # the check is over: whatever it left running in its group goes with it
         left = group_members(p.pid)
@@ -1388,8 +1375,8 @@ class Verify:
         if p.stdout.decode().strip() != self.head:
             moved.append("HEAD")
 
-        def digest(rel, where=None):
-            full = os.path.join(where or self.root, rel)
+        def digest(rel):
+            full = os.path.join(self.root, rel)
             try:
                 if os.path.islink(full):
                     return sha(os.fsencode(os.readlink(full)))
@@ -1398,7 +1385,7 @@ class Verify:
             except OSError:
                 return None
         for s in self.snaps:
-            if digest(s["path"], self.root) != s["sha"]:
+            if digest(s["path"]) != s["sha"]:
                 moved.append(s["path"])
         for q, action in self.entries:
             if action == "deleted" and os.path.lexists(os.path.join(self.root, q)):
@@ -1426,7 +1413,7 @@ class Verify:
         if not self.attempt:
             return True
         return remove_attempt(self.root, self.attempt, self.tree, self.owner.get("admin", ""),
-                              (getattr(self, "keydir", None), getattr(self, "vroot", None)))
+                              (self.keydir, self.vroot))
 
     def cleanup(self):
         if self.cleaned:
@@ -1836,11 +1823,10 @@ def main():
         v.start()
         v.materialize()
         v.requires()
-        say("verify: HEAD %s · %d listed change%s · %d input%s · %d dependenc%s · %s" % (
-            v.head[:7], len(v.entries), "" if len(v.entries) == 1 else "s",
-            len(v.inputs["copy"]) + len(v.inputs["requires"]),
-            "" if len(v.inputs["copy"]) + len(v.inputs["requires"]) == 1 else "s",
-            len(v.inputs["dependencies"]), "y" if len(v.inputs["dependencies"]) == 1 else "ies",
+        say("verify: HEAD %s · %s · %s · %s · %s" % (
+            v.head[:7], plural(len(v.entries), "listed change"),
+            plural(len(v.inputs["copy"]) + len(v.inputs["requires"]), "input"),
+            plural(len(v.inputs["dependencies"]), "dependency", "dependencies"),
             "run " + v.run if v.run else "no run record; result stored separately"))
         if a.reuse == "1":
             v.reused, why = v.find_pass()

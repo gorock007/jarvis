@@ -243,14 +243,12 @@ def validate_run(run_id):
 class Run(object):
     """One logical run's folder, checked at every step: real folders, schema 1, this run, this root."""
 
-    def __init__(self, root, run_id, create=False):
+    def __init__(self, root, run_id):
         self.root = phys_root(root)
         self.id = validate_run(run_id)
-        self.state = safe_dir(os.path.join(self.root, "handoffs", ".jarvis"), create)
-        self.base = safe_dir(os.path.join(self.state, "headless"), create)
-        self.dir = os.path.join(self.base, self.id)
-        if not create:
-            safe_dir(self.dir)
+        self.state = safe_dir(os.path.join(self.root, "handoffs", ".jarvis"))
+        self.base = safe_dir(os.path.join(self.state, "headless"))
+        self.dir = safe_dir(os.path.join(self.base, self.id))
 
     def path(self, name):
         return os.path.join(self.dir, name)
@@ -353,10 +351,9 @@ def key(pid, start):
     return "%s:%s" % (pid, start)
 
 
-def snapshot_owned(cli, known, table, t=None):
+def snapshot_owned(cli, known, table):
     """Enroll live descendants of the verified CLI (or of an enrolled descendant whose identity still
     matches) into known, keyed pid:start. Entries stay once seen; alive is refreshed. Returns known."""
-    t = t if t is not None else now()
     uid = cli["uid"]
     live = {}
     c = table.get(cli["pid"])
@@ -366,7 +363,6 @@ def snapshot_owned(cli, known, table, t=None):
         i = table.get(e["pid"])
         e["alive"] = bool(i and i["start"] == e["start"] and i["uid"] == e["uid"])
         if e["alive"]:
-            e["last_seen"] = t
             live[e["pid"]] = e["depth"]
     grew = True
     while grew:
@@ -379,7 +375,7 @@ def snapshot_owned(cli, known, table, t=None):
                 continue
             d = live[i["ppid"]] + 1
             known[k] = {"pid": pid, "start": i["start"], "uid": i["uid"], "ppid": i["ppid"], "depth": d,
-                        "source": "ancestry", "first_seen": t, "last_seen": t, "alive": True}
+                        "alive": True}
             live[pid] = d
             grew = True
     return known
@@ -531,9 +527,7 @@ def append_event(state, slug, kind, run, detail, inv, gen):
 # ---------------------------------------------------------------- stream normalization
 # Each normalizer takes one parsed stdout record and the invocation's stream state and returns
 # a list of ("log", text), ("stop", detail) and ("tm", payload) actions (a telemetry event, see
-# below). st keys: agent, session (bound or
-# allocated), session_bad, session_error, result (recognized), status, error, diagnostics,
-# usage, cost, warnings, last_text, agy_buf.
+# below).
 
 def new_stream(agent, session=None):
     return {"agent": agent, "session": session, "session_bad": False, "session_error": None, "result": False,
@@ -703,8 +697,6 @@ def tm_spawned(run):
 def tm_model(st, model, provider=None):
     """model.observed when the stream names a new model/provider route."""
     model, provider = tm_tok(model), tm_tok(provider)
-    if st["agent"] == "opencode" and model and "/" in model and provider is None:
-        provider = model.split("/", 1)[0]
     if not model and not provider:
         return []
     if model == st.get("tm_model") and provider == st.get("tm_provider"):
@@ -748,9 +740,8 @@ def tool_line(name, detail=""):
 def normalize_claude(rec, st):
     acts, typ = [], rec.get("type")
     if typ == "system":
-        if rec.get("subtype") == "init" and rec.get("session_id") is not None:
-            acts += bind_session(st, rec.get("session_id"), "system init", keep_allocated=True)
         if rec.get("subtype") == "init":
+            acts += bind_session(st, rec.get("session_id"), "system init", keep_allocated=True)
             acts += [tm_turn("working")] + tm_model(st, rec.get("model"))
             if rec.get("permissionMode") not in (None, "auto", "bypassPermissions"):
                 # auto mode wasn't available (its model, an old Claude Code, an organization's setting)
@@ -794,9 +785,9 @@ def normalize_claude(rec, st):
     if typ == "result":
         st["result"] = True
         st["status"] = rec.get("subtype")
-        if rec.get("session_id") is not None:
-            acts += bind_session(st, rec.get("session_id"), "result", keep_allocated=True)
-        if rec.get("is_error") or str(rec.get("subtype", "")).startswith("error"):
+        acts += bind_session(st, rec.get("session_id"), "result", keep_allocated=True)
+        failed = rec.get("is_error") or str(rec.get("subtype", "")).startswith("error")
+        if failed:
             st["error"] = one_line(rec.get("result") or rec.get("subtype") or "error", 500)
             acts.append(diag(st, "error", "result", st["error"]))
         for d in rec.get("permission_denials") or []:
@@ -809,10 +800,7 @@ def normalize_claude(rec, st):
             st["cost"] = rec["total_cost_usd"]
         acts += [tm_turn("stop"), tm_activity("completion")]
         acts += tm_usage(rec.get("usage"), "invocation", "cumulative", usd=rec.get("total_cost_usd"))
-        if not (rec.get("is_error") or str(rec.get("subtype", "")).startswith("error")):
-            acts += tm_success(st, rec)
-        else:
-            acts += tm_limit(st, st["error"], native=rec)
+        acts += tm_limit(st, st["error"], native=rec) if failed else tm_success(st, rec)
         text = rec.get("result") if isinstance(rec.get("result"), str) else ""
         acts.append(("log", "[result] %s" % (st["status"] or "?")))
         acts.append(("stop", text or st["last_text"]))
@@ -945,8 +933,7 @@ def normalize_agy(rec, st):
         acts += agy_flush(st)
         r = rec.get("result") if isinstance(rec.get("result"), dict) else {}
         cid = rec.get("conversation_id", r.get("conversation_id"))
-        if cid is not None:
-            acts += bind_session(st, cid, "result")
+        acts += bind_session(st, cid, "result")
         st["result"], st["status"] = True, r.get("status") or rec.get("status") or "?"
         err = r.get("error") or rec.get("error")
         if err or str(st["status"]).lower() in ("error", "failed", "failure"):
@@ -1060,13 +1047,6 @@ def read_prompt(a):
     return p
 
 
-def prepare_wait_sec():
-    try:
-        return max(0.2, float(os.environ.get("JARVIS_HEADLESS_PREPARE_SEC", "10")))
-    except ValueError:
-        return 10.0
-
-
 def prepare(a):
     root = phys_root(a.root)
     prompt = read_prompt(a)
@@ -1117,15 +1097,8 @@ def prepare(a):
         if not exe:
             raise Fail(EX_INVALID, "no %s on PATH" % a.agent)
         safe_dir(os.path.join(safe_dir(os.path.join(root, "handoffs", ".jarvis"), True), "headless"), True)
-        for _ in range(20):
-            rid = "hl-" + secrets.token_hex(8)
-            try:
-                os.mkdir(os.path.join(root, "handoffs", ".jarvis", "headless", rid), 0o700)
-                break
-            except FileExistsError:
-                continue
-        else:
-            raise Fail(EX_FAIL, "can't reserve a run id")
+        rid = "hl-" + secrets.token_hex(8)
+        os.mkdir(os.path.join(root, "handoffs", ".jarvis", "headless", rid), 0o700)
         run = Run(root, rid)
         n, gen = 1, secrets.token_hex(8)
         with lifecycle_lock(run.dir):
@@ -1156,7 +1129,7 @@ def write_request(run, n, gen, cur, argv, exe, prompt, settings, resume, prior, 
         "schema": SCHEMA, "run": run.id, "invocation": n, "generation": gen, "root": run.root,
         "uid": os.getuid(), "supervisor_pid": None, "supervisor_start": None, "cli_pid": None,
         "cli_start": None, "cli_pgid": None, "scratch": scratch,
-        "activation_deadline": time.time() + prepare_wait_sec()})
+        "activation_deadline": time.time() + max(0.2, env_num("JARVIS_HEADLESS_PREPARE_SEC", 10))})
 
 
 def spawn_supervisor(run, n, gen):
@@ -1405,7 +1378,7 @@ class Supervisor(object):
         for _ in range(20):                 # what is there now; a child may hold the files forever
             if not self.pump():
                 break
-        self.emit([(l, c) for l, c in self.out.rest()], [(l, c) for l, c in self.err.rest()])
+        self.emit(self.out.rest(), self.err.rest())
         self.emit_acts(agy_flush(self.st) if cur["agent"] == "agy" else [])
         return self.finish(proc.returncode)
 
@@ -1543,10 +1516,9 @@ def supervise(a):
 
 # ---------------------------------------------------------------- ownership, interrupt, close
 
-def owned_procs(run, table=None, only=None):
+def owned_procs(run, table, only=None):
     """Every recorded process of the run's invocations (or only invocation `only`): supervisors, CLIs
     and enrolled descendants, plus descendants of a still-live verified CLI found now. Deduped."""
-    table = table if table is not None else ps_table()
     found = {}
     for n in run.inv_numbers():
         if only is not None and n != only:
@@ -1630,8 +1602,6 @@ def interrupt(a):
             except Fail:
                 break
             if recorded and not same_process(o.get("supervisor_pid"), o.get("supervisor_start"), o.get("uid")):
-                break
-            if not o.get("supervisor_pid"):
                 break
             time.sleep(0.05)
         out({"ok": True, "run": run.id, "invocation": n, "result": "paused"})
@@ -1819,16 +1789,9 @@ def job_start(a):
         raise Fail(EX_INVALID, "job-start needs --command")
     safe_dir(os.path.join(root, "handoffs", ".jarvis"), True)
     jobs = safe_dir(os.path.join(root, "handoffs", ".jarvis", "jobs"), True)
-    for _ in range(20):
-        jid = "jb-" + secrets.token_hex(8)
-        try:
-            os.mkdir(os.path.join(jobs, jid), 0o700)
-            break
-        except FileExistsError:
-            continue
-    else:
-        raise Fail(EX_FAIL, "can't reserve a job id")
+    jid = "jb-" + secrets.token_hex(8)
     d = os.path.join(jobs, jid)
+    os.mkdir(d, 0o700)
     gen = secrets.token_hex(8)
     log = os.open(os.path.join(d, "log.txt"), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     env = dict(os.environ, JARVIS_HEADLESS_JOB=jid)

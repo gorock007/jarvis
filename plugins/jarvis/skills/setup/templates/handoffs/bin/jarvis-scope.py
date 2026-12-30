@@ -34,9 +34,8 @@ class Entry:
     def __init__(self, text, comps, directory, root):
         self.text = text
         self.directory = directory
-        g = next((i for i, c in enumerate(comps) if GLOB & set(c)), None)
-        self.glob = g is not None
-        fixed = comps if g is None else comps[:g]
+        fixed = fixed_of(comps)
+        self.glob = len(fixed) < len(comps)
         # the existing part of the fixed prefix as the filesystem resolves it
         real = os.path.realpath(os.path.join(root, *fixed)) if fixed else root
         if os.path.commonpath([root, real]) != root:
@@ -88,8 +87,6 @@ def parse_path(text, root):
             raise Unknown("'%s' climbs out with .." % text)
         check_component(c, text)
         comps.append(c.replace("[^", "[!"))   # fnmatch reads [^..] as a literal ^; the shell negates
-    if not comps:   # "./": the whole checkout
-        directory = True
     return Entry(text, comps, directory, root)
 
 
@@ -247,8 +244,7 @@ def shown(texts):
 
 
 def key_of(path, root):
-    p = os.path.realpath(os.path.join(root, path))
-    return os.path.normcase(p)
+    return os.path.realpath(os.path.join(root, path))
 
 
 def rel(path, root):
