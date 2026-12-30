@@ -35,7 +35,7 @@ Never pass prompt text, raw error text, or command lines; unknown keys are rejec
 
 CLI read/sync/health replay spools; Python read_events is strictly read-only.
 reduce_runs returns {run_id: {...}} with seconds, exact union intervals in ms,
-separate cli_lifetime_sec, model_switches, limits, handoffs and coverage flags.
+separate cli_lifetime_sec, model_switches and coverage flags.
 Bindings and append are recovered together through a durable transaction.json.
 No local and machine locks overlap. No process controls, network, prices or gates.
 """
@@ -599,8 +599,8 @@ def read_view(root, settle, now_ms, latest, scope="local", jarvis_home=None):
     return read_events(root, scope=scope, jarvis_home=jarvis_home)
 
 
-def read_events(root, scope="local", jarvis_home=None, since_ms=None, until_ms=None):
-    """Read-only shared-lock snapshot; filters are inclusive epoch milliseconds."""
+def read_events(root, scope="local", jarvis_home=None):
+    """Read-only shared-lock snapshot."""
     directory = ledger_path(root, scope, jarvis_home)
     try:
         if not safe_path(directory) or (not (directory / "events.jsonl").exists() and not (directory / "write.lock").exists() and not (directory / "write.lock").is_symlink()):
@@ -608,7 +608,6 @@ def read_events(root, scope="local", jarvis_home=None, since_ms=None, until_ms=N
         else:
             with locked(directory, shared=True, create=False):
                 result = scan(directory, machine=scope == "machine")
-        result["events"] = [e for e in result["events"] if (since_ms is None or e["observed_at_ms"] >= since_ms) and (until_ms is None or e["observed_at_ms"] <= until_ms)]
         return result
     except (OSError, ValueError) as ex:
         # Do not disclose paths or arbitrary exception text to machine readers.
@@ -1009,6 +1008,19 @@ class Ledger:
             return
         self.replay_mirror()
 
+    def mirror_rows(self, paths):
+        """(path, event) for each spooled mirror file that still reads and validates."""
+        for path in paths:
+            try:
+                e = normalize(loads(read_bytes(path)), 0, reading=True)
+                validate_mirror(e)
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError, TypeError, KeyError):
+                self.warnings.append("invalid_mirror_pending")
+                continue
+            yield path, e
+
     def replay_mirror(self):
         # Called ONLY after releasing the local lock. Multiple replayers may race;
         # atomic spools and event_id dedup make append-before-unlink retry harmless.
@@ -1019,28 +1031,12 @@ class Ledger:
                 return
             safe_path(d / "pending", True)
             copied = []
-            for path in paths:
-                try:
-                    e = normalize(loads(read_bytes(path)), 0, reading=True)
-                    validate_mirror(e)
-                except FileNotFoundError:
-                    continue
-                except (OSError, ValueError, TypeError, KeyError):
-                    self.warnings.append("invalid_mirror_pending")
-                    continue
+            for path, e in self.mirror_rows(paths):
                 self.put(d / "pending" / path.name, e)
                 copied.append(path)
             with locked(d, self.timeout):
                 spool, rows = [], []
-                for path in sorted((d / "pending").glob("*.json")):
-                    try:
-                        e = normalize(loads(read_bytes(path)), 0, reading=True)
-                        validate_mirror(e)
-                    except FileNotFoundError:
-                        continue
-                    except (OSError, ValueError, TypeError, KeyError):
-                        self.warnings.append("invalid_mirror_pending")
-                        continue
+                for path, e in self.mirror_rows(sorted((d / "pending").glob("*.json"))):
                     rows.append(e)
                     spool.append(path)
                 self.append(d, rows)
@@ -1171,7 +1167,7 @@ def reduce_runs(events, cutoff_ms=None):
     result = {}
     for run_id, rows in groups.items():
         rows.sort(key=lambda e: (e["observed_at_ms"], e["recorded_at_ms"]))
-        flags, intervals, turns, cli, models, limits, handoffs = set(), [], {}, {}, [], [], []
+        flags, intervals, turns, cli, models = set(), [], {}, {}, []
         starts = [e["started_at_ms"] if e["started_at_ms"] is not None else e["observed_at_ms"] for e in rows if e["event"] == "run.start"]
         ends = [e["ended_at_ms"] if e["ended_at_ms"] is not None else e["observed_at_ms"] for e in rows if e["event"] == "run.end"]
         ends = [at for at in ends if at <= cutoff]
@@ -1182,7 +1178,6 @@ def reduce_runs(events, cutoff_ms=None):
             flags.add("clock_regression")
         positive = [(e["invocation"], e["turn_id"], e["activity"]["evidence_at_ms"]) for e in rows if e["activity"] and e["activity"]["kind"] in ("request", "completion", "heartbeat") and e["activity"]["evidence_at_ms"] is not None and e["activity"]["evidence_at_ms"] <= cutoff]
         last_model = None
-        merge_ids = set()
         for e in rows:
             if e["quality"] in ("legacy", "incomplete"):
                 flags.add(e["quality"])
@@ -1196,13 +1191,6 @@ def reduce_runs(events, cutoff_ms=None):
             if e["model"] and e["model"] != last_model:
                 models.append({"at_ms": e["observed_at_ms"], "model": e["model"], "model_source": e["model_source"]})
                 last_model = e["model"]
-            if e["event"] in ("provider.limit", "provider.recovered"):
-                limits.append(e)
-            if e["event"] == "handoff.merged" and e["handoff"]:
-                key = e["handoff"]["merge_id"] or e["event_id"]
-                if key not in merge_ids:
-                    handoffs.append(e["handoff"])
-                    merge_ids.add(key)
             if e["event"].startswith("turn."):
                 if e["turn_id"] is None:
                     flags.add("missing_turn_identity")
@@ -1282,7 +1270,7 @@ def reduce_runs(events, cutoff_ms=None):
                           "wall_sec": max(0, min(cutoff, end if end is not None else cutoff) - start) / 1000.0 if start is not None else None,
                           "working_intervals": merged, "active_sec": active,
                           "cli_lifetime_sec": sum(cli.values()) if cli else None,
-                          "cli_lifetime_by_invocation": cli, "model_switches": models, "limits": limits, "handoffs": handoffs,
+                          "cli_lifetime_by_invocation": cli, "model_switches": models,
                           "coverage": sorted(flags)}
     return result
 
@@ -1294,14 +1282,8 @@ def main(argv=None):
     parser.add_argument("--home")
     parser.add_argument("--hook", action="store_true")
     parser.add_argument("--scope", choices=("local", "machine"), default="local")
-    parser.add_argument("--since-ms", type=int)
-    parser.add_argument("--until-ms", type=int)
-    parser.add_argument("--event", choices=ENUMS["event"])
     args = parser.parse_args(argv)
     try:
-        for value in (args.since_ms, args.until_ms):
-            if value is not None and value < 0:
-                raise ValueError("negative timestamp")
         ledger = Ledger(args.root, args.home, hook=args.hook)
         if args.command == "emit":
             # Metadata is bounded as well; no unbounded stdin in hook workers.
@@ -1320,9 +1302,7 @@ def main(argv=None):
                           "local": {"coverage": local["coverage"], "errors": local["errors"]},
                           "mirror": {"coverage": machine["coverage"], "errors": machine["errors"]}}
             else:
-                result = read_events(args.root, args.scope, args.home, args.since_ms, args.until_ms)
-                if args.event:
-                    result["events"] = [e for e in result["events"] if e["event"] == args.event]
+                result = read_events(args.root, args.scope, args.home)
             result["warnings"] = sorted(set(ledger.warnings))
         print(dump(result).decode("utf-8"))
         return 0
