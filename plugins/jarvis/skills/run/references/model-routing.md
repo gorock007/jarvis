@@ -6,12 +6,9 @@ and **how much Claude usage is left**. Capability first, budget second.
 **Fable is never used on Jarvis's own judgment.** A Claude worker runs on
 `fable` only when the user authorized that one brief, at their own terminal
 (section 2b). Work that would have gone to Fable goes to Codex `gpt-6.3-astra`.
-Opus 5.5 is the default for substantial work, and `sonnet` or `haiku` cover
-the smaller kinds.
 
 Jarvis itself runs on the agent `handoffs/jarvis.conf` names (3c); on Claude
-Code, `claude-opus-5-5` at `high`, which matched Fable in the plugin repo's
-routing eval at well under half the cost (`routing-details.md`). Jarvis
+Code, `claude-opus-5-5` at `high` (why: `routing-details.md`). Jarvis
 doesn't downgrade itself mid-session. When usage gets
 tight, it routes *work* away, so the remaining budget goes to coordination.
 Changing Jarvis's model means starting a fresh session. A `/model` switch
@@ -61,18 +58,10 @@ the same worker finish, or sharpen the brief and respawn at the same tier.
 `--model claude-opus-5-5`, not the `opus` alias. The alias resolves to the
 same model on Claude Code 2.1.282 and later, but a pinned id is one thing
 fewer to wonder about when a handoff looks off. Everywhere else in these docs
-`opus` is shorthand for that id. What matters about Opus 5.5 for routing:
-
-- It is cheaper than Opus 5 per token ($4 / $20 per MTok, cache reads $0.20)
-  and cheaper again per finished task — at `medium` it matched or beat
-  Opus 5 at `high` on agentic coding with roughly half the tokens, and it
-  catches more in code review with fewer false alarms.
-- Thinking is always on and can't be disabled, so `--effort` is the only
-  cost lever. Pass it explicitly: the API default is `medium`, one level
-  below Opus 5's. `high` stays the tier default; use `medium` for a workhorse
-  brief that is small and tightly fenced.
-- It reports its work in plainer language, which makes handoffs easier to
-  review, and reads screenshots and charts accurately without extra tooling.
+`opus` is shorthand for that id. Thinking is always on, so `--effort` is the
+only cost lever; pass it explicitly (the API default is `medium`). `high` stays
+the tier default; use `medium` for a workhorse brief that is small and tightly
+fenced.
 
 **Design/build split.** When a task is top-tier only because nobody has
 decided the shape yet, consider splitting it: a short `gpt-6.3-astra` brief
@@ -143,14 +132,6 @@ That last row matters and isn't about quality: free models are served by
 whoever is providing them. Treat an OpenCode worker as an untrusted
 destination for data. Fixtures and synthetic samples only.
 
-### When OpenCode is the default, not the fallback
-
-In the **green** band, light and trivial tier work goes to OpenCode *first*
-when it passes the table above — not to `sonnet`/`haiku`. Preserving the
-Claude pool for top and workhorse briefs is the point. In amber and red it
-becomes more valuable still: OpenCode work is free, so the bands never push
-work *away* from it.
-
 The brief matters even more here than elsewhere. A weak model with a fuzzy
 brief will wander through the repo, touch files it shouldn't, and hand back
 something you have to unpick — in a shared checkout that costs you real time.
@@ -196,7 +177,6 @@ runs, even a `claude-*` one: agy never counts toward the Claude caps.
 | --- | --- |
 | **Creative and original writing for people**: website content, blog posts, marketing copy, outside-the-box prose. `gemini-4-neon-high`. Watch Gemini's weekly remaining quota, above all when Jarvis itself runs on agy. | User ruling, 2026-12-08 (narrowed from 2026-11-22). |
 | **Overflow** in amber and red, only when Gemini's 5h **and** 7d weekly quotas are green. When Gemini 5h or 7d is amber/red, route coding overflow to **Codex**, not agy. | Preserves Gemini's weekly quota for an agy Jarvis and creative writing. |
-| Long-context reading and synthesis: a **candidate**, not a rule. | Waiting on the model eval in `eval/models/`. |
 
 | Don't send it | Why |
 | --- | --- |
@@ -214,14 +194,12 @@ only the files it lists, never run git commands that change state").
   spawn drops the brief's `effort:` (agy refuses both). With a bare
   `gemini-4-neon`, the brief's effort is passed. The suffixes are `-low`,
   `-medium`, `-high`, `-xhigh` and `-max`.
-- **Superset needs setup first** (`references/hosts.md`); tmux doesn't.
-- **Gemini quota.** It is read with `agy usage --json` (Antigravity 1.5.22+),
-  or `agy -p /quota` when that fails, with no model call. `jarvis status`,
-  `band` and the watcher (while agy leads or is the handover target) refresh it. `status`, `band`, `OPEN.md` and `spawn`
-  show its cached 5-hour and weekly remaining % and reset countdown on
-  `agy:google:default` (stale after 60 min).
+- **Gemini quota.** `jarvis status`, `band`, `OPEN.md` and `spawn` show its
+  cached 5-hour and weekly remaining % and reset countdown on
+  `agy:google:default` (stale after 60 min; how it's read: `references/hosts.md`,
+  "agy (Antigravity CLI)").
   - Amber warns.
-  - A fresh **red** reading (`JARVIS_AGY_QUOTA_RED_5H=20` or
+  - A fresh **red** reading (% left: `JARVIS_AGY_QUOTA_RED_5H=20` or
     `JARVIS_AGY_QUOTA_RED_7D=15`) refuses new `worker: agy` spawns and names
     Codex as the fallback. That keeps Gemini quota for an agy Jarvis. Pass
     `--force` (logged in `audit.log`) only if a brief truly needs Gemini.
@@ -236,7 +214,8 @@ A repo may run Jarvis itself on agy, Codex or OpenCode. **Routing the workers
 does not change, and never mirrors the lead's own CLI:** an agy Jarvis still
 routes coding to Claude, Codex and OpenCode, using `worker: agy` only for
 creative writing or green-quota overflow. Never Fable. Setup, and handing the
-lead over between agy and Claude: `routing-details.md`.
+lead over between agy and Claude: `references/hosts.md`, "Jarvis on another
+agent" and "Lead handover".
 
 ## 3d. Which id is which tier: `jarvis models`
 
@@ -300,11 +279,8 @@ the newest Opus release and is the fallback.
 ## 7. The shadow classifier
 
 Where the repo has `handoffs/bin/jev.sh`, `jev.sh brief <file>` also logs a
-tier of its own beside yours. It has **no authority**: it never prints its
-verdict, and nothing in this file changes because of it. It exists to find
-out, over thirty-odd briefs with recorded outcomes, whether a cheap classifier
-agrees with you and whether it's right when it doesn't. The rule for what
-happens then is in `references/jev.md`.
+tier of its own; it never prints it and it changes nothing here. Why, and when
+that could change: `references/jev.md`.
 
 ## 8. Writing it down
 

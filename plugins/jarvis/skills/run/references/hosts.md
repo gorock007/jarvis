@@ -84,10 +84,6 @@ works the same: `jarvis read` shows its conversation, and `jarvis send`
 with `ultron term clear`, which keeps the session id, instead of typing
 `/clear`.
 
-Ultron's daemon also has its own event stream, tasks and asks, which its
-own Jarvis kit (`ultron-jarvis`) uses. This plugin doesn't: its watcher
-polls like on the other hosts.
-
 ### Rex
 
 Each worker gets a background window tab in Jarvis's Rex session (`rex window
@@ -197,19 +193,8 @@ for that run only, and writes nothing to the user's agy config:
   project?" (it asks even with `--dangerously-skip-permissions`). It lasts
   for the session; the user's settings file isn't changed.
 
-**Superset agy workers** run in plain terminals through `superset terminals
-create`. Jarvis writes `handoffs/.jarvis/launch/<slug>.sh`, sets
-`JARVIS_AGENT`, `JARVIS_MODEL`, `JARVIS_EFFORT` and `JARVIS_PROMPT`, then runs
-`JARVIS_AGENT_agy` with the same hooks and folder trust as tmux. The built-in
-line uses `--dangerously-skip-permissions`. No Superset agent config is
-needed, and any model from `agy models`, including `gemini-4-neon-high`, can
-be used without Superset's preset model allowlist.
-
-**Effort.** agy refuses `--effort` beside a model id that already names one.
-A model id ending in `-low`, `-medium`, `-high`, `-xhigh` or `-max`
-(`gemini-4-neon-high`) carries the effort, and spawn drops the brief's
-`effort:`. With a bare id (`gemini-4-neon`) the brief's effort is passed as
-`--effort`.
+**Superset agy workers** can use any model from `agy models`, without
+Superset's preset model allowlist.
 
 **Quota.** `agy usage --json` (Antigravity 1.5.22+) reports the remaining
 Gemini quota (5-hour and weekly, with reset times) without a model call; when
@@ -224,18 +209,7 @@ minutes (default 15, 0–1440, `0` disables) by:
   (below).
 
 All of them share one lock and the `agy-quota.tried` stamp, so agy is asked
-at most once per interval whoever asks. The cached reading (stale after
-60 min) feeds `agy:google:default` in `status`, `band` and `OPEN.md`. Amber
-warns on `worker: agy`. A fresh red reading (5h <= 20% or 7d <= 15% left, the
-`JARVIS_AGY_QUOTA_RED_*` defaults) refuses new `worker: agy` spawns unless
-`--force` (logged in `audit.log`), naming Codex as the fallback: that keeps
-Gemini quota for an agy Jarvis. It never changes the Claude caps.
-
-**Capacity errors.** agy can get `RESOURCE_EXHAUSTED` (code 429) from
-Google's servers even while `/quota` shows quota left. The worker then sits
-idle at its prompt, and `jarvis status` reads that screen as crashed. Treat
-it as a capacity problem, not a crash: retry later, or route the brief to
-another agent.
+at most once per interval whoever asks.
 
 ### headless
 
@@ -335,12 +309,6 @@ as you, unattended. Claude's follow `JARVIS_WORKER_PERMISSIONS`.
 
 - `jarvis start` writes `Jarvis session: external · <agent>/<model>` and
   says that automatic wakes and clears are off. A worker can't claim it.
-- The watcher (`jarvis watch --start`) runs as a background job. It can't
-  type into Jarvis's session, so it keeps its alerts. `jarvis status` shows
-  them with a token; after acting on them, `jarvis watch --ack <token>`
-  clears exactly that batch (a batch that grew since is kept). `jarvis watch
-  --stop` stops that background watcher.
-- No idle `/clear`: start a fresh session yourself when the context is long.
 
 ## Adding a host
 
@@ -591,9 +559,6 @@ Jarvis doesn't write that trust for a lead.
   hour, and logs `jarvis-limit` in `watch.log`. `jarvis status` shows the
   same line, with what to do, until the screen moves on or a clean turn
   ends. Wake events still go to Jarvis.
-- **Merge review.** Neon may be the only merge reviewer when it is Jarvis
-  (user ruling, 2026-11-25). Workers on agy are still never the only
-  reviewer.
 
 **What a non-Claude Jarvis loses** (each degrades quietly, with no errors):
 
@@ -611,8 +576,7 @@ Jarvis doesn't write that trust for a lead.
   doesn't call `codex` by name, or OpenCode with `--pure`, leaves idle
   unknown, so the watcher never clears it.
 
-agy's same-session `/clear` has not been checked live, and no Codex or
-OpenCode Jarvis has run a real session yet.
+agy's same-session `/clear` has not been checked live.
 
 ### Lead handover
 
