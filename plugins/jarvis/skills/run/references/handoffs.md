@@ -95,28 +95,6 @@ npm ci && npm test 2>&1 | tail -40
 - A worker that gets more instructions for the same task updates the same
   handoff file — Jarvis never has two handoffs for one brief.
 
-## Reviewing a handoff (Jarvis)
-
-1. **File list vs reality.** `jarvis merge <handoff> --check` compares the
-   list against `git status` and prints the diff stat. Every listed path
-   must be changed. Anything unlisted that obviously belongs to this task
-   goes back to the worker. This is the single most important check, because
-   Jarvis commits by the list.
-2. **Diff.** `git diff -- <listed files>` (first
-   `jarvis lessons select --audience review --paths-from <file list>`); big
-   diffs go to a Sonnet subagent for a summary. Look for edits to shared files that weren't named.
-3. **Checks.** If **Checks run** is thin or says "not run", run them: the
-   targeted ones here; heavy suites belong to the merge gate, under the lock
-   (`references/lifecycle.md`). When the brief has `bash verify` blocks,
-   `jarvis merge <handoff> --check --verify` runs them on HEAD plus only the
-   listed changes, so another worker's edits can't make them pass or fail.
-4. **Notes for Jarvis.** Do the Jarvis-only items (migration, release,
-   lockfile). Note anything deferred in `OPEN.md`.
-5. **Merge.** `jarvis merge <handoff> -m "<msg>" --outcome <o>` commits the
-   listed files, the handoff move, the brief and `OPEN.md` in one commit,
-   with a `Co-Authored-By` trailer for the worker. It pushes, closes the
-   worker terminal and drops its `OPEN.md` lines.
-
 ## OPEN.md
 
 One file, four lists: **Questions for the user**, **Running workers**,
