@@ -412,21 +412,6 @@ tm_limit_class() { # $1 = the error, $2 = HTTP status
   esac
 }
 
-# Select only structured retry/failed-request metadata; emit consumes it before spooling.
-hook_limit_input() {
-  printf '%s' "$1" | jq -c '
-    reduce ([(.error | objects | .data), (.error | objects),
-       (.result | objects | .error | objects | .data), (.result | objects | .error),
-       (.result | objects), ., .limit_input][] | objects) as $o
-      ({}; . + ($o | with_entries(select(.key as $k |
-        ["retry_after", "retryAfter", "retry_after_ms", "resets_at", "reset_at",
-         "episode_id", "request_id", "requestID", "requestId", "event_id", "id"] | index($k))) | with_entries(select(.value != null)))
-        + (if ($o.headers | type) == "object" then
-            ($o.headers | to_entries | map(select((.key | ascii_downcase) == "retry-after" and .value != null)) |
-             if length > 0 then {retry_after: .[0].value} else {} end)
-           else {} end))' 2>/dev/null
-}
-
 hook_lead_agy() { # $1 = kind, $2 = payload, $3 = generation (none: the old form, no telemetry)
   local err="" was lim="" m="" provider="" meta="{}"
   if [ "$1" = stop ] && have jq; then

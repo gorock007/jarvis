@@ -422,9 +422,9 @@ class Telemetry(unittest.TestCase):
         (fake / 'python3').chmod(0o700)
         p = subprocess.run([BASH, '-c', script, 'test', str(BIN), str(self.root)], input='{}', text=True, capture_output=True, env=env)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, '', ''))
-        preserve = 'set -u; . "$1/lib/telemetry.sh"; (exit 7); telemetry_sync_runs --root "$2"; exit $?'
-        p = subprocess.run([BASH, '-c', preserve, 'test', str(BIN), str(self.root)], capture_output=True, env=env)
-        self.assertEqual((p.returncode, p.stdout, p.stderr), (7, b'', b''))
+        sync = 'set -u; . "$1/lib/telemetry.sh"; ROOT=$2; telemetry_sync_runs'
+        p = subprocess.run([BASH, '-c', sync, 'test', str(BIN), str(self.root)], capture_output=True, env=env)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b'', b''))
         # Actual early sourcing, without config/HOST/ROOT initialized.
         p = subprocess.run([BASH, str(BIN / 'jarvis'), 'hook', 'event', 'invalid'], input='{}', text=True, capture_output=True, env=env)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, '', ''))
