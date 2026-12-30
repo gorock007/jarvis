@@ -115,3 +115,27 @@ for ident in texts:
     assert "left out" not in saved["source"]["text"], "the snapshot keeps the whole text"
 print("oversized evidence: ok")
 PY
+
+# replay/run.sh spends money: it refuses a flag with no value, and a ledger it can't add up.
+# The model call is a stub that only leaves a mark; none of these may reach it.
+replay="$scratch/repo/eval/lessons/replay"
+mkdir -p "$replay" "$scratch/stub"
+cp -R "$here/replay/run.sh" "$here/replay/cases.json" "$here/replay/prompts" "$replay/"
+mkdir -p "$replay/results"
+printf '#!/bin/sh\n[ "$1" = --version ] || touch "%s/called"\n' "$scratch" > "$scratch/stub/claude"
+chmod +x "$scratch/stub/claude"
+printf 'f1\t1\tcontrol\tprompts/reviewer.txt\t0.50\t0.10\n' > "$replay/results/order.tsv"
+replay_refuses() { # <what it must say> <arguments…>
+  local want=$1 out rc=0
+  shift
+  out=$(PATH="$scratch/stub:$PATH" "${BASH:-bash}" "$replay/run.sh" "$@" 2>&1) || rc=$?
+  [ "$rc" = 2 ] && [ ! -e "$scratch/called" ] && printf '%s' "$out" | grep -qF -- "$want" && return
+  echo "replay/run.sh $*: exit $rc, wanted 2 and \"$want\": $out" >&2
+  exit 1
+}
+replay_refuses usage: --only
+replay_refuses usage: --cap
+replay_refuses usage: --cap lots
+printf '{"cost":19.9}\n{"kind":"rev' > "$replay/results/ledger.jsonl"
+replay_refuses "isn't JSON"
+echo "replay/run.sh refusals: ok"

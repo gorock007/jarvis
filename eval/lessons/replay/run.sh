@@ -16,12 +16,13 @@ res="$here/results"
 raw="$res/raw"
 ledger="$res/ledger.jsonl"
 DRY=0; ONLY=""; CAP=20
+usage() { echo "usage: run.sh [--dry-run] [--only <fixture>] [--cap <usd>]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1 ;;
-    --only) ONLY=${2:-}; shift ;;
-    --cap) CAP=${2:-}; shift ;;
-    *) echo "usage: run.sh [--dry-run] [--only <fixture>] [--cap <usd>]" >&2; exit 2 ;;
+    --only) [ -n "${2:-}" ] || usage; ONLY=$2; shift ;;   # an empty one would mean every fixture
+    --cap) [[ ${2:-} =~ ^[0-9]+(\.[0-9]+)?$ ]] || usage; CAP=$2; shift ;;
+    *) usage ;;
   esac
   shift
 done
@@ -43,9 +44,13 @@ jq -c .schema "$here/cases.json" > "$work/schema.json"
 mkdir -p "$raw"
 cli_version=$("$claude_bin" --version 2>/dev/null | head -n 1)
 
-spent() { [ -s "$ledger" ] && jq -s 'map(.cost // 0) | add // 0' "$ledger" || echo 0; }
+spent() { # what the ledger adds up to; fails when it can't be read, since the cap rests on it
+  [ -s "$ledger" ] || { echo 0; return; }
+  jq -s 'map(.cost // 0) | add // 0' "$ledger" || { echo "run.sh: $ledger has a line that isn't JSON: fix it first, the cap can't be checked" >&2; return 1; }
+}
 over() { awk -v a="$1" -v b="$2" -v c="$3" 'BEGIN { exit !(a + b > c) }'; }
 
+used=$(spent) || exit 2
 if [ "$DRY" = 1 ]; then
   total=$(wc -l < "$res/order.tsv" | tr -d ' ')
   todo=0
@@ -54,7 +59,7 @@ if [ "$DRY" = 1 ]; then
     [ -s "$raw/$fx.$arm.r$rep.json" ] || todo=$((todo + 1))
     printf '%-8s r%s %-9s cap $%s est $%s %s bytes\n' "$fx" "$rep" "$arm" "$capi" "$est" "$(wc -c < "$here/$packet" | tr -d ' ')"
   done < "$res/order.tsv"
-  echo "$total calls in order, $todo not yet done; ledger so far \$$(spent); aggregate cap \$$CAP"
+  echo "$total calls in order, $todo not yet done; ledger so far \$$used; aggregate cap \$$CAP"
   exit 0
 fi
 
@@ -85,8 +90,9 @@ while IFS=$'\t' read -r fx rep arm packet capi est; do
     *) echo "run.sh: band is '${band:-unreadable}': stopping before $fx r$rep $arm" >&2; exit 3 ;;
   esac
   reserve=$(awk -v e="$est" -v c="$capi" 'BEGIN { r = e * 1.3; if (r > c) r = c; printf "%.3f", r }')
-  if over "$(spent)" "$reserve" "$CAP"; then
-    echo "run.sh: ledger \$$(spent) + reserve \$$reserve would pass the \$$CAP cap: stopping before $fx r$rep $arm" >&2
+  used=$(spent) || exit 2
+  if over "$used" "$reserve" "$CAP"; then
+    echo "run.sh: ledger \$$used + reserve \$$reserve would pass the \$$CAP cap: stopping before $fx r$rep $arm" >&2
     exit 4
   fi
   retries=0
