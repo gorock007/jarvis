@@ -459,7 +459,7 @@ EOF
       printf '%s\n' JARVIS_LEAD_PERMISSIONS=full JARVIS_LEAD_EFFORT=high >> handoffs/jarvis.conf; out=$($J lead 2>&1); [ $? = 1 ] && printf '%s' "$out" | grep -q 'takes no effort setting'; check "…an agy Jarvis takes no effort" $?
       echo JARVIS_LEAD_EFFORT= >> handoffs/jarvis.conf; : > "$FAKE_LOG"; $J lead >/dev/null 2>&1; g=$(gen)
       sh -c "$(jq -r '."jarvis-lead".PreInvocation[0].command' handoffs/.jarvis/launch/lead/m-"$g"-*/.agents/hooks.json)"
-      $J hook lead stop < "$here/hook-payloads/agy-stop.json"; [ "$(kind)" = working ]; check "agy: the old one-argument hook is dropped once a launch is recorded" $?
+      $J hook lead stop < "$here/hook-payloads/agy-stop.json"; [ "$(kind)" = working ]; check "agy: a hook that names no agent or generation is dropped" $?
       FAKE_SCREEN=$(printf 'Model unavailable\n\033[2KRESOURCE_EXHAUSTED (code 429)\n>') $J watch --once >/dev/null; grep -qx 'source: screen' handoffs/.jarvis/lead-limit
       check "watch: an erase-line escape right before agy's 429 on its screen still raises the limit" $?
     ) 2>&1 || stopped $?

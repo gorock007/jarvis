@@ -1304,7 +1304,7 @@ class Producers(unittest.TestCase):
         for kind, payload in steps:
             self.lead(r, kind, 'codex', g, payload)
         self.assertFalse((r / 'handoffs/.jarvis/lead-limit').exists())
-        # dropped: another generation, a worker, the old one-argument form
+        # dropped: another generation, a worker, a call naming no agent or generation
         self.lead(r, 'working', 'codex', 'stale-gen', {'session_id': 'R9', 'prompt': prefix, 'turn_id': 'tx'})
         self.lead(r, 'working', 'codex', g, {'session_id': 'R9', 'prompt': prefix, 'turn_id': 'tx'}, env={'JARVIS_ROLE': 'worker'})
         self.j(r, 'hook', 'lead', 'working', stdin=json.dumps({'session_id': 'R9', 'prompt': prefix}))
@@ -1342,10 +1342,11 @@ class Producers(unittest.TestCase):
             self.j(a, 'hook', 'lead', kind, 'agy', 'ga', stdin=json.dumps(payload) if payload else '')
         self.assertTrue((a / 'handoffs/.jarvis/lead-limit').exists())
         n = len(self.events(a))
-        self.j(a, 'hook', 'lead', 'stop', stdin=json.dumps(self.payload('agy-stop.json')))  # the old form, a launch recorded
+        self.j(a, 'hook', 'lead', 'stop', stdin=json.dumps(self.payload('agy-stop.json')))  # no agent or generation
         (a / 'handoffs/.jarvis/lead.launch').unlink()
-        self.j(a, 'hook', 'lead', 'working')                                                  # the old form alone: a stamp only
-        self.assertIn(' working', (a / 'handoffs/.jarvis/lead.stamp').read_text())
+        stamp = (a / 'handoffs/.jarvis/lead.stamp').read_text()
+        self.j(a, 'hook', 'lead', 'working')                                                  # nor with no launch recorded
+        self.assertEqual((a / 'handoffs/.jarvis/lead.stamp').read_text(), stamp)
         rows = self.events(a)
         self.assertEqual(len(rows), n)
         self.assertEqual(len(self.runs(a, role='lead')), 1)

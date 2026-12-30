@@ -280,7 +280,7 @@ lead_status() {
 }
 
 # jarvis lead [--print] [--force] [--detach] [--primary | --recover]: Jarvis on its lead agent, in this
-# terminal, launched as JARVIS_AGENT_<cli> launches a worker, through its row's PREPARE
+# terminal, launched as JARVIS_AGENT_<cli> launches a worker, through lead_prepare_<agent>
 # (lib/lead.sh): Jarvis's own hooks, which name this launch's generation, and the start prompt
 # that tells it it is Jarvis. --print writes a preview of the launch (handoffs/.jarvis/launch/
 # lead/preview, never the running one's files) and shows it; --force skips only the check that
@@ -342,7 +342,7 @@ cmd_lead() {
   [ "$a" != none ] || die "the last handover failed and no lead owns this checkout: jarvis handover --status shows it; jarvis handover --retry <id> or jarvis lead --primary"
   [ $primary = 0 ] || lead_managed "$a" || [ ! -e "$STATE/lead-owner.json" ] || die "jarvis lead --primary: $a doesn't run managed (agy and claude do)"
   [ $detach = 0 ] || lead_managed "$a" || die "jarvis lead --detach: $a doesn't run managed (agy and claude do)"
-  cli=$(lead_attr CLI "$a"); m=$(lead_model); e=$(lead_effort)
+  cli=$a; m=$(lead_model); e=$(lead_effort)
   if lead_managed "$a"; then
     [ -n "$m" ] || m=$(lead_attr DEFAULT_MODEL "$a")
     [ -n "$e" ] || e=$(lead_attr DEFAULT_EFFORT "$a")
@@ -400,12 +400,12 @@ cmd_lead() {
     printf 'prompt: %s\n' "$prompt"
     return 0
   fi
-  # a subshell: a PREPARE that fails (it says why) leaves no launch script behind
+  # a subshell: a lead_prepare_<agent> that fails (it says why) leaves no launch script behind
   (
     echo "# written by jarvis lead: Jarvis on $a, in the terminal that ran it"
     echo "unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN"
     echo "export JARVIS_ROLE=lead JARVIS_LEAD_LAUNCHED_AGENT=$a"
-    "$(lead_attr PREPARE)" "$ROOT/$d" "$gen" "$(tmux_sq "$ROOT/$BIN/jarvis")" || exit 1
+    "lead_prepare_$a" "$ROOT/$d" "$gen" "$(tmux_sq "$ROOT/$BIN/jarvis")" || exit 1
     echo "$cmd"
   ) > "$launch.$$" && mv "$launch.$$" "$launch" || { rm -f "$launch.$$"; die "can't write the launch for $a ($launch)"; }
   if [ $print = 1 ]; then

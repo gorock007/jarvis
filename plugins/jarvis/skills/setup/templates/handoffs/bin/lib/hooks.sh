@@ -53,11 +53,6 @@ hook_lead_once() { # stream, kind, payload
   lead_put "$key" "$hash"
 }
 
-hook_managed_stamp() { # kind; keep the legacy first line for existing idle readers
-  printf '%s %s\ngeneration: %s\n' "$(now)" "$1" "$JARVIS_LEAD_GENERATION" > "$STATE/lead.stamp.$$" \
-    && mv "$STATE/lead.stamp.$$" "$STATE/lead.stamp"
-}
-
 # UserPromptSubmit, Jarvis's terminal only: after a long idle the prompt cache has
 # expired, and the next turn would write the whole context again. Stop the prompt
 # once and suggest /clear; sending it again goes through.
@@ -308,8 +303,7 @@ hook_guard() { # $1 = the transcript, $2 = the session
 # dropped, as is a worker's. They stamp its last turn event, which the watcher reads for
 # its idle time as it reads a Claude Jarvis's transcript, and record a quota error.
 # - agy: PreInvocation → working, Stop → stop; a Stop whose error is Google's 429 marks it
-#   limited, a clean one lifts a limit its hooks set. The old one-argument form (an agy
-#   started before callbacks named their launch) counts only while no launch is recorded.
+#   limited, a clean one lifts a limit its hooks set.
 # - codex, opencode: only the root session's turns count. Until one is bound, a working
 #   whose prompt begins "You are Jarvis, on <agent>" binds its session; after the watcher's
 #   clear, that prompt from a different session confirms the clear (from the same one: the
@@ -317,10 +311,10 @@ hook_guard() { # $1 = the transcript, $2 = the session
 #   one's time. limit carries an error (opencode: its plugin's session.error or retry);
 #   ok is an error-free turn, which lifts a limit its hooks set. Silent, exit 0.
 # - launch: the launch script, before its CLI starts; it only registers the run.
-# Telemetry (lib/telemetry.sh) after each, bound by the launch's generation, so never for
-# the old agy form: the verified lead's run.start (at launch, and again on agy's stop or a
-# root bind for a Jarvis launched before this), its turns, models seen, a quota error as
-# provider.limit with an allowlisted code, and provider.recovered after a verified turn.
+# Telemetry (lib/telemetry.sh) after each, bound by the launch's generation: the verified
+# lead's run.start (at launch, and again on agy's stop or a root bind for a Jarvis launched
+# before this), its turns, models seen, a quota error as provider.limit with an allowlisted
+# code, and provider.recovered after a verified turn.
 hook_lead() {
   local kind=${1:-} agent=${2:-} gen=${3:-} cur in="" fence
   case "$kind" in working|stop|unknown|limit|ok|launch) ;; *) exit 0 ;; esac
@@ -338,23 +332,18 @@ hook_lead() {
   if [ "$fence" = 0 ]; then cur=$agent
   else
     [ "$cur" != claude ] || exit 0
-    if [ -z "$agent" ]; then
-      [ "$cur" = agy ] && [ ! -f "$STATE/lead.launch" ] || exit 0
-      case "$kind" in working|stop) ;; *) exit 0 ;; esac
-    else
-      [ "$agent" = "$cur" ] && [ -n "$gen" ] || exit 0
-    fi
+    [ "$agent" = "$cur" ] && [ -n "$gen" ] || exit 0
   fi
   # bind and hooks use the same lock: no projection from an old launch can cross bind.
-  [ -z "$agent" ] || { [ "$(rec_get "$STATE/lead.launch" agent)" = "$agent" ] && [ "$(rec_get "$STATE/lead.launch" generation)" = "$gen" ]; } || exit 0
+  [ "$(rec_get "$STATE/lead.launch" agent)" = "$agent" ] && [ "$(rec_get "$STATE/lead.launch" generation)" = "$gen" ] || exit 0
   [ "$fence" != 0 ] || hook_lead_once lead "$kind" "$in" || exit 0
   if [ "$kind" = launch ]; then hook_lead_reg "$gen" registry
   elif [ "$cur" = claude ]; then
     # Normal prompt/event hooks own telemetry, Vision and session binding. These
     # per-launch settings hooks own the idle stamp, regardless of callback ordering.
     case "$kind" in
-      working|unknown) hook_managed_stamp "$kind" ;;
-      stop) [ "$(lead_stamp_kind)" = stop ] || hook_managed_stamp stop ;;
+      working|unknown) lead_stamp "$kind" "$JARVIS_LEAD_GENERATION" ;;
+      stop) [ "$(lead_stamp_kind)" = stop ] || lead_stamp stop "$JARVIS_LEAD_GENERATION" ;;
     esac
   elif [ "$cur" = agy ]; then
     hook_lead_agy "$kind" "$in" "$gen"
@@ -412,7 +401,7 @@ tm_limit_class() { # $1 = the error, $2 = HTTP status
   esac
 }
 
-hook_lead_agy() { # $1 = kind, $2 = payload, $3 = generation (none: the old form, no telemetry)
+hook_lead_agy() { # $1 = kind, $2 = payload, $3 = generation
   local err="" was lim="" m="" provider="" meta="{}"
   if [ "$1" = stop ] && have jq; then
     err=$(printf '%s' "$2" | jq -r '.error // empty | strings' 2>/dev/null)
@@ -513,6 +502,20 @@ hook_lead_root() { # $1 = kind, $2 = payload, $3 = generation
   esac
 }
 
+lex_path() { # $1 = a path: repeated slashes and dot segments collapsed, nothing read from disk
+  printf '%s\n' "$1" | awk -F/ '{
+    n = 0
+    for (i = 1; i <= NF; i++) {
+      if ($i == "" || $i == ".") continue
+      if ($i == "..") { if (n > 0) n--; continue }
+      a[++n] = $i
+    }
+    out = "/"
+    for (i = 1; i <= n; i++) out = out (i > 1 ? "/" : "") a[i]
+    print out
+  }'
+}
+
 # PreToolUse, every session in the checkout: deny a Bash command running one of Vision's
 # user-only commands, Jarvis-only ones in a worker's session (not hook_jarvis), or python -m
 # vision (vision_denied), whether or not JARVIS_VISION is on; deny an Agent/Task call whose model is
@@ -559,17 +562,7 @@ hook_pretool() {
       # guarded settings file. Resolve an existing symlink leaf too; its own name may
       # be harmless while its target is settings.json. The leaf need not exist yet
       # (Write commonly creates it).
-      p=$(printf '%s\n' "$p" | awk -F/ '{
-        n = 0
-        for (i = 1; i <= NF; i++) {
-          if ($i == "" || $i == ".") continue
-          if ($i == "..") { if (n > 0) n--; continue }
-          a[++n] = $i
-        }
-        out = "/"
-        for (i = 1; i <= n; i++) out = out (i > 1 ? "/" : "") a[i]
-        print out
-      }')
+      p=$(lex_path "$p")
       parent=$(dirname "$p"); base=$(basename "$p"); resolved=0
       if [ -d "$parent" ]; then
         p=$(cd "$parent" 2>/dev/null && printf '%s/%s\n' "$(pwd -P)" "$base") && resolved=1
@@ -580,17 +573,7 @@ hook_pretool() {
         while [ -L "$p" ] && [ "$hops" -lt 10 ]; do
           target=$(readlink "$p" 2>/dev/null) || { leaf_unresolved=1; break; }
           case "$target" in /*) p=$target ;; *) p=$(dirname "$p")/$target ;; esac
-          p=$(printf '%s\n' "$p" | awk -F/ '{
-            n = 0
-            for (i = 1; i <= NF; i++) {
-              if ($i == "" || $i == ".") continue
-              if ($i == "..") { if (n > 0) n--; continue }
-              a[++n] = $i
-            }
-            out = "/"
-            for (i = 1; i <= n; i++) out = out (i > 1 ? "/" : "") a[i]
-            print out
-          }')
+          p=$(lex_path "$p")
           parent=$(dirname "$p"); base=$(basename "$p")
           if [ -d "$parent" ]; then
             p=$(cd "$parent" 2>/dev/null && printf '%s/%s\n' "$(pwd -P)" "$base") || { leaf_unresolved=1; break; }
@@ -615,17 +598,7 @@ hook_pretool() {
         [ -n "$gd" ] || continue
         if [ -d "$gd" ]; then gd=$(cd "$gd" 2>/dev/null && pwd -P) || continue
         else
-          gd=$(printf '%s\n' "$gd" | awk -F/ '{
-            n = 0
-            for (i = 1; i <= NF; i++) {
-              if ($i == "" || $i == ".") continue
-              if ($i == "..") { if (n > 0) n--; continue }
-              a[++n] = $i
-            }
-            out = "/"
-            for (i = 1; i <= n; i++) out = out (i > 1 ? "/" : "") a[i]
-            print out
-          }')
+          gd=$(lex_path "$gd")
         fi
         gdl=$(printf '%s' "$gd" | tr '[:upper:]' '[:lower:]')
         [ "$d" = "$gdl" ] && { guarded=1; break; }

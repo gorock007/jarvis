@@ -12,10 +12,8 @@
 #
 # One row per lead `jarvis lead` starts, read only through lead_attr. These are implementation
 # metadata, set after jarvis.conf on purpose: not a way to add a lead agent from config.
-#   CLI            the JARVIS_AGENT_<cli> launch line it starts with, as a worker would
 #   DEFAULT_MODEL  JARVIS_LEAD_MODEL when that's empty (opencode: none, it must be set)
 #   DEFAULT_EFFORT JARVIS_LEAD_EFFORT when that's empty (agy, opencode: no effort at all)
-#   PREPARE        writes its support files and prints the launch script's wrapper
 #   INSTRUCTIONS   plugin: the jarvis:run skill it has installed; file: the copy setup
 #                  writes to handoffs/skills/jarvis-run/, read as a file
 #   CLEAR          what the watcher types to start it on a new conversation
@@ -26,12 +24,10 @@
 #   ADVICE         what the user can do about that
 #   BYPASS         its permission-skipping flags: JARVIS_LEAD_PERMISSIONS=full adds them
 #   ASK            JARVIS_LEAD_PERMISSIONS=ask drops BYPASS and adds these instead
+# By name, not in the table: it starts with the JARVIS_AGENT_<agent> launch line, as a worker
+# would, and lead_prepare_<agent> writes its support files and prints the launch script's wrapper.
 # shellcheck disable=SC2034 # read by lead_attr, by name
 {
-JARVIS_LEAD_CLI_agy=agy
-JARVIS_LEAD_CLI_codex=codex
-JARVIS_LEAD_CLI_opencode=opencode
-JARVIS_LEAD_CLI_claude=claude
 JARVIS_LEAD_DEFAULT_MODEL_agy=gemini-4-neon-high
 JARVIS_LEAD_DEFAULT_MODEL_codex=gpt-6.3-astra
 JARVIS_LEAD_DEFAULT_MODEL_opencode=""
@@ -40,10 +36,6 @@ JARVIS_LEAD_DEFAULT_EFFORT_agy=""
 JARVIS_LEAD_DEFAULT_EFFORT_codex=high
 JARVIS_LEAD_DEFAULT_EFFORT_opencode=""
 JARVIS_LEAD_DEFAULT_EFFORT_claude=high
-JARVIS_LEAD_PREPARE_agy=lead_prepare_agy
-JARVIS_LEAD_PREPARE_codex=lead_prepare_codex
-JARVIS_LEAD_PREPARE_opencode=lead_prepare_opencode
-JARVIS_LEAD_PREPARE_claude=lead_prepare_claude
 JARVIS_LEAD_INSTRUCTIONS_agy=plugin
 JARVIS_LEAD_INSTRUCTIONS_codex="file"
 JARVIS_LEAD_INSTRUCTIONS_opencode="file"
@@ -89,7 +81,7 @@ lead_is_claude() { [ "$(lead_agent)" = claude ]; }
 
 lead_attr() { # $1 = field, $2 = agent (default: the configured one): that row's value
   local f=$1 a=${2:-$(lead_agent)} v
-  case "$f" in CLI|DEFAULT_MODEL|DEFAULT_EFFORT|PREPARE|INSTRUCTIONS|CLEAR|RESET_CONFIRM|SCREEN_RE|ERROR_RE|ADVICE|BYPASS|ASK) ;; *) return 1 ;; esac
+  case "$f" in DEFAULT_MODEL|DEFAULT_EFFORT|INSTRUCTIONS|CLEAR|RESET_CONFIRM|SCREEN_RE|ERROR_RE|ADVICE|BYPASS|ASK) ;; *) return 1 ;; esac
   case "$a" in agy|codex|opencode|claude) ;; *) return 1 ;; esac
   v="JARVIS_LEAD_${f}_$a"
   printf '%s' "${!v}"
@@ -141,7 +133,7 @@ lead_validate() { # the configured lead's model, effort and permissions; says wh
 # own -c hooks run, and asks nothing less of the user.
 lead_asks() {
   local cli line w first="" rest=""
-  cli=$(lead_attr CLI); line=$(agent_cmd "$cli") || return 0   # none: cmd_lead says so
+  cli=$(lead_agent); line=$(agent_cmd "$cli") || return 0   # none: cmd_lead says so
   set -f
   # shellcheck disable=SC2086 # split into words on purpose
   for w in $line; do
@@ -169,8 +161,9 @@ lead_asks() {
 #                out and the fresh prompt after it didn't yet)
 #   lead-limit   a quota error its screen or hooks showed (lead_limit_set)
 
-lead_stamp() { # $1 = working | stop | cleared | unknown
-  mkdir -p "$STATE" && printf '%s %s\n' "$(now)" "$1" > "$STATE/lead.stamp.$$" && mv "$STATE/lead.stamp.$$" "$STATE/lead.stamp"
+lead_stamp() { # $1 = working | stop | cleared | unknown, [$2 = a managed launch's generation, on a second line: idle readers take the first]
+  mkdir -p "$STATE" && { printf '%s %s\n' "$(now)" "$1" && { [ $# -lt 2 ] || printf 'generation: %s\n' "$2"; }; } > "$STATE/lead.stamp.$$" \
+    && mv "$STATE/lead.stamp.$$" "$STATE/lead.stamp"
 }
 lead_stamp_kind() { awk '{print $2; exit}' "$STATE/lead.stamp" 2>/dev/null; }
 
@@ -288,7 +281,7 @@ lead_launch_lines() { # $1 = jarvis (quoted for sh), $2 = generation
   printf '%s </dev/null\n' "$(lead_cb launch "$1" "$2")"
 }
 
-# Each PREPARE gets $1 = its support folder (made, an absolute path), $2 = the
+# Each lead_prepare_<agent> gets $1 = its support folder (made, an absolute path), $2 = the
 # generation, $3 = jarvis quoted for sh, and prints the launch script's lines for its CLI.
 
 # agy: --add-dir a folder whose .agents/hooks.json agy loads beside the user's (PreInvocation
@@ -375,20 +368,20 @@ lead_handover_prompt() {
 # and drops every agent's, worker's and earlier session's markers (the supervisor's
 # JARVIS_LEAD_GENERATION, _BOOT, _SOCKET, _TERMINAL and _REQUEST stay: the hooks and --accept
 # read them), reads its prompt from prompt.txt (data, never shell text), then runs the CLI
-# through its row's PREPARE. $2 = generation, $3 agent, $4 model, $5 effort, $6 the prompt.
+# through lead_prepare_<agent>. $2 = generation, $3 agent, $4 model, $5 effort, $6 the prompt.
 lead_write_launch() {
-  local d=$1 a=$3 cli cmd launch="$1/lead.sh"
-  cli=$(lead_attr CLI "$a"); cmd=$(agent_cmd "$cli") || { echo "jarvis: no launch line for $cli: JARVIS_AGENT_$cli is empty" >&2; return 1; }
+  local d=$1 a=$3 cmd launch="$1/lead.sh"
+  cmd=$(agent_cmd "$a") || { echo "jarvis: no launch line for $a: JARVIS_AGENT_$a is empty" >&2; return 1; }
   { printf '%s' "$6" > "$d/.prompt.$$" && mv "$d/.prompt.$$" "$d/prompt.txt"; } || { rm -f "$d/.prompt.$$"; return 1; }
   (
     echo "#!/bin/sh"
     echo "# written by jarvis lead: Jarvis on $a, generation $2, run by the lead supervisor in the terminal that ran jarvis lead"
     echo "unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT ANTIGRAVITY_AGENT OPENCODE CODEX_THREAD_ID CODEX_SHELL JARVIS_ROLE JARVIS_BRIEF JARVIS_RUN JARVIS_GENERATION JARVIS_HEADLESS_INVOCATION JARVIS_HEADLESS_EVENTS JARVIS_VERIFY_CONTEXT"
     echo "export JARVIS_ROLE=lead JARVIS_LEAD_LAUNCHED_AGENT=$a"
-    echo "export JARVIS_AGENT=$(tmux_sq "$cli") JARVIS_MODEL=$(tmux_sq "$4") JARVIS_EFFORT=$(tmux_sq "$5")"
+    echo "export JARVIS_AGENT=$(tmux_sq "$a") JARVIS_MODEL=$(tmux_sq "$4") JARVIS_EFFORT=$(tmux_sq "$5")"
     echo "JARVIS_PROMPT=\$(cat $(tmux_sq "$ROOT/$d/prompt.txt")) || exit 1"
     echo "export JARVIS_PROMPT"
-    "$(lead_attr PREPARE "$a")" "$ROOT/$d" "$2" "$(tmux_sq "$ROOT/$BIN/jarvis")" || exit 1
+    "lead_prepare_$a" "$ROOT/$d" "$2" "$(tmux_sq "$ROOT/$BIN/jarvis")" || exit 1
     echo "$cmd"
   ) > "$launch.$$" || { rm -f "$launch.$$"; return 1; }
   if ! { chmod 700 "$launch.$$" && mv "$launch.$$" "$launch"; }; then rm -f "$launch.$$"; return 1; fi
