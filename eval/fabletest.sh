@@ -440,6 +440,13 @@ $J status 2>/dev/null | grep -q 'fable: blocked (backstop on)'; check "status: b
 ! $J doctor 2>/dev/null | grep -q 'fable:'; check "doctor: quiet when it's on" $?
 echo '{"availableModels":["opus","claude-fable-5-1"]}' > "$CLAUDE_CONFIG_DIR/settings.json"
 $J fable backstop --apply >/dev/null && jq -e '.availableModels == ["opus"]' "$CLAUDE_CONFIG_DIR/settings.json" >/dev/null; check "--apply keeps a narrowed list, minus Fable" $?
+mkdir -p "$tmp/dots" && echo '{"theme":"dark"}' > "$tmp/dots/settings.json" && chmod 600 "$tmp/dots/settings.json"
+ln -sf "$tmp/dots/settings.json" "$CLAUDE_CONFIG_DIR/settings.json"
+$J fable backstop --apply >/dev/null && [ -L "$CLAUDE_CONFIG_DIR/settings.json" ] \
+  && jq -e '.availableModels == ["opus","sonnet","haiku"] and .theme == "dark"' "$tmp/dots/settings.json" >/dev/null \
+  && [ "$(find "$tmp/dots" -name settings.json -perm 600)" = "$tmp/dots/settings.json" ]
+check "--apply follows a symlinked settings.json: the link and the file's own mode stay" $?
+rm -f "$CLAUDE_CONFIG_DIR/settings.json"
 echo 'not json' > "$CLAUDE_CONFIG_DIR/settings.json"
 ! $J fable backstop --apply >/dev/null 2>&1 && grep -qx 'not json' "$CLAUDE_CONFIG_DIR/settings.json"; check "--apply leaves invalid JSON alone" $?
 mkdir -p "$tmp/acct" && echo "$tmp/acct" > "$SUPERSET_HOME_DIR/state/default-claude-config-dir"
