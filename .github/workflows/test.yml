@@ -102,8 +102,12 @@ jobs:
         if: matrix.name == 'ubuntu bash 3.2' && steps.bash32.outputs.cache-hit != 'true'
         run: |
           cd "$RUNNER_TEMP"
-          curl -fsSL --retry 5 --retry-all-errors -o bash.tar.gz https://ftp.gnu.org/gnu/bash/bash-3.2.57.tar.gz
-          echo "3fa9daf85ebf35068f090ce51283ddeeb3c75eb5bc70b1a4a7cb05868bfe06a4  bash.tar.gz" | sha256sum -c
+          # the same file from any of these: one that hangs must not hold up the tests
+          for gnu in https://ftpmirror.gnu.org/gnu https://mirrors.kernel.org/gnu https://mirrors.ocf.berkeley.edu/gnu https://ftp.gnu.org/gnu; do
+            curl -fsSL --connect-timeout 10 --max-time 60 -o bash.tar.gz "$gnu/bash/bash-3.2.57.tar.gz" &&
+              echo "3fa9daf85ebf35068f090ce51283ddeeb3c75eb5bc70b1a4a7cb05868bfe06a4  bash.tar.gz" | sha256sum -c && break
+            rm -f bash.tar.gz
+          done
           tar xzf bash.tar.gz
           cd bash-3.2.57
           # its C predates today's compilers; its build helpers take their flags from CC, not CFLAGS
