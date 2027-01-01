@@ -101,7 +101,7 @@ jobs:
           tar xzf bash.tar.gz
           cd bash-3.2.57
           # its C predates today's compilers
-          ./configure --without-bash-malloc --disable-nls CFLAGS='-O1 -w -std=gnu89' > configure.log
+          ./configure --without-bash-malloc --disable-nls CC='gcc -std=gnu89 -w' CFLAGS=-O1 > configure.log
           make > make.log 2>&1 || { tail -n 40 make.log; exit 1; }
           sudo install -m 755 bash "$(readlink -f /bin/bash)"
           bash -c 'echo "$BASH_VERSION"; [ "${BASH_VERSINFO[0]}" = 3 ]'
