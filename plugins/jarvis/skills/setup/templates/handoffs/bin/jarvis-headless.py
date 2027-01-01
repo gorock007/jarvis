@@ -1197,6 +1197,8 @@ def activate(a):
                                                     "generation": gen, "t": now()})
     end = time.monotonic() + a.wait
     while True:
+        # alive is asked before reading what it wrote: it can write its result and exit in between
+        alive = same_process(o.get("supervisor_pid"), o.get("supervisor_start"), o.get("uid"))
         o = read_json(os.path.join(d, "owner.json"), {})
         if o.get("generation") == gen and o.get("cli_pid"):
             out({"ok": True, "run": run.id, "invocation": n, "generation": gen, "cli_pid": o["cli_pid"],
@@ -1205,7 +1207,7 @@ def activate(a):
         r = read_json(os.path.join(d, "result.json"), {})
         if r.get("generation") == gen:
             raise Fail(EX_FAIL, "%s: invocation %d did not start: %s" % (run.id, n, r.get("note") or r.get("status")))
-        if not same_process(o.get("supervisor_pid"), o.get("supervisor_start"), o.get("uid")):
+        if not alive:
             raise Fail(EX_FAIL, "%s: the supervisor died before starting the CLI" % run.id)
         if time.monotonic() > end:
             raise Fail(EX_FAIL, "%s: no launch acknowledgment in %ss" % (run.id, a.wait))
