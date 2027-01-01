@@ -91,19 +91,31 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends jq perl libio-pty-perl tmux python3 git procps curl
-      # in place of Ubuntu's own, so that as on macOS there is no other bash to fall back on
-      - name: Install bash 3.2
+      - name: Look for a built bash 3.2
         if: matrix.name == 'ubuntu bash 3.2'
+        id: bash32
+        uses: actions/cache@v4
+        with:
+          path: ~/bash-3.2
+          key: bash-3.2.57-${{ runner.os }}-${{ runner.arch }}-1
+      - name: Build bash 3.2
+        if: matrix.name == 'ubuntu bash 3.2' && steps.bash32.outputs.cache-hit != 'true'
         run: |
           cd "$RUNNER_TEMP"
           curl -fsSL --retry 5 --retry-all-errors -o bash.tar.gz https://ftp.gnu.org/gnu/bash/bash-3.2.57.tar.gz
           echo "3fa9daf85ebf35068f090ce51283ddeeb3c75eb5bc70b1a4a7cb05868bfe06a4  bash.tar.gz" | sha256sum -c
           tar xzf bash.tar.gz
           cd bash-3.2.57
-          # its C predates today's compilers
+          # its C predates today's compilers; its build helpers take their flags from CC, not CFLAGS
           ./configure --without-bash-malloc --disable-nls CC='gcc -std=gnu89 -w' CFLAGS=-O1 > configure.log
           make > make.log 2>&1 || { tail -n 40 make.log; exit 1; }
-          sudo install -m 755 bash "$(readlink -f /bin/bash)"
+          mkdir -p ~/bash-3.2
+          cp bash ~/bash-3.2/bash
+      # in place of Ubuntu's own, so that as on macOS there is no other bash to fall back on
+      - name: Install bash 3.2
+        if: matrix.name == 'ubuntu bash 3.2'
+        run: |
+          sudo install -m 755 ~/bash-3.2/bash "$(readlink -f /bin/bash)"
           bash -c 'echo "$BASH_VERSION"; [ "${BASH_VERSINFO[0]}" = 3 ]'
       - name: Install packages (macOS)
         if: runner.os == 'macOS'
