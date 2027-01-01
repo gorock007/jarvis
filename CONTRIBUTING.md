@@ -30,7 +30,11 @@ eval/models/                         model comparison harness (run.sh, blind.sh,
 the files you changed; `--changed` takes them from git, and adding `--list`
 shows the sections without running them. If you changed a shell script, run it
 again with `/bin/bash` (macOS's 3.2). CI runs every section on both, in parts
-on several runners (`--shard K/N`). A suite's first number in `eval/selftest.sh`
+on several runners (`--shard K/N`). On a pull request both run on Linux; macOS
+itself runs once the change is on `main`. For a change that could behave
+differently there (processes, `ps`, `sed`, `date`, terminals), run it before
+merging: `gh workflow run test.yml --ref <branch>`. If macOS fails on `main`,
+fix it before anything else is merged. A suite's first number in `eval/selftest.sh`
 decides its part: update it when the time CI prints beside the suite has moved a lot.
 
 ## Publishing a new version (maintainers)
@@ -46,9 +50,16 @@ v=1.2.0   # the new version
 sed -i '' -E "s/\"version\": \"[0-9.]+\"/\"version\": \"$v\"/" \
   .agent-marketplace.json plugins/jarvis/plugin.json plugins/jarvis/.claude-plugin/plugin.json
 git commit -am "publish jarvis@$v"
-git tag "jarvis@$v" && git push origin main "jarvis@$v"
+git push origin main
+# the only run on macOS: no tag until it has passed
+until run=$(gh run list --workflow test.yml --commit "$(git rev-parse HEAD)" --json databaseId --jq '.[0].databaseId') && [ -n "$run" ]; do sleep 5; done
+gh run watch "$run" --exit-status && git tag "jarvis@$v" && git push origin "jarvis@$v" &&
 gh release create "jarvis@$v" --notes-from-tag   # or -F notes.md from CHANGELOG.md
 ```
+
+GitHub sometimes never starts a macOS job and cancels it after 15 to 25
+minutes. Run it again with `gh run rerun "$run" --failed`, then go on from
+`gh run watch`.
 
 If this checkout runs Jarvis itself, refresh the repo root's `handoffs/bin/`
 from `plugins/jarvis/skills/setup/templates/handoffs/bin/` when releasing so
