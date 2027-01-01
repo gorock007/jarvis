@@ -266,6 +266,20 @@ if want "selftest --list and --filter"; then
       && [ "$(printf '%s' "$out" | sort -u)" = "$(printf '%s\n' "$out_list" | sort -u)" ] || missing="$missing $n"
   done
   [ -z "$missing" ]; check "--shard: every section is in exactly one shard, the lead handover tests shared by all${missing:+ (not of:$missing)}" $?
+  missing=   # a suite run a few groups at a time: each of its groups in one of its sections, never none
+  for f in $(grep '^suite .* --group ' "$here/selftest.sh" | sed -E 's/.*\(eval\/([^)]*)\).*/\1/' | sort -u); do
+    while IFS= read -r n; do
+      k=0
+      while IFS= read -r g; do case "$n" in *"$g"*) k=$((k + 1)) ;; esac; done <<EOT
+$(grep "^suite .*(eval/$f)" "$here/selftest.sh" | grep -oE "\-\-group '[^']+'" | sed "s/^--group '//; s/'\$//")
+EOT
+      [ $k = 1 ] || missing="$missing $f:$n"
+    done <<EOT
+$("$BASH" "$here/$f" --list)
+EOT
+  done
+  [ -z "$missing" ]; check "a suite listed by --group: each of its groups runs once${missing:+ (not:$missing)}" $?
+  missing=
   for f in 0/2 3/2 2 a/b ''; do "$BASH" "$here/selftest.sh" --list --shard "$f" >/dev/null 2>&1; [ $? = 2 ] || missing="$missing [$f]"; done
   [ -z "$missing" ]; check "--shard that isn't K/N exits 2${missing:+ (not:$missing)}" $?
   TMPDIR="$tmp/st-tmp" "$BASH" "$here/selftest.sh" --filter no-such-section >/dev/null 2>&1; [ $? = 2 ] && [ -z "$(ls -A "$tmp/st-tmp")" ]; check "--filter matching no section exits 2 before any work" $?
@@ -495,24 +509,23 @@ if want "brief template"; then
 fi
 
 # Child suites run up to SELFTEST_JOBS at once, the longest declared first so none is left
-# running alone at the end (re-sort when a suite's time changes much; `SELFTEST_JOBS=1` and
-# a timestamped log give each one's time). A free slot is refilled as soon as any child exits (bash 3.2 has
+# running alone at the end (re-sort when a suite's time changes much). A free slot is refilled as soon as any child exits (bash 3.2 has
 # no wait -n: a reaped child fails kill -0, and wait still returns its status); each child's
 # output is printed in declaration order once it and every one before it are done.
-child_names=(); child_scripts=(); child_stems=(); child_rcs=(); child_total=0; child_next=0; child_running=0
+child_names=(); child_scripts=(); child_stems=(); child_rcs=(); child_secs=(); child_total=0; child_next=0; child_running=0
 reap_children() {
   local i=$child_next rc
   while [ "$i" -lt "$child_total" ]; do
     if [ -n "${child_pids[$i]}" ] && ! kill -0 "${child_pids[$i]}" 2>/dev/null; then
       rc=0; wait "${child_pids[$i]}" || rc=$?
-      child_pids[$i]=; child_rcs[$i]=$rc; child_running=$((child_running - 1))
+      child_pids[$i]=; child_rcs[$i]=$rc; child_secs[$i]=$((SECONDS - ${child_secs[$i]})); child_running=$((child_running - 1))
     fi
     i=$((i + 1))
   done
 }
 print_child() {
   local i=$child_next rc=${child_rcs[$child_next]} n
-  echo "${child_names[$i]}"
+  echo "${child_names[$i]} [${child_secs[$i]}s]"
   if [ "${child_scripts[$i]%.py}" != "${child_scripts[$i]}" ]; then  # a python unittest suite: its own summary
     tail -n 3 "$tmp/${child_stems[$i]}.out" | sed 's/^/  /'
     [ "$rc" = 0 ] && grep -Eqx 'OK( \(skipped=[0-9]+\))?' "$tmp/${child_stems[$i]}.out"; check "python3 -I -B eval/${child_scripts[$i]} passes" $?
@@ -540,7 +553,7 @@ export GROUP_JOBS=1   # eval/groups.sh: whole suites run side by side here, so e
 # Under --shard each suite goes to the shard with the least to do so far, the same way in all of
 # them: what runs where depends only on this list, never on a --filter.
 # The last one starts with the sections above and below and what CI runs beside it.
-loads=(); i=1; shard_extra=130
+loads=(); i=1; shard_extra=150
 while [ "$i" -le "$shards" ]; do loads[$i]=0; i=$((i + 1)); done
 loads[$shards]=$shard_extra
 place() { # $1 = its seconds: is it this shard's?
@@ -567,48 +580,53 @@ suite() { # <its seconds, one at a time> <section name> <script> <stem> [<the sc
   else
     ( exec "$@" ) > "$tmp/$stem.out" 2>&1 &
   fi
-  child_pids[$child_total]=$!
+  child_pids[$child_total]=$!; child_secs[$child_total]=$SECONDS
   child_total=$((child_total + 1)); child_running=$((child_running + 1))
   children_until $((jobs - 1))
 }
-# The first number: its seconds when nothing else runs, for the order and the shards.
+# The first number: its seconds on CI's macOS runner (each section's time is in the log), for
+# the order and the shards. A python suite's is its time there by the CPUs it keeps busy.
 # The python suites run their own tests side by side (eval/partest.py), so each has the machine
 # to itself, first: a process per CPU, or SELFTEST_JOBS when it is given.
 export PARTEST_JOBS="${SELFTEST_JOBS:-}"
 suite_alone() { suite "$@"; children_until 0; }
 # the longest by far: each shard runs its share of the tests, so it weighs the same on all
 everywhere=1
-suite_alone 460 "lead handover state and quota policy (eval/lead_handover_test.py)" lead_handover_test.py lead_handover ${shard:+--shard "$shard/$shards"}
+suite_alone 585 "lead handover state and quota policy (eval/lead_handover_test.py)" lead_handover_test.py lead_handover ${shard:+--shard "$shard/$shards"}
 everywhere=
-suite_alone 50 "core_py (eval/core_py_test.py)" core_py_test.py core_py
-suite_alone 35 "PR polling (eval/pr_watch_test.py)" pr_watch_test.py pr_watch
-suite_alone 5 "machine load and selftest tmux (eval/machine_test.py)" machine_test.py machine
-suite_alone 4 "landing a pull request (eval/pr_land_test.py)" pr_land_test.py pr_land
-suite_alone 4 "running tests side by side (eval/partest_test.py)" partest_test.py partest
-suite 185 "headless host (eval/headlesstest.sh)" headlesstest.sh headless
-suite 175 "worker budgets (eval/budgettest.sh)" budgettest.sh budget
-suite 160 "bin/jarvis git-ignored handoffs, agy and non-Claude leads (eval/selftest-leads.sh)" selftest-leads.sh leads
-suite 130 "installer (eval/installtest.sh)" installtest.sh install
-suite 105 "claude caps and band (eval/captest.sh)" captest.sh cap
-suite 85 "bin/jarvis leftovers, lifecycle and doctor (eval/selftest-reap.sh)" selftest-reap.sh reap
-suite 85 "bin/jarvis (throwaway repo, fake superset) (eval/selftest-core.sh)" selftest-core.sh core
-suite 85 "bin/jarvis watch fast paths (eval/selftest-fastpath.sh)" selftest-fastpath.sh fastpath
-suite 65 "merge --verify (eval/verifytest.sh)" verifytest.sh verify
-suite 60 "telemetry ledger and producers (eval/telemetrytest.sh)" telemetrytest.sh telemetry
-suite 5 "provider report from a view of the ledgers (eval/provider_view_test.py)" provider_view_test.py provider_view
-suite 55 "fable gate (eval/fabletest.sh)" fabletest.sh fable
-suite 35 "vision capture and Bash guard (eval/visiontest.sh)" visiontest.sh vision
-suite 35 "spawn overlap (eval/selftest-overlap.sh)" selftest-overlap.sh overlap
-suite 30 "bin/jarvis hook events (eval/selftest-events.sh)" selftest-events.sh events
-suite 30 "watch wake delivery (eval/waketest.sh)" waketest.sh wake
-suite 20 "tmux host (eval/selftest-tmux.sh)" selftest-tmux.sh tmux
-suite 15 "jarvis models (fake CLIs) (eval/selftest-models.sh)" selftest-models.sh models
+suite_alone 51 "core_py (eval/core_py_test.py)" core_py_test.py core_py
+suite_alone 45 "PR polling (eval/pr_watch_test.py)" pr_watch_test.py pr_watch
+suite_alone 9 "machine load and selftest tmux (eval/machine_test.py)" machine_test.py machine
+suite_alone 3 "landing a pull request (eval/pr_land_test.py)" pr_land_test.py pr_land
+suite_alone 5 "running tests side by side (eval/partest_test.py)" partest_test.py partest
+suite 172 "installer (eval/installtest.sh)" installtest.sh install
+suite 170 "worker budgets: in terminals (eval/budgettest.sh)" budgettest.sh budget_terminals --group 'workers in terminals'
+suite 125 "claude caps and band (eval/captest.sh)" captest.sh cap
+suite 120 "headless host: one checkout's runs (eval/headlesstest.sh)" headlesstest.sh headless_runs --group 'HL02'
+suite 120 "headless host: the rest (eval/headlesstest.sh)" headlesstest.sh headless_rest --group 'HL01' --group 'HL07' --group 'HL11' --group 'HL12'
+suite 115 "bin/jarvis leftovers, lifecycle and doctor (eval/selftest-reap.sh)" selftest-reap.sh reap
+suite 107 "bin/jarvis (throwaway repo, fake superset) (eval/selftest-core.sh)" selftest-core.sh core
+suite 82 "fable gate (eval/fabletest.sh)" fabletest.sh fable
+suite 80 "bin/jarvis git-ignored handoffs, agy and non-Claude leads: agy (eval/selftest-leads.sh)" selftest-leads.sh leads_agy --group 'git-ignored' --group 'agy workers' --group 'Jarvis on agy'
+suite 78 "vision capture and Bash guard (eval/visiontest.sh)" visiontest.sh vision
+suite 75 "merge --verify (eval/verifytest.sh)" verifytest.sh verify
+suite 74 "bin/jarvis git-ignored handoffs, agy and non-Claude leads: managed (eval/selftest-leads.sh)" selftest-leads.sh leads_managed --group 'managed leads'
+suite 72 "bin/jarvis git-ignored handoffs, agy and non-Claude leads: codex and opencode (eval/selftest-leads.sh)" selftest-leads.sh leads_codex --group 'codex and opencode'
+suite 70 "telemetry ledger and producers (eval/telemetrytest.sh)" telemetrytest.sh telemetry
+suite 61 "bin/jarvis watch fast paths (eval/selftest-fastpath.sh)" selftest-fastpath.sh fastpath
+suite 48 "spawn overlap (eval/selftest-overlap.sh)" selftest-overlap.sh overlap
+suite 48 "tmux host (eval/selftest-tmux.sh)" selftest-tmux.sh tmux
+suite 40 "bin/jarvis hook events (eval/selftest-events.sh)" selftest-events.sh events
+suite 34 "watch wake delivery (eval/waketest.sh)" waketest.sh wake
+suite 30 "worker budgets: headless (eval/budgettest.sh)" budgettest.sh budget_headless --group 'headless workers'
+suite 21 "jarvis models (fake CLIs) (eval/selftest-models.sh)" selftest-models.sh models
+suite 16 "bin/jarvis team mode (eval/selftest-team.sh)" selftest-team.sh team
+suite 16 "rex host (fake rex) (eval/selftest-rex.sh)" selftest-rex.sh rex
+suite 13 "jarvis usage (eval/usagetest.sh)" usagetest.sh usage
 suite 10 "jarvis lock (eval/locktest.sh)" locktest.sh lock
-suite 10 "what the shell suites share (eval/groupstest.sh)" groupstest.sh groups
-suite 10 "bin/jarvis team mode (eval/selftest-team.sh)" selftest-team.sh team
-suite 5 "rex host (fake rex) (eval/selftest-rex.sh)" selftest-rex.sh rex
-suite 5 "jarvis usage (eval/usagetest.sh)" usagetest.sh usage
-suite 5 "ultron host (eval/selftest-ultron.sh)" selftest-ultron.sh ultron  # needs ultron for the live part
+suite 6 "what the shell suites share (eval/groupstest.sh)" groupstest.sh groups
+suite 6 "ultron host (eval/selftest-ultron.sh)" selftest-ultron.sh ultron  # needs ultron for the live part
+suite 2 "provider report from a view of the ledgers (eval/provider_view_test.py)" provider_view_test.py provider_view
 children_until 0
 
 # Keep setup's no-prompt surface equal to the security-reviewed command set.

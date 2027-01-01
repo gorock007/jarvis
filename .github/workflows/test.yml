@@ -99,18 +99,17 @@ jobs:
           SELFTEST_JOBS=$(getconf _NPROCESSORS_ONLN); export SELFTEST_JOBS
           echo "SELFTEST_JOBS=$SELFTEST_JOBS"
           ${{ runner.os == 'macOS' && '/bin/bash' || 'bash' }} eval/selftest.sh --shard ${{ matrix.shard }}
-      # what eval/selftest.sh doesn't run, side by side, on the last shard: it gives that one less
-      # (shard_extra). Not a job of its own, since a macOS runner is slow to get
-      - name: lessons, models and headless helper tests
+      # what eval/selftest.sh doesn't run, on the last shard: it gives that one less (shard_extra).
+      # Not a job of its own, since a macOS runner is slow to get
+      - name: headless helper test
+        if: ${{ !cancelled() && (matrix.shard == '5/5' || matrix.shard == '3/3') }}
+        run: python3 -I -B eval/headless_py_test.py
+      - name: lessons and models tests
         if: ${{ !cancelled() && (matrix.shard == '5/5' || matrix.shard == '3/3') }}
         run: |
-          log=$(mktemp -d)
-          eval/lessons/test.sh > "$log/lessons" 2>&1 & lessons=$!
-          eval/models/test.sh > "$log/models" 2>&1 & models=$!
-          python3 -I -B eval/headless_py_test.py > "$log/headless" 2>&1 & headless=$!
-          failed=
-          wait "$lessons" || failed="$failed lessons"
-          wait "$models" || failed="$failed models"
-          wait "$headless" || failed="$failed headless"
-          for t in lessons models headless; do echo "== $t"; cat "$log/$t"; done
-          [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
+          eval/lessons/test.sh > "$RUNNER_TEMP/lessons" 2>&1 & lessons=$!
+          rc=0
+          eval/models/test.sh || rc=1
+          wait "$lessons" || rc=1
+          cat "$RUNNER_TEMP/lessons"
+          exit "$rc"

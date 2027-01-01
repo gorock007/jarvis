@@ -29,7 +29,9 @@ eval/models/                         model comparison harness (run.sh, blind.sh,
 `eval/selftest.sh --for <path>` (repeatable) runs only the sections that cover
 the files you changed; `--changed` takes them from git, and adding `--list`
 shows the sections without running them. If you changed a shell script, run it
-again with `/bin/bash` (macOS's 3.2). CI runs every section on both.
+again with `/bin/bash` (macOS's 3.2). CI runs every section on both, in parts
+on several runners (`--shard K/N`). A suite's first number in `eval/selftest.sh`
+decides its part: update it when the time CI prints beside the suite has moved a lot.
 
 ## Publishing a new version (maintainers)
 
