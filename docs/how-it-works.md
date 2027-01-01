@@ -13,7 +13,7 @@
 | ❓ **Grouped questions** | Workers never wait for you. They write their questions into a handoff file, and Jarvis collects them into one numbered message for you. |
 | ✅ **Review and commit** | Jarvis checks each handoff against `git status`, reads the diff, and runs your checks. Then it commits only the listed files, one commit per task. |
 | 📒 **Memory in your repo** | `handoffs/OPEN.md` lists what's running, what's blocked, and what's next, so `/clear` and new sessions don't lose anything. |
-| 💸 **Cost controls that are enforced** | Routine steps are one command each (`jarvis status`, `spawn`, `merge`). A free watcher wakes Jarvis when work lands and clears it after a long idle, instead of paying to reload its whole context. Subagents run on `sonnet`, and a security review runs once per merge. |
+| 💸 **Cost controls that are enforced** | Routine steps are one command each (`jarvis status`, `spawn`, `merge`). A free watcher wakes Jarvis when work lands and clears it after a long idle, instead of paying to reload its whole context. Subagents run on `sonnet`, and with Claude Code as Jarvis, a security review runs once per push of merged work. |
 
 The plugin has two skills:
 
@@ -122,7 +122,7 @@ Two rules keep the shared checkout safe:
 | `handoffs/briefs/` | Briefs Jarvis writes, plus `TEMPLATE.md` |
 | `handoffs/merged/` | Reviewed handoffs, committed together with the work they describe |
 | `handoffs/bin/jev.sh` | Optional Jev helper. Does nothing without a `TYPESAFE_API_KEY`. Its log, `handoffs/.jev/`, is git-ignored. |
-| `.claude/settings.json` | Subagents on `sonnet`; security-guidance's per-stop review off, its commit review on; the idle guard, the Fable guard and the statusline tap; plugins this repo doesn't use switched off; Jarvis's read-only commands (band, sessions, read …) allowed without a prompt; anything that starts, sends, merges or runs a command still asks. Merged into any settings you already have. |
+| `.claude/settings.json` | Subagents on `sonnet`; security-guidance's per-stop review off, its commit and push reviews on; the idle guard, the Fable guard and the statusline tap; plugins this repo doesn't use switched off; Jarvis's read-only commands (band, sessions, read …) allowed without a prompt; anything that starts, sends, merges or runs a command still asks. Merged into any settings you already have. |
 | `.claude/agents/scout.md` | Read-only explorer subagent pinned to `sonnet`. Answers in under 300 words. |
 | `.claude/agents/diff-reviewer.md` | Read-only diff reviewer subagent pinned to `sonnet` |
 
@@ -135,8 +135,9 @@ After setup, **your repo's `handoffs/JARVIS.md` takes priority over the
 skill**. Edit it to change what only Jarvis may do, how you verify work,
 shared files, and any routing rule. Edit `handoffs/jarvis.conf` to change
 the Claude caps, the band thresholds, the worker budgets, the idle limit,
-and whether merges push (`JARVIS_PUSH`). Two more keys tune the watcher and
-the idle guard: `JARVIS_WATCH_SEC` (how often it looks) and
+and whether merges push (`JARVIS_PUSH`; with the security-guidance plugin on,
+a Claude Code Jarvis is told to run the push itself, so that it gets reviewed).
+Two more keys tune the watcher and the idle guard: `JARVIS_WATCH_SEC` (how often it looks) and
 `JARVIS_GUARD_TOKENS` (how much context the guard ignores). Your checks live in `CLAUDE.md`.
 
 Workers follow `AGENTS.md`. Add project-specific rules there, such as

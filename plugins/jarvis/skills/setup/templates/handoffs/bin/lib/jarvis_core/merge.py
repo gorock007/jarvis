@@ -2,6 +2,7 @@
 path). Its brief's runs are closed by runs.py; what the worker left running is still bash's,
 over the bridge (_bridge merge-leftovers)."""
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -357,6 +358,29 @@ def _vision_emit(ctx, ho, dest, status, outcome, reason, title, brief, files, co
         _vision_warn(e.strerror if isinstance(e, OSError) and e.strerror else type(e).__name__)
 
 
+def _lead_pushes(ctx):
+    """Whether the push is left to the Claude Code session that runs this merge. Its security-guidance plugin
+    reviews what a `git push` command of the session's own sends, and never sees one jarvis runs: the merge's
+    commit would reach the remote with no review. So: inside Claude Code, with that plugin on (the last of
+    the user's, the project's and the local settings that names it wins) and its review not switched off."""
+    env = os.environ
+    if not env.get("CLAUDECODE"):
+        return False
+    if (env.get("SECURITY_GUIDANCE_DISABLE") == "1" or env.get("SG_PUSH_SWEEP", "").strip().lower() in ("0", "off")
+            or "0" in [env.get(k) for k in ("ENABLE_SECURITY_REMINDER", "ENABLE_CODE_SECURITY_REVIEW", "ENABLE_COMMIT_REVIEW")]):
+        return False
+    on = {}
+    for p in (os.path.join(ctx.claude_dir, "settings.json"), os.path.join(ctx.root, ".claude/settings.json"),
+              os.path.join(ctx.root, ".claude/settings.local.json")):
+        try:
+            with open(p, encoding="utf-8") as f:
+                plugins = json.load(f).get("enabledPlugins")
+            on.update((k, v) for k, v in plugins.items() if k.startswith("security-guidance@"))
+        except (OSError, ValueError, AttributeError):  # missing, not JSON, or not the shape Claude Code writes
+            continue
+    return any(v is True for v in on.values())
+
+
 def _commit(ctx, o, ho, status, brief, agent, files, bad, push):
     """The merge itself: commit, push, close the brief's runs, outcome, leftovers."""
     root, cfg = ctx.root, ctx.config
@@ -420,7 +444,7 @@ def _commit(ctx, o, ho, status, brief, agent, files, bad, push):
         sys.stderr.write("mv: %s → %s: %s\n" % (ho, dest, e.strerror or e))
 
     again = ". The handoff has moved to %s: once that is fixed, merge it from there: %s/bin/jarvis merge %s" % (dest, H, dest)
-    sha = title = ""
+    sha = title = by_hand = ""
     if paths:
         if skipped:
             _say("merge: not committed (git-ignored):" + skipped_s)
@@ -449,6 +473,9 @@ def _commit(ctx, o, ho, status, brief, agent, files, bad, push):
         if push == "1":
             if not has_remote:
                 line += " · not pushed (no remote)"
+            elif _lead_pushes(ctx):
+                by_hand = "git push -u origin HEAD" if ctx.team_role == "contributor" else "git push"
+                line += " · NOT PUSHED YET"
             elif ctx.team_role == "contributor":
                 if gitio.push(root, contributor=True):
                     line += " · pushed " + gitio.current_branch(root)
@@ -505,6 +532,9 @@ def _commit(ctx, o, ho, status, brief, agent, files, bad, push):
     _say("%s · %s updated %s" % (line, name, "in the same commit" if paths else "without a commit"))
     if note:
         _say(note)
+    if by_hand:
+        _say("→ now run this yourself, as a command of its own: %s\n  (the security review covers what your own push "
+             "sends, and can't see one jarvis makes; after a batch of merges, one push is enough)" % by_hand)
     if brief and os.path.isfile(at(brief)):
         sys.stdout.flush()
         sys.stderr.flush()

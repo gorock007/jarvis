@@ -138,7 +138,7 @@ behind it, not just advice:
 | --- | --- |
 | 18 turns (2%) that reloaded an idle coordinator's whole context cost 31% of its spend | `jarvis watch` clears Jarvis after a long idle before waking it, and a prompt guard stops your first message after one |
 | Routine check-ins were 46% of coordinator spend, at ~$0.25 each | `jarvis status`, `spawn` and `merge` turn many turns into one call |
-| A security-review hook ran after every stop of every worker: 116 runs, $71 | Per-stop review off, one review per merge commit, on Sonnet |
+| A security-review hook ran after every stop of every worker: 116 runs, $71 | Per-stop review off, one review per push of merged work, on Sonnet |
 | Built-in subagents inherited Opus and Fable: $59 | `CLAUDE_CODE_SUBAGENT_MODEL=sonnet` in the repo's settings |
 | Workers carried whole jobs to 350–420k context | One brief per phase, a shorter `CLAUDE.md`, unused plugins off |
 | 11 sessions at once used up the 5-hour window in 2.5 hours | Opt-in caps on Claude sessions, and a band that watches the burn rate |

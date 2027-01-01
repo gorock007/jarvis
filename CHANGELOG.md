@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **A Claude Code Jarvis's merges get their security review again:** the security-guidance plugin reviews a `git commit` or `git push` that Claude Code runs itself, and can't see the ones `jarvis merge` makes, so merged work reached the remote with no review. With that plugin on, `jarvis merge` in Claude Code now commits and closes the worker as before, and ends with the `git push` for Jarvis to run as a command of its own; that push is reviewed. One push after a batch of merges is enough. Without the plugin, with its review switched off, or with Jarvis on agy, Codex or OpenCode (which have no such review), merges push as before.
+
 ## 2.0.1 — 2026-12-28
 
 Less CPU and memory for the same work. Nothing to change by hand.

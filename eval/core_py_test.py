@@ -1338,6 +1338,62 @@ class MergeBinTest(Temp):
         with open(os.path.join(r, "handoffs/.jarvis/audit.log")) as fh:
             self.assertRegex(fh.read(), r"merge-outcome run=- brief=- outcome=clean reason=- result=%s\n" % sha)
 
+    def test_claude_code_runs_the_push_itself(self):
+        """security-guidance reviews a push Claude Code runs, never one jarvis makes: the merge names it instead."""
+        r, hint = self.repo, "→ now run this yourself, as a command of its own: "
+        git(r, "init", "-q", "--bare", self.path("origin.git"))
+        git(r, "remote", "add", "origin", self.path("origin.git"))
+        git(r, "push", "-q", "-u", "origin", "HEAD")
+        user, project, local = self.path("cc/settings.json"), os.path.join(r, ".claude/settings.json"), os.path.join(r, ".claude/settings.local.json")
+        team = os.path.join(r, "handoffs/jarvis.local.conf")
+        on, off = ('{"enabledPlugins": {"security-guidance@m": %s}}' % v for v in ("true", "false"))
+        claude = {"CLAUDECODE": "1"}
+        cases = [  # env, merge options, the settings files' text, the git push it leaves (None: it pushed)
+            (claude, [], {user: on}, "git push"),
+            (claude, [], {project: on}, "git push"),
+            (claude, [], {user: on, project: off}, None),
+            (claude, [], {user: on, project: off, local: on}, "git push"),
+            (claude, [], {user: "not json", project: on}, "git push"),
+            (claude, [], {user: '{"enabledPlugins": {"other@m": true}}'}, None),
+            (claude, [], {user: '[]'}, None),
+            (claude, [], {}, None),
+            ({}, [], {user: on}, None),
+            (dict(claude, ENABLE_COMMIT_REVIEW="0"), [], {user: on}, None),
+            (dict(claude, ENABLE_STOP_REVIEW="0"), [], {user: on}, "git push"),
+            (dict(claude, SG_PUSH_SWEEP="off"), [], {user: on}, None),
+            (claude, [], {user: on, team: "JARVIS_ROLE=contributor\nJARVIS_OWNER=ana\n"}, "git push -u origin HEAD"),
+            (claude, ["--no-push"], {user: on}, ""),
+        ]
+        git(r, "switch", "-q", "-c", "topic")
+        git(r, "push", "-q", "-u", "origin", "HEAD")
+        for i, (env, opts, settings, want) in enumerate(cases):
+            with self.subTest(env=env, opts=opts, settings=settings):
+                for p in (user, project, local, team):
+                    if os.path.exists(p):
+                        os.remove(p)
+                for p, text in settings.items():
+                    os.makedirs(os.path.dirname(p), exist_ok=True)
+                    write(p, text)
+                write(os.path.join(r, "a%d.txt" % i))
+                before = git(r, "rev-parse", "origin/topic")
+                rc, out, e = self.jarvis("merge", self.handoff("hp%d.md" % i, ["a%d.txt" % i]), *opts, **env)
+                self.assertEqual(rc, 0, out + e)
+                head, pushed = git(r, "rev-parse", "HEAD"), git(self.path("origin.git"), "rev-parse", "topic")
+                if want is None:
+                    self.assertIn(" · pushed", out)
+                    self.assertNotIn(hint, out)
+                    self.assertEqual(pushed, head)
+                    continue
+                self.assertEqual(pushed, before)
+                self.assertNotEqual(pushed, head)
+                if want:
+                    self.assertIn(" · NOT PUSHED YET · ", out)
+                    self.assertIn(hint + want + "\n", out)
+                else:
+                    self.assertIn(" · not pushed · ", out)
+                    self.assertNotIn(hint, out)
+                git(r, "push", "-q")
+
     def test_git_mv_then_a_new_file_at_the_old_path(self):
         r = self.repo
         git(r, "mv", "old.txt", "new.txt")
