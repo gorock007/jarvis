@@ -18,7 +18,10 @@
 #           A brief that honestly sits between two tiers may carry
 #           "accept": ["light"] next to its "tier" in labels.json.
 set -u
-dirs=("$@")
+dirs=()
+for d in "$@"; do   # absolute: this script runs in eval/
+  dirs+=("$(cd "$d" 2>/dev/null && pwd)") || { echo "run.sh: no folder $d" >&2; exit 2; }
+done
 here=$(cd "$(dirname "$0")" && pwd)
 jev="$here/../plugins/jarvis/skills/setup/templates/handoffs/bin/jev.sh"
 labels="$here/labels.json"
@@ -68,7 +71,7 @@ jq -rs --slurpfile L "$labels" --argjson floor "${JEV_CONFIDENCE_FLOOR:-0.6}" '
     (("media_asset", "computer_use", "security", "touches_secrets") as $k
      | ({media_asset: "media"}[$k] // $k) as $lk
      | "  \($k): \(pct($b | map(select((.route[$k] >= 0.5) == (.want[$lk] // false))) | length; $b | length))"),
-    "  mean \($b | map(.seconds) | add / ([length, 1] | max) * 1000 | round) ms · \($b | map(.input_tokens) | add / ([length, 1] | max) | round) input tokens per brief",
+    "  mean \($b | map(.seconds) | (add // 0) / ([length, 1] | max) * 1000 | round) ms · \($b | map(.input_tokens) | (add // 0) / ([length, 1] | max) | round) input tokens per brief",
     "",
     "== Terminal triage — \($t | length) of \($lab.terminals | length) terminals answered",
     "  state exact: \(pct($t | map(select(.state == .want.state)) | length; $t | length))",
@@ -77,11 +80,10 @@ jq -rs --slurpfile L "$labels" --argjson floor "${JEV_CONFIDENCE_FLOOR:-0.6}" '
     ($t | map(select(.want.state != "working" and .state == "working" and .confidence >= $floor)) as $missed
      | "  GATE missed non-working (hidden from Jarvis): \($missed | length)"
        + (if ($missed | length) > 0 then "   " + ($missed | map("\(.terminal) \(.confidence * 100 | round / 100)") | join(" · ")) else "" end)),
-    "  GATE lines kept out of context: \(pct(($t | map(.lines_read) | add) - ($t | map(.lines_shown) | add); $t | map(.lines_read) | add))  (need ≥60%)"
+    "  GATE lines kept out of context: \(pct(($t | map(.lines_read) | add // 0) - ($t | map(.lines_shown) | add // 0); $t | map(.lines_read) | add // 0))  (need ≥60%)"
 ' "$JEV_LOG_DIR/log.jsonl"
 
 for d in ${dirs[@]+"${dirs[@]}"}; do
-  [ -d "$d" ] || continue
   export JEV_LOG_DIR="$out/real"
   for f in "$d"/*.md; do
     case "$f" in */TEMPLATE.md) continue ;; esac

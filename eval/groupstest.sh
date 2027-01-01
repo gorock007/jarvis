@@ -42,6 +42,9 @@ echo "groups.sh"
 out=$(GROUP_JOBS=3 toy); rc=$?
 [ $rc = 0 ] && [ "$(printf '%s\n' "$out" | grep -E '^  ok    [abc]$' | tr -d ' \n')" = okaokbokc ] && [ "$(npids)" = 3 ]; check "side by side: a process each, the output in the written order" $?
 printf '%s\n' "$out" | tail -n 1 | grep -q '^toy: all passed ('; [ $? = 0 ] && [ "$(printf '%s\n' "$out" | grep -c '^toy: ')" = 1 ]; check "…one verdict, on the last line" $?
+kill() { [ "$1" = -0 ] || echo "$*" >> "$KILL_LOG"; builtin kill "$@"; }
+out=$(export KILL_LOG="$tmp/kills" GROUP_JOBS=3; export -f kill; toy); rc=$?; unset -f kill
+[ $rc = 0 ] && [ "$(npids)" = 3 ] && [ ! -e "$tmp/kills" ]; check "…and a child that has ended is never signalled" $?
 out=$(GROUP_JOBS=1 toy); rc=$?
 [ $rc = 0 ] && [ "$(npids)" = 1 ] && [ "$(printf '%s\n' "$out" | grep -c '^  ok ')" = 4 ] && [ "$(printf '%s\n' "$out" | tail -n 1)" = "toy: all passed" ]; check "GROUP_JOBS=1: every group in one process" $?
 out=$(toy --group SECOND); rc=$?

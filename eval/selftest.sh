@@ -63,7 +63,8 @@ sections_for() {
   case "$f" in
     site/*|docs/*|handoffs/*|README.md|CHANGELOG.md|CONTRIBUTING.md|LICENSE|AGENTS.md|CLAUDE.md|.gitignore|.github/*) ;;
     eval/selftest.sh|eval/selftest-lib.sh|eval/partest.py|eval/headless_fakes.py|eval/hook-payloads/*) echo ALL ;;
-    eval/briefs/*|eval/terminals/*) printf '%s\n' fail-open 'request shape' masking ;;
+    eval/briefs/*) printf '%s\n' fail-open 'request shape' masking ;;
+    eval/terminals/*) printf '%s\n' fail-open 'request shape' 'API call' eval/selftest-fastpath.sh eval/selftest-events.sh eval/core_py_test.py ;;
     # run by hand or by CI, never from here
     eval/headless_py_test.py|eval/lessons/*|eval/models/*|eval/jarvis-model/*|eval/labels.json|eval/run.sh|eval/phase3-measure.sh|eval/vision-e2e.sh) ;;
     eval/groups.sh) echo ALL ;;
@@ -76,7 +77,6 @@ sections_for() {
     "$t"/handoffs/bin/jarvis-lessons.py|"$t"/handoffs/bin/lessons-prompt.txt) echo eval/selftest-core.sh ;;
     "$t"/handoffs/bin/jev.sh) printf '%s\n' fail-open 'request shape' 'API call' masking eval/selftest-core.sh ;;
     "$t"/handoffs/bin/lib/host-rex.sh) echo eval/selftest-rex.sh ;;
-    "$t"/handoffs/bin/lib/host-tmux.sh) echo eval/selftest-tmux.sh ;;
     "$t"/handoffs/bin/lib/host-ultron.sh) echo eval/selftest-ultron.sh ;;
     "$t"/handoffs/bin/lib/jarvis_core/pr_watch.py) printf '%s\n' eval/pr_watch_test.py eval/pr_land_test.py eval/core_py_test.py ;;
     "$t"/handoffs/bin/lib/jarvis_core/pr_land.py) echo eval/pr_land_test.py ;;
@@ -97,6 +97,9 @@ sections_for() {
       only_suites selftest-events.sh selftest-core.sh fabletest.sh headlesstest.sh lead_handover_test.py selftest-leads.sh selftest-rex.sh selftest-team.sh telemetrytest.sh selftest-tmux.sh ;;
     "$t"/handoffs/bin/lib/spawn.sh)
       only_suites core_py_test.py budgettest.sh captest.sh headlesstest.sh telemetrytest.sh selftest-core.sh fabletest.sh selftest-overlap.sh selftest-tmux.sh selftest-leads.sh selftest-reap.sh selftest-rex.sh selftest-team.sh ;;
+    # the other hosts, spawn and the leads quote and launch with its functions
+    "$t"/handoffs/bin/lib/host-tmux.sh)
+      only_suites selftest-tmux.sh selftest-rex.sh selftest-leads.sh lead_handover_test.py core_py_test.py budgettest.sh captest.sh headlesstest.sh telemetrytest.sh selftest-core.sh fabletest.sh selftest-overlap.sh selftest-reap.sh selftest-team.sh visiontest.sh ;;
     "$t"/handoffs/bin/lib/lock.sh)
       only_suites locktest.sh verifytest.sh selftest-reap.sh selftest-overlap.sh fabletest.sh headlesstest.sh selftest-rex.sh budgettest.sh captest.sh selftest-core.sh selftest-leads.sh selftest-team.sh telemetrytest.sh selftest-tmux.sh ;;
     "$t"/handoffs/bin/lib/merge.sh)
@@ -261,6 +264,12 @@ if want "selftest --list and --filter"; then
   out=$(st_for --for "$st_bin/lib/spawn.sh")
   printf '%s\n' "$out" | grep -q 'eval/captest.sh' && printf '%s\n' "$out" | grep -q '^launch URL' && ! printf '%s\n' "$out" | grep -q 'eval/installtest.sh'; check "--for a shared file few suites run picks those and the short sections" $?
   [ "$(st_for --for "$st_bin/lib/core.sh")" = "$out_list" ] && [ "$(st_for --for "$st_bin/jarvis-usage.py" --for no/such/file)" = "$out_list" ]; check "--for shared code, or a path it can't place, picks every section" $?
+  out=$(st_for --for "$(cd "$here/.." && ls eval/terminals/41-*.txt)"); missing=
+  for f in $(grep -lE '/terminals/|^def capture\(' "$here"/*test.sh "$here"/selftest-*.sh "$here"/*_test.py); do
+    printf '%s\n' "$out_list" | grep -qF "(eval/${f##*/})" || continue
+    printf '%s\n' "$out" | grep -qF "(eval/${f##*/})" || missing="$missing ${f##*/}"
+  done
+  [ -n "$out" ] && [ -z "$missing" ]; check "--for a terminal fixture picks every suite that reads them${missing:+ (missing:$missing)}" $?
   [ -z "$(st_for --for site/index.html --for README.md)" ]; check "--for files no section reads picks none" $?
   missing=
   for f in $(sed -n '/^sections_for() {/,/^}/p' "$here/selftest.sh" | sed -nE 's/^[^)]*\) (echo|printf) (.*);;$/\2/p' | grep -oE 'eval/[A-Za-z0-9_.-]+'); do

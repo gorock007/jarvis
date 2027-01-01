@@ -97,6 +97,7 @@ run_cell() {
   cp -R "$snap/handoffs" . && [ ! -d "$snap/.claude" ] || cp -R "$snap/.claude" .
   sed -e 's/{{MAX_CLAUDE}}/3/' -e 's/{{AMBER}}/50/' -e 's/{{RED}}/75/' "$snap/handoffs/jarvis.conf" > handoffs/jarvis.conf
   {
+    echo "JARVIS_HOST=tmux"   # or a run from inside Rex, Ultron or Superset would open its workers there
     echo "JARVIS_PUSH=0"
     echo "JARVIS_WATCH_SEC=$WATCH_SEC"
     echo "JARVIS_STALL_MIN=$STALL_MIN"
@@ -233,17 +234,24 @@ fails=0
 echo
 echo "LATENCY: seconds from the worker writing its handoff to Jarvis's pane showing the wake (min / median / max)"
 printf '%-28s %-7s %-5s %-22s %-16s %s\n' "watcher config" events runs "seconds" "ticks (median)" "within one tick"
+missed=
 for batch in 0 "$WATCH_SEC"; do
   for e in on off; do
-    vals=""; ok=0; nrun=0
+    vals=""; ok=0; nrun=0; met=0
     for f in $(rows a "$e" "$batch"); do
       nrun=$((nrun + 1)); l=$(field "$f" latency_ms)
-      [ -n "$l" ] && vals="$vals $l" && [ "$l" -le $(( WATCH_SEC * 1000 + SLACK_MS )) ] && ok=$((ok + 1))
+      [ -n "$l" ] || continue
+      vals="$vals $l"
+      [ "$l" -gt $(( WATCH_SEC * 1000 + SLACK_MS )) ] || ok=$((ok + 1))
+      [ "$l" -gt $(( (WATCH_SEC + batch) * 1000 + SLACK_MS )) ] || met=$((met + 1))   # the target: one tick plus the batch window
     done
+    [ "$met" = "$nrun" ] || { fails=$((fails + 1)); missed="${missed}JARVIS_BATCH_SEC=$batch, events $e: $((nrun - met)) of $nrun runs woke Jarvis later than one tick plus the batch window, or never
+"; }
     med=$(printf '%s\n' $vals | sort -n | awk 'NF {v[++n]=$1} END {if (n) printf "%.2f", v[int((n+1)/2)]/('"$WATCH_SEC"'*1000)}')
     printf '%-28s %-7s %-5s %-22s %-16s %s\n' "JARVIS_BATCH_SEC=$batch" "$e" "$nrun" "$(printf '%s\n' $vals | stat_ms)" "${med:--}" "$ok/$nrun"
   done
 done
+printf '%s' "$missed"
 for f in "$res"/*; do
   case "$f" in *.screen) continue ;; esac
   [ "$(field "$f" scen)" = real ] || continue

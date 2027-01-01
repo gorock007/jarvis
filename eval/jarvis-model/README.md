@@ -25,9 +25,11 @@ guide and answers `{tier, agent, model, effort, reason}`. Scoring:
 - tier exact, or in the label's `accept` set
 - **too low**, the costly miss: a failed worker and a respawn
 - too high, which only costs tokens
-- agent rules: media and computer-use work goes to Codex `gpt-6-astra`,
-  security work to `gpt-5.6-sol`, and OpenCode only for light or trivial work
-  with no real secrets
+- agent rules: top-tier, media and computer-use work goes to Codex Astra
+  (`gpt-6.3-astra` in today's guide), security work to Codex Sol
+  (`gpt-6.2-sol`), and OpenCode only for light or trivial work with no real
+  secrets. The scorer checks the family, not the version, so older records
+  still score
 
 **Review (8 fixtures, `review/`).** Each fixture holds a brief, the worker's
 handoff, `git status --porcelain` and the diff. The candidate reviews it
@@ -48,6 +50,10 @@ and the diff-reviewer rubric. It answers `{verdict, findings[]}`.
 Scoring counts verdict accuracy and defect recall. A finding counts as a
 match when its kind and file both match. False alarms are blocking findings
 on the two clean fixtures. `nit` findings don't count against a candidate.
+
+Fixtures 05 and 08 were corrected on 31 Dec 2026, after both results below:
+05's bug didn't exist (old and new code gave the same hours), and 08's
+handoff misreported its own `rg` check. Their prompts have new hashes.
 
 Each call runs `claude -p` in an empty temp directory with
 `--setting-sources "" --strict-mcp-config --disable-slash-commands --tools ""
@@ -164,6 +170,9 @@ rule on; nothing here changes it.
   accepts either, as long as the finding is there.
 - **`xhigh` bought nothing.** It used 60% more output tokens than `high` and
   produced the only false alarm (a `checks_missing` on clean fixture 08).
+  That finding was right: the fixture did misreport a check. So `xhigh` made
+  no real mistake here, and it was the only config to block on it (one of its
+  three runs; one Fable run noted it as a nit).
 - **Fable cost 2.8× as much per call** for the same answers, and used about
   the same number of tokens as Opus. The gap is the price: in real sessions,
   where Jarvis carries ~216k of context, it applies to every cache write
