@@ -74,6 +74,20 @@ class PartestTest(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("Ran 2 tests", out)
 
+    def test_shards_run_every_test_once_and_zz_in_each(self):
+        body = ("class T(unittest.TestCase):\n    pass\nfor i in range(11):\n"
+                "    setattr(T, 'test_%02d' % i, lambda self, i=i: print('ran', i, flush=True))\n"
+                "class ZZLast(unittest.TestCase):\n    def test_z(self): print('last', flush=True)\n")
+        ran = []
+        for k in (1, 2, 3):
+            rc, out = self.go(body, "--shard", "%d/3" % k, "-j", "2")
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(out.splitlines().count("last"), 1, out)
+            ran += [int(x.split()[1]) for x in out.splitlines() if x.startswith("ran ")]
+        self.assertEqual(sorted(ran), list(range(11)))
+        for bad in ("0/3", "4/3", "1", "a/b", ""):
+            self.assertNotEqual(self.go(body, "--shard", bad)[0], 0, bad)
+
     def test_a_name_goes_to_unittest(self):
         rc, out = self.go("class T(unittest.TestCase):\n    def test_a(self): pass\n    def test_b(self): self.fail()\n", "T.test_a", "-v")
         self.assertEqual(rc, 0, out)

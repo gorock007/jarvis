@@ -67,16 +67,22 @@ jobs:
           python3 -c 'import sys; assert sys.version_info[:2] == (3, 9), sys.version'
           python3 -I -B eval/core_py_test.py
 
+  # eval/selftest.sh in parts, each on a runner of its own (--shard: every section runs once per
+  # platform). Five macOS parts is as many macOS jobs as GitHub runs at once on a free plan;
+  # a Linux runner is about twice as fast, so three keep up with them.
   selftest:
-    name: selftest (${{ matrix.name }})
-    runs-on: ${{ matrix.os }}
+    name: selftest (${{ matrix.name }}, ${{ matrix.shard }})
+    runs-on: ${{ matrix.name == 'ubuntu' && 'ubuntu-latest' || 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
+        # macOS: the runner has no other bash than Apple's 3.2 (Linux covers bash 5)
+        name: [macos stock bash 3.2]
+        shard: [1/5, 2/5, 3/5, 4/5, 5/5]
         include:
-          - { name: ubuntu, os: ubuntu-latest, bash: bash }
-          # one macOS job: the runner has no other bash than Apple's 3.2 (Linux covers bash 5)
-          - { name: macos stock bash 3.2, os: macos-latest, bash: /bin/bash }
+          - { name: ubuntu, shard: 1/3 }
+          - { name: ubuntu, shard: 2/3 }
+          - { name: ubuntu, shard: 3/3 }
     steps:
       - uses: actions/checkout@v4
       - name: Install packages (Ubuntu)
@@ -92,15 +98,19 @@ jobs:
         run: |
           export SELFTEST_JOBS=$(getconf _NPROCESSORS_ONLN)
           echo "SELFTEST_JOBS=$SELFTEST_JOBS"
-          ${{ matrix.bash }} eval/selftest.sh
-      # what eval/selftest.sh doesn't run: here rather than in jobs of their own, since a macOS
-      # runner is slow to get, and sometimes never comes
-      - name: lessons test
-        if: ${{ !cancelled() }}
-        run: eval/lessons/test.sh
-      - name: models test
-        if: ${{ !cancelled() }}
-        run: eval/models/test.sh
-      - name: headless helper test
-        if: ${{ !cancelled() }}
-        run: python3 -I -B eval/headless_py_test.py
+          ${{ runner.os == 'macOS' && '/bin/bash' || 'bash' }} eval/selftest.sh --shard ${{ matrix.shard }}
+      # what eval/selftest.sh doesn't run, side by side, on the last shard: it gives that one less
+      # (shard_extra). Not a job of its own, since a macOS runner is slow to get
+      - name: lessons, models and headless helper tests
+        if: ${{ !cancelled() && (matrix.shard == '5/5' || matrix.shard == '3/3') }}
+        run: |
+          log=$(mktemp -d)
+          eval/lessons/test.sh > "$log/lessons" 2>&1 & lessons=$!
+          eval/models/test.sh > "$log/models" 2>&1 & models=$!
+          python3 -I -B eval/headless_py_test.py > "$log/headless" 2>&1 & headless=$!
+          failed=
+          wait "$lessons" || failed="$failed lessons"
+          wait "$models" || failed="$failed models"
+          wait "$headless" || failed="$failed headless"
+          for t in lessons models headless; do echo "== $t"; cat "$log/$t"; done
+          [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }

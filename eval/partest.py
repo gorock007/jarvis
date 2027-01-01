@@ -6,6 +6,9 @@ the end of the output reads as unittest's own: each failure in full, "Ran N test
 then OK or FAILED. Any other argument goes to unittest.main() unchanged, in one process
 (a test's name, -v, -k…). PARTEST_JOBS=N sets the default; 1 is one process, in order.
 
+--shard K/N (before -j, or alone) keeps every Nth test, from the Kth: N machines that each run
+one K between them run every test once. ZZ classes, below, run in every shard.
+
 Only for tests that share nothing: each needs its own temp dir, socket and processes.
 A class named ZZ… runs once all the others are done: it checks what they left behind.
 """
@@ -108,9 +111,24 @@ def run(tests, jobs):
     return ok
 
 
+def shard_of(tests, spec):
+    """The tests of shard "K/N"; None when it isn't one."""
+    k, _, n = spec.partition("/")
+    if not (k.isdigit() and n.isdigit() and 1 <= int(k) <= int(n)):
+        return None
+    last = [t for t in tests if type(t).__name__.startswith("ZZ")]
+    return [t for t in tests if t not in last][int(k) - 1::int(n)] + last
+
+
 def main(most=16):
     """The whole of a test file's __main__. most: the default is a process per CPU, at most this many."""
     args = sys.argv[1:]
+    tests = None
+    if args[:1] == ["--shard"]:
+        tests = shard_of(tests_of(sys.modules["__main__"]), args[1]) if len(args) > 1 else None
+        if tests is None or args[2:3] not in ([], ["-j"]):
+            sys.exit("usage: %s [--shard K/N] [-j N | unittest's arguments]" % os.path.basename(sys.argv[0]))
+        args = args[2:]
     if args[:1] == ["-j"]:
         if len(args) != 2 or not args[1].isdigit() or int(args[1]) < 1:
             sys.exit("usage: %s [-j N | unittest's arguments]" % os.path.basename(sys.argv[0]))
@@ -119,4 +137,4 @@ def main(most=16):
         unittest.main()
     else:
         jobs = default_jobs(most)
-    sys.exit(not run(tests_of(sys.modules["__main__"]), jobs))
+    sys.exit(not run(tests_of(sys.modules["__main__"]) if tests is None else tests, jobs))
