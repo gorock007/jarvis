@@ -18,6 +18,7 @@ set -u
 # One brace group ending in exit, read whole before it runs (why: eval/selftest.sh).
 {
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/groups.sh"; groups_main "$0" "$@"
 tpl="$here/../plugins/jarvis/skills/setup/templates"
 tmp=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/jarvis-budgettest.XXXXXX")" && pwd -P)
 hl_cleanup() { # every headless run the test started, closed by the helper (verified PIDs only)
@@ -97,6 +98,7 @@ asks() { grep -c "terminals send .*--terminal $1 --text \[jarvis\] Budget reache
 asks_all() { cat "$FAKE_LOG.all" "$FAKE_LOG" | grep -c "terminals send .*--terminal $1 --text \[jarvis\] Budget reached"; }
 budfile() { echo "handoffs/.jarvis/budget/$1"; }
 
+if group "minutes, the ask and the pause"; then
 echo "incremental pricing (cc_usage_audit.py --budget)"
 audit="$tpl/handoffs/bin/cc_usage_audit.py"
 f="$tmp/inc.jsonl"; : > "$f"
@@ -188,6 +190,16 @@ printf '# m3\nstatus: partial\nbrief: handoffs/briefs/m3.md\n## Files\n- x — c
 echo c > "$SCREENS/$m3"; tick
 ! grep -q "terminal $m3 --keys" "$FAKE_LOG"; check "a handoff that landed in the grace period: no Escape" $?
 
+echo "status of a paused worker"
+out=$(J status 2>/dev/null)
+printf '%s\n' "$out" | grep -A1 "${m1:0:8}" | grep -q '90m/90m working .*(over).* · paused [0-9][0-9]:[0-9][0-9]$'; check "status: minutes over, asked and paused" $?
+
+echo "jarvis usage"
+out=$(J usage --days 1 2>/dev/null)
+printf '%s\n' "$out" | grep -Eq 'over budget \(this repo\): [0-9]+ runs asked for a partial handoff · 1 paused'; check "usage counts the runs that reached a budget among the waste signals" $?
+fi
+
+if group "estimate, context, tests and respawns"; then
 echo "estimate, context and failed tests"
 mk u1 claude claude-opus-5-5 "usd=2"
 J spawn handoffs/briefs/u1.md >/dev/null 2>&1; u1=$(tid u1); worker u1 "$u1" su1
@@ -252,7 +264,6 @@ echo "status"
 out=$(J status 2>/dev/null)
 printf '%s\n' "$out" | grep -A1 "${c1:0:8}" | grep -Eq 'budget: 0m/90m working \([0-9]+m since spawn\) · \$0\.0/\$15 · ctx 125k/100k \(over\) · tests 0/6 · asked for a partial handoff [0-9]{2}:[0-9]{2}$'
 check "status: one budget line per worker, over-budget items marked" $?
-printf '%s\n' "$out" | grep -A1 "${m1:0:8}" | grep -q '90m/90m working .*(over).* · paused [0-9][0-9]:[0-9][0-9]$'; check "status: minutes over, asked and paused" $?
 
 echo "jarvis budget (raise a running worker's limits)"
 J budget "$c1" ctx=200k usd=20 >/dev/null 2>&1; check "jarvis budget sets a run's limits" $?
@@ -284,12 +295,9 @@ check "a budget setting it can't read is refused by name" $?
 echo 'JARVIS_BUDGET_MIN=unlimited' >> handoffs/jarvis.conf
 J spawn handoffs/briefs/a3.md >/dev/null 2>&1 && J status 2>/dev/null | grep -q '0m/unlimited working'; check "…and unlimited is no limit" $?
 mv "$tmp/conf.keep" handoffs/jarvis.conf
+fi
 
-echo "jarvis usage"
-out=$(J usage --days 1 2>/dev/null)
-printf '%s\n' "$out" | grep -Eq 'over budget \(this repo\): [0-9]+ runs asked for a partial handoff · 1 paused'; check "usage counts the runs that reached a budget among the waste signals" $?
-
-echo "headless workers (the CLI's active time; the pause is an interrupt)"
+if group "headless workers (the CLI's active time; the pause is an interrupt)"; then
 if command -v perl >/dev/null 2>&1; then
 hrepo="$tmp/hrepo"
 mkdir -p "$hrepo" "$tmp/hfake" && cd "$hrepo" || exit 1
@@ -369,6 +377,7 @@ HJ close "$h1" >/dev/null 2>&1 && HJ close "$h3" >/dev/null 2>&1; check "…and 
 cd "$repo" || exit 1
 else
   echo "  skip  headless workers (perl not installed)"
+fi
 fi
 
 echo "nothing closed or signalled"
