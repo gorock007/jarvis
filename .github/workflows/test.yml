@@ -20,10 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3 shellcheck
+      # python3 and shellcheck are on the runner already
       - name: shellcheck (warnings fail)
         if: ${{ !cancelled() }}
         run: |
@@ -85,14 +82,20 @@ jobs:
           - { name: ubuntu, shard: 3/3 }
     steps:
       - uses: actions/checkout@v4
+      # only what the runner lacks: naming a package it has upgrades it
       - name: Install packages (Ubuntu)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends jq perl libio-pty-perl tmux python3 git procps curl
+          sudo apt-get install -y --no-install-recommends libio-pty-perl
       - name: Install packages (macOS)
         if: runner.os == 'macOS'
-        run: brew install jq tmux
+        run: HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install tmux
+      # without one of these a suite skips checks and still passes: fail here if a runner drops it
+      - name: The tools the suites need
+        run: |
+          for t in jq perl python3 git ps curl tmux node; do command -v "$t" || { echo "no $t"; exit 1; }; done
+          [ "$RUNNER_OS" = macOS ] || perl -MIO::Pty -e 1
       # measured on both runners (2027-01-01): Linux is fastest at two suites per CPU, since they
       # mostly wait. macOS is slower at anything over one, and checks with short limits start to fail
       - name: selftest
