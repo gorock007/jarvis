@@ -103,5 +103,8 @@ in full. What changes and what you lose: the `jarvis:run` skill's
   `diff-reviewer.md` for reading and review, never for edits.
 - **Security review:** the per-stop review is off in this repo
   (`ENABLE_STOP_REVIEW=0`) because workers share the checkout.
-  security-guidance's commit review stays on, on Sonnet.
+  security-guidance's commit and push reviews stay on, on Sonnet. They see
+  only git commands Claude Code runs itself: when `jarvis merge` ends with
+  `now run this yourself`, run that `git push` next, on its own. With Jarvis
+  on another agent there is no such review.
 <!-- jarvis:end jarvis-budget-rules -->

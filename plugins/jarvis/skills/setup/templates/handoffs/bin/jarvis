@@ -53,7 +53,9 @@
 #                                      recent pass of exactly this candidate instead of re-running
 #   jarvis merge <handoff.md> [-m <msg>] [--outcome <o> [--reason <r>]] [--no-push] [--keep-open] [--force]
 #                                      commit exactly the listed files + the handoff move,
-#                                      push, close the worker, update OPEN.md, stop what the
+#                                      push (in Claude Code with the security-guidance plugin on,
+#                                      it names the git push for you to run, so that it is
+#                                      reviewed), close the worker, update OPEN.md, stop what the
 #                                      worker left running; --outcome clean|corrected|escalated|
 #                                      respawned goes on the run record (corrected needs --reason
 #                                      checks|scope|logic|other)

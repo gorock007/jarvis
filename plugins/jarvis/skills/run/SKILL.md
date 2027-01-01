@@ -290,7 +290,9 @@ list is the contract.
    left running: browsers, servers and
    jobs whose command line names that worker's scratch folder. Anything the
    handoff lists under **Processes left running** is kept. Tell the user
-   when it stopped something.
+   when it stopped something. When it ends with `now run this yourself`, run
+   that `git push` next, as a command of its own: only then does the
+   security-guidance plugin review it.
 5. If the job has another phase, spawn its brief with `--after` the handoff
    you just merged. Add any other follow-up to **To-do**.
 6. End the batch with the verification list from `JARVIS.md`: what the user

@@ -80,7 +80,8 @@ day, reviewing the same files over and over. The cost never appears in
 
 **Now:** the repo's `.claude/settings.json` sets `ENABLE_STOP_REVIEW=0`. The
 plugin documents that switch for shared-worktree setups. It keeps the
-per-commit review. It also sets
+per-commit and per-push reviews. Those see only git commands the session runs
+itself, so `jarvis merge` leaves the push to a Claude Code Jarvis. It also sets
 `SECURITY_REVIEW_MODEL` and `SG_AGENTIC_MODEL` to Sonnet. The general
 lesson: anything that fires per stop, per edit or per session multiplies by
 the number of agents.

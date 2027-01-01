@@ -54,7 +54,7 @@ when you need to know what a file is for, or what a step must leave behind.
 - the hidden `.claude/` folder, including `settings.json`, which does seven things:
   - puts subagents on Sonnet (`CLAUDE_CODE_SUBAGENT_MODEL`)
   - turns off the security-guidance per-stop review, while keeping its
-    per-commit review, on Sonnet
+    per-commit and per-push reviews, on Sonnet
   - installs the idle-reload guard (`UserPromptSubmit`), which also records
     which Claude session runs in each terminal, and the statusline tap
   - installs the Fable guard (`PreToolUse` on `Agent|Task|Edit|Write|MultiEdit|Bash`,

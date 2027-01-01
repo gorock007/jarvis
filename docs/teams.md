@@ -52,7 +52,8 @@ and no `--no-push`), a remote is set and the branch has an upstream, merge
 runs `git fetch` first. If the upstream has commits HEAD lacks, it
 fast-forwards to them with `git merge --ff-only @{u}` and says
 `merge: fast-forwarded N commit(s) from origin/main first`. Then it commits
-on top and pushes. It never stashes and never makes a merge commit.
+on top and pushes (in Claude Code with the security-guidance plugin on, it
+names the `git push` for Jarvis to run, so that it gets reviewed). It never stashes and never makes a merge commit.
 
 If it can't fast-forward (your branch has diverged, or a teammate's commit
 touches a file you have uncommitted changes in), it stops before moving

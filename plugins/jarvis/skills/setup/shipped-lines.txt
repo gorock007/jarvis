@@ -549,3 +549,7 @@ passes the caps and is logged: only when the user told you to spend.
 spawn` enforces it: red sends new top and workhorse work to Codex. Check
 `jarvis band` (Claude and agy, 5h and 7d quotas) before fanning out. Never
 pick a worker to mirror your own CLI.
+security-guidance's commit and push reviews stay on, on Sonnet. They see
+only git commands Claude Code runs itself: when `jarvis merge` ends with
+`now run this yourself`, run that `git push` next, on its own. With Jarvis
+on another agent there is no such review.
