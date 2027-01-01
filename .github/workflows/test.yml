@@ -15,8 +15,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # A merge that changes nothing its pull request's passing run hadn't tested isn't tested again:
+  # the base was already in the branch, so both have the same files. Anything else, an error
+  # included, runs every job. Pull requests skip this job.
+  tested:
+    name: already tested
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      skip: ${{ steps.look.outputs.skip }}
+    steps:
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
+          run_all() { echo "run every job: $1"; exit 0; }
+          read -r tree base head more <<< "$(api "commits/$GITHUB_SHA" '[.commit.tree.sha, .parents[].sha] | join(" ")')"
+          [ -n "$head" ] && [ -z "$more" ] || run_all "not a merge of one branch"
+          [ "$(api "compare/$base...$head" .status)" = ahead ] || run_all "main had commits the branch didn't"
+          [ "$(api "commits/$head" .commit.tree.sha)" = "$tree" ] || run_all "the merge changed files"
+          n=$(api "actions/workflows/test.yml/runs?event=pull_request&status=success&head_sha=$head" \
+            '[.workflow_runs[] | select(.head_repository.full_name == env.GITHUB_REPOSITORY)] | length') || n=0
+          [ "$n" -gt 0 ] || run_all "no passing pull request run of $head"
+          echo "$head passed with these same files: nothing to run"
+          echo "skip=yes" >> "$GITHUB_OUTPUT"
+
   lint:
     name: lint
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.skip != 'yes' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -53,6 +84,8 @@ jobs:
     # the core's floor: macOS's Command Line Tools ship python3 3.9
     # ubuntu-latest is 26.04, which has no prebuilt Python 3.9 for actions/setup-python
     name: core on python 3.9
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.skip != 'yes' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -69,6 +102,8 @@ jobs:
   # a Linux runner is about twice as fast, so three keep up with them.
   selftest:
     name: selftest (${{ matrix.name }}, ${{ matrix.shard }})
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.skip != 'yes' }}
     runs-on: ${{ matrix.name == 'ubuntu' && 'ubuntu-latest' || 'macos-latest' }}
     strategy:
       fail-fast: false
