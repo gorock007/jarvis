@@ -600,12 +600,13 @@ suite_alone 9 "machine load and selftest tmux (eval/machine_test.py)" machine_te
 suite_alone 3 "landing a pull request (eval/pr_land_test.py)" pr_land_test.py pr_land
 suite_alone 5 "running tests side by side (eval/partest_test.py)" partest_test.py partest
 suite 172 "installer (eval/installtest.sh)" installtest.sh install
-suite 170 "worker budgets: in terminals (eval/budgettest.sh)" budgettest.sh budget_terminals --group 'workers in terminals'
 suite 125 "claude caps and band (eval/captest.sh)" captest.sh cap
 suite 120 "headless host: one checkout's runs (eval/headlesstest.sh)" headlesstest.sh headless_runs --group 'HL02'
 suite 120 "headless host: the rest (eval/headlesstest.sh)" headlesstest.sh headless_rest --group 'HL01' --group 'HL07' --group 'HL11' --group 'HL12'
 suite 115 "bin/jarvis leftovers, lifecycle and doctor (eval/selftest-reap.sh)" selftest-reap.sh reap
 suite 107 "bin/jarvis (throwaway repo, fake superset) (eval/selftest-core.sh)" selftest-core.sh core
+suite 90 "worker budgets: minutes (eval/budgettest.sh)" budgettest.sh budget_minutes --group 'minutes, the ask'
+suite 90 "worker budgets: estimates and respawns (eval/budgettest.sh)" budgettest.sh budget_estimates --group 'estimate, context'
 suite 82 "fable gate (eval/fabletest.sh)" fabletest.sh fable
 suite 80 "bin/jarvis git-ignored handoffs, agy and non-Claude leads: agy (eval/selftest-leads.sh)" selftest-leads.sh leads_agy --group 'git-ignored' --group 'agy workers' --group 'Jarvis on agy'
 suite 78 "vision capture and Bash guard (eval/visiontest.sh)" visiontest.sh vision
