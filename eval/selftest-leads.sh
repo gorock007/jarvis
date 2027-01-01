@@ -10,10 +10,12 @@
 set -u
 # One brace group ending in exit, read whole before it runs (why: eval/selftest.sh).
 {
+. "$(cd "$(dirname "$0")" && pwd)/groups.sh"; groups_main "$0" "$@"
 . "$(cd "$(dirname "$0")" && pwd)/selftest-lib.sh"
 need jq
 sb_env
 {
+if group "git-ignored handoffs"; then
     # a repo that keeps handoffs/ local: git add would refuse those paths
     (
       mkdir -p "$tmp/ignored" && cd "$tmp/ignored" || exit 1
@@ -39,7 +41,9 @@ sb_env
         && printf '%s' "$out" | grep -q '^merge: filed handoffs/merged/hj.md with no commit (every path is git-ignored):'
       check "…and files an all-ignored handoff, updates OPEN, closes its run and leaves HEAD unchanged" $?
     ) || stopped $?
+fi
 
+if group "agy workers on Superset"; then
     # agy on Superset uses a plain terminal and a launch script, bypassing the preset's
     # model allowlist; a model id that names its effort takes no --effort.
     (
@@ -81,7 +85,9 @@ EOT
       $J merge handoffs/hg.md --no-push >/dev/null 2>&1 && git log -1 --format=%B | grep -qx 'Co-Authored-By: Antigravity <gemini-4-neon-high> worker'
       check "merge: an agy handoff gets the Antigravity worker trailer" $?
     ) || stopped $?
+fi
 
+if group "Jarvis on agy"; then
     # Jarvis itself on agy (JARVIS_LEAD_AGENT=agy): jarvis lead starts it with its own hooks,
     # it isn't a Claude session for the caps, its idle time comes from those hooks, the
     # watcher clears it with agy's /clear, and a 429 on its screen or in its Stop is loud
@@ -181,7 +187,9 @@ EOT
       grep -qx 'source: hook' handoffs/.jarvis/lead-limit && $J watch --once | grep -q 'JARVIS IS LIMITED'; check "a Stop whose error is a 429 marks Jarvis limited; the watcher says so" $?
       $J hook lead stop agy "$g" < "$here/hook-payloads/agy-stop.json"; [ ! -e handoffs/.jarvis/lead-limit ]; check "…a clean Stop lifts it" $?
     ) || stopped $?
+fi
 
+if group "codex and opencode leads"; then
     # Jarvis on codex or opencode (and agy) through lib/lead.sh's adapter rows: fake CLIs run
     # what jarvis lead hands them (codex's -c hooks parsed as TOML and run; opencode's plugin
     # imported from OPENCODE_CONFIG_CONTENT by node and fed events without awaiting them), in
@@ -456,7 +464,9 @@ EOF
       FAKE_SCREEN=$(printf 'Model unavailable\n\033[2KRESOURCE_EXHAUSTED (code 429)\n>') $J watch --once >/dev/null; grep -qx 'source: screen' handoffs/.jarvis/lead-limit
       check "watch: an erase-line escape right before agy's 429 on its screen still raises the limit" $?
     ) 2>&1 || stopped $?
+fi
 
+if group "managed leads and handover"; then
     # Managed leads: agy and Claude under the lead supervisor (lib/jarvis_core/lead_supervisor.py),
     # started by jarvis lead in this "terminal" and handed over in place through jarvis handover:
     # agy -> Claude -> agy -> Claude with --to (each outgoing lead's own --exec, each incoming
@@ -653,6 +663,7 @@ L.update(s, lambda d: L.fail(d, r, "test"))' "$tpl/handoffs/bin/lib" "$S"
       check "…it stops with an rpc stop; the owner keeps its jl id with no supervisor" $?
       [ ! -e "$fd/unexpected" ] && [ -z "$(find "$tpl" "$here" -name __pycache__ 2>/dev/null)" ]; check "no unexpected CLI call, no bytecode left" $?
     ) 2>&1 || stopped $?
+fi
 } | tee "$tmp/leads.out"
 body_done "$tmp/leads.out" "${PIPESTATUS[0]}"
 st_done

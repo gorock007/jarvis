@@ -18,6 +18,7 @@ set -u
 # One brace group ending in exit, read whole before it runs (why: eval/selftest.sh).
 {
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/groups.sh"; groups_main "$0" "$@"
 tpl="$here/../plugins/jarvis/skills/setup/templates"
 tmp=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/jarvis-budgettest.XXXXXX")" && pwd -P)
 hl_cleanup() { # every headless run the test started, closed by the helper (verified PIDs only)
@@ -97,6 +98,7 @@ asks() { grep -c "terminals send .*--terminal $1 --text \[jarvis\] Budget reache
 asks_all() { cat "$FAKE_LOG.all" "$FAKE_LOG" | grep -c "terminals send .*--terminal $1 --text \[jarvis\] Budget reached"; }
 budfile() { echo "handoffs/.jarvis/budget/$1"; }
 
+if group "workers in terminals"; then
 echo "incremental pricing (cc_usage_audit.py --budget)"
 audit="$tpl/handoffs/bin/cc_usage_audit.py"
 f="$tmp/inc.jsonl"; : > "$f"
@@ -288,8 +290,9 @@ mv "$tmp/conf.keep" handoffs/jarvis.conf
 echo "jarvis usage"
 out=$(J usage --days 1 2>/dev/null)
 printf '%s\n' "$out" | grep -Eq 'over budget \(this repo\): [0-9]+ runs asked for a partial handoff · 1 paused'; check "usage counts the runs that reached a budget among the waste signals" $?
+fi
 
-echo "headless workers (the CLI's active time; the pause is an interrupt)"
+if group "headless workers (the CLI's active time; the pause is an interrupt)"; then
 if command -v perl >/dev/null 2>&1; then
 hrepo="$tmp/hrepo"
 mkdir -p "$hrepo" "$tmp/hfake" && cd "$hrepo" || exit 1
@@ -369,6 +372,7 @@ HJ close "$h1" >/dev/null 2>&1 && HJ close "$h3" >/dev/null 2>&1; check "…and 
 cd "$repo" || exit 1
 else
   echo "  skip  headless workers (perl not installed)"
+fi
 fi
 
 echo "nothing closed or signalled"
