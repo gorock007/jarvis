@@ -93,6 +93,13 @@ its OPEN.md entry. Then, for each run:
    signal. With `JARVIS_REAP=0` it is only named, with the `kill` to run.
 5. It writes `state`, `ended`, `reason` and `outcome` to the run record.
 
+`merge` takes the handoff's listed files from `git status`. One that isn't
+changed there but is in a commit made since the brief's worker was spawned
+counts as committed already (`· already committed in <sha>: <file>`), so a
+handoff can go in as several commits: Jarvis commits the first pieces, `merge`
+the rest. Any other unchanged file is refused; `--force` passes it, and with
+it the whole check.
+
 `merge --outcome clean|corrected|escalated|respawned` also writes
 `merge_outcome` (and, for `corrected`, the required `--reason
 checks|scope|logic|other` as `merge_reason`) to each of those runs, with one

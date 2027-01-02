@@ -41,7 +41,7 @@ handoffs/bin/jarvis log "<text>"             # a finished note to handoffs/log/Y
 handoffs/bin/jarvis spawn handoffs/briefs/<file>.md   # lint, band + cap + overlap checks, spawn, record
 handoffs/bin/jarvis merge handoffs/<file>.md --check  # file list vs git status, diff stat
 handoffs/bin/jarvis merge handoffs/<file>.md --check --verify [--reuse]  # also run its verify blocks, isolated
-handoffs/bin/jarvis merge handoffs/<file>.md --outcome clean
+handoffs/bin/jarvis merge handoffs/<file>.md --outcome clean   # or: --outcome corrected --reason checks|scope|logic|other
 handoffs/bin/jarvis close <terminal>         # cancel a worker: close, verify, record
 handoffs/bin/jarvis doctor                   # every live agent and terminal here, and why
 handoffs/bin/jarvis resources                # who holds each heavy-suite lease, who waits

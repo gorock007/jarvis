@@ -121,6 +121,13 @@ def in_head(cwd, path):
     return rc == 0 and bool(out)
 
 
+def last_commit(cwd, path):
+    """(short id, commit time) of the last commit on HEAD that touched the path, ("", 0) when none did."""
+    rc, out = _git(cwd, "log", "-1", "--format=%h %ct", "--", *_lit([path]))
+    w = _first_line(out).split() if rc == 0 else []
+    return (w[0], int(w[1])) if len(w) == 2 else ("", 0)
+
+
 def add(cwd, paths):
     """git add -A of the paths; git's own error is the caller's to see. No paths: nothing to add."""
     if not paths:

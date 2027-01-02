@@ -1256,6 +1256,44 @@ class MergeBinTest(Temp):
               "# Awkward names\nstatus: %s\nagent: codex gpt-5.6-sol\n## Files\n%s" % (status, "".join("- %s — x\n" % f for f in files)))
         return "handoffs/" + name
 
+    def test_several_commits_for_one_handoff(self):
+        for f in ("a.txt", "b.txt", "stale.txt"):
+            write(os.path.join(self.repo, f))
+        git(self.repo, "add", "stale.txt")
+        with unittest.mock.patch.dict(os.environ, GIT_COMMITTER_DATE="@1700000000 +0000"):
+            git(self.repo, "commit", "-q", "-m", "before the worker")
+        brief = "handoffs/briefs/x.md"
+        write(os.path.join(self.repo, brief), "# X\n")
+        ho = self.handoff("h.md", ["a.txt", "b.txt"])
+        text = Path(self.repo, ho).read_text()
+        write(os.path.join(self.repo, ho), text.replace("## Files", "brief: %s\n## Files" % brief, 1))
+        git(self.repo, "add", "a.txt")
+        git(self.repo, "commit", "-q", "-m", "first piece")
+        first = git(self.repo, "rev-parse", "--short", "HEAD").strip()
+        rc, out, e = self.jarvis("merge", ho, "--check")
+        self.assertEqual(rc, 1, "no run on record says since when: " + out)
+        write(os.path.join(self.repo, "handoffs/.jarvis/runs/w1"), "run: w1\nbrief: %s\nstate: merged\nspawned: 1700000500\n" % brief)
+        rc, out, e = self.jarvis("merge", ho, "--check")
+        self.assertEqual(rc, 0, out + e)
+        self.assertIn("  · already committed in %s: a.txt\n" % first, out)
+        rc, out, e = self.jarvis("merge", ho, "--no-push", "-m", "second piece")
+        self.assertEqual(rc, 0, out + e)
+        names = git(self.repo, "show", "--name-only", "--format=", "HEAD").split()
+        self.assertIn("b.txt", names)
+        self.assertNotIn("a.txt", names)
+        stale = self.handoff("h2.md", ["stale.txt"])
+        text = Path(self.repo, stale).read_text()
+        write(os.path.join(self.repo, stale), text.replace("## Files", "brief: %s\n## Files" % brief, 1))
+        rc, out, e = self.jarvis("merge", stale, "--check")
+        self.assertEqual(rc, 1)
+        self.assertIn("  ✗ listed but not changed: stale.txt\n", out, "committed before the worker started")
+
+    def test_help(self):
+        for a in ("--help", "-h"):
+            rc, out, e = self.jarvis("merge", a)
+            self.assertEqual((rc, e), (0, ""))
+            self.assertIn("--outcome corrected --reason checks|scope|logic|other", out)
+
     def test_refusals(self):
         head = git(self.repo, "rev-parse", "HEAD")
         write(os.path.join(self.repo, "a.txt"))

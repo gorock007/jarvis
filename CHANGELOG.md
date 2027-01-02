@@ -5,6 +5,8 @@
 - **A Claude Code Jarvis's merges get their security review again:** the security-guidance plugin reviews a `git commit` or `git push` that Claude Code runs itself, and can't see the ones `jarvis merge` makes, so merged work reached the remote with no review. With that plugin on, `jarvis merge` in Claude Code now commits and closes the worker as before, and ends with the `git push` for Jarvis to run as a command of its own; that push is reviewed. One push after a batch of merges is enough. Without the plugin, with its review switched off, or with Jarvis on agy, Codex or OpenCode (which have no such review), merges push as before.
 - **Mistakes Jarvis's agents kept making are fixed, and replayed by a new eval:** two months of sessions were searched for failures that came back again and again, and the ones these texts and commands could prevent were rebuilt as cases (`eval/agents/`, real Claude Code sessions in throwaway repos). What changed for you:
   - **`jarvis lock` tells an agent which classes there are:** in `jarvis lock --help`, and when it is asked for one that doesn't exist. Workers guessed `heavy`, `full` or `light`, were refused, and some then ran the full suite without a lock. `AGENTS.md` and the brief template now name `suite` and `docker`.
+  - **One handoff can become several commits without `--force`:** `jarvis merge` accepts listed files that Jarvis has already committed since the worker started, and names the commit. It used to refuse them, and the way past that, `--force`, drops the file-list check too.
+  - **`jarvis merge --help` answers**, and Jarvis's own instructions show the `--reason` that `--outcome corrected` needs.
 
 ## 2.0.1 — 2026-12-28
 

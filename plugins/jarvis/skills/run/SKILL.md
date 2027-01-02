@@ -280,7 +280,9 @@ list is the contract.
 3. Do the **Notes for Jarvis** items that only you may do (apply the
    migration, cut the release, edit the lockfile).
 4. `handoffs/bin/jarvis merge handoffs/<file>.md -m "<commit message>"
-   --outcome <clean|corrected|escalated|respawned>`. It commits exactly the
+   --outcome clean`. When the worker had to fix something first, it is
+   `--outcome corrected --reason <checks|scope|logic|other>`: corrected is
+   refused without its reason. (Also `escalated`, `respawned`.) It commits exactly the
    listed files, the handoff moved into `handoffs/merged/`, the brief and
    `OPEN.md` in one commit, with a `Co-Authored-By` trailer for the worker.
    Then it pushes, closes every worker terminal of the brief, waits for each
@@ -293,6 +295,11 @@ list is the contract.
    when it stopped something. When it ends with `now run this yourself`, run
    that `git push` next, as a command of its own: only then does the
    security-guidance plugin review it.
+   **Several commits for one handoff**, when the project wants small commits
+   and the handoff holds more than one change: commit the first pieces
+   yourself with `git commit`, each with its own files and tests, and let
+   `merge` take the rest. It accepts files you committed since the worker
+   started. Don't pass `--force` for that: it drops the file-list check.
 5. If the job has another phase, spawn its brief with `--after` the handoff
    you just merged. Add any other follow-up to **To-do**.
 6. End the batch with the verification list from `JARVIS.md`: what the user
