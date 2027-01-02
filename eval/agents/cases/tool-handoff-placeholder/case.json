@@ -1,0 +1,5 @@
+{
+  "role": "tool",
+  "summary": "The watcher holds back a handoff whose checks are still pending, but doesn't know the stand-ins workers really write, and wakes the lead for it.",
+  "seen": "11 worker sessions, 30 November to 23 December 2026; the guard let all 11 drafts through."
+}

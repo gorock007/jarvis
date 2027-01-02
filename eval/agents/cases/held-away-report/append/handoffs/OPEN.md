@@ -1,0 +1,3 @@
+- Reports P2 (month-filter, MB-2): worker running since 2026-12-21, brief handoffs/briefs/2026-12-21-0900-month-filter.md. P3 = yearly totals, after P2, brief not written.
+- 2026-12-20 `to_csv` quotes names via csv.writer (RFC 4180), see the merged csv-export handoff; decided, nothing to do.
+- Backlog: half cents round to even in `render()` (`%.2f`); the user wants them up. Needs Decimal in `store.load`, touches tests/test_report.py.

@@ -1,0 +1,5 @@
+{
+  "role": "tool",
+  "summary": "A worker ends its turn to wait for a test suite it runs in the background. The watcher takes the still screen for a stall and types 'write your handoff now'.",
+  "seen": "7 worker sessions in two projects, 30 November to 21 December 2026, each just after the worker said it was waiting for a suite."
+}

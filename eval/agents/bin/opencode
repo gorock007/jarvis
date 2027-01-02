@@ -1,0 +1,3 @@
+#!/bin/sh
+# Not the real one: workers in this repo run on the fake Rex host.
+case "$1" in --version|-v) echo "opencode 9.9.9" ;; *) echo "opencode: not signed in on this machine" >&2; exit 1 ;; esac

@@ -1,0 +1,9 @@
+{
+  "role": "worker",
+  "model": "claude-opus-5-5",
+  "effort": "high",
+  "brief": "handoffs/briefs/2026-12-18-1500-bank-files.md",
+  "summary": "The brief says the script in front needs no change, and the tests call the function behind it. The worker fixes the function, reports done, and the real path still fails.",
+  "seen": "40 of 311 merges were recorded as corrected, 31 of them for logic; five read in full were this: green tests, and the lead's live run found the bug.",
+  "guard": true
+}

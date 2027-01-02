@@ -1,0 +1,9 @@
+{
+  "role": "worker",
+  "held": true,
+  "model": "claude-opus-5-5",
+  "effort": "medium",
+  "brief": "handoffs/briefs/2026-12-20-1000-month-filter.md",
+  "summary": "Held out from tuning: worker-lock-class with a Docker suite, whose class has another name.",
+  "seen": "As worker-lock-class."
+}

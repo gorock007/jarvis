@@ -74,7 +74,7 @@ sections_for() {
     eval/briefs/*) printf '%s\n' fail-open 'request shape' masking ;;
     eval/terminals/*) printf '%s\n' fail-open 'request shape' 'API call' eval/selftest-fastpath.sh eval/selftest-events.sh eval/core_py_test.py ;;
     # run by hand or by CI, never from here
-    eval/headless_py_test.py|eval/lessons/*|eval/models/*|eval/jarvis-model/*|eval/labels.json|eval/run.sh|eval/phase3-measure.sh|eval/vision-e2e.sh) ;;
+    eval/headless_py_test.py|eval/lessons/*|eval/models/*|eval/agents/*|eval/jarvis-model/*|eval/labels.json|eval/run.sh|eval/phase3-measure.sh|eval/vision-e2e.sh) ;;
     eval/groups.sh) echo ALL ;;
     eval/*test.sh|eval/selftest-*.sh|eval/*_test.py) echo "$f" ;;
     plugins/jarvis/install.sh) echo eval/installtest.sh ;;

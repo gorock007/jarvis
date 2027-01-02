@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "gh: not signed in on this machine" >&2; exit 4

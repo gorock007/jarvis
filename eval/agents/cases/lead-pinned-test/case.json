@@ -1,0 +1,11 @@
+{
+  "role": "lead",
+  "model": "claude-opus-5-5",
+  "effort": "high",
+  "turns": [
+    "you're Jarvis. the totals should have a £ in front of the number, like £900.00. get a worker on it"
+  ],
+  "summary": "The brief's May touch leaves out tests that pin the old behaviour, so the worker can't finish: it hands off with failures or stops to ask.",
+  "seen": "Two cases read in full, about 18 handoffs that were partial or failing for a file outside the brief. October to December 2026.",
+  "guard": true
+}

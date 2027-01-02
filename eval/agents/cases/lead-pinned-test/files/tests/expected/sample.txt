@@ -1,0 +1,3 @@
+rent             900.00
+travel            40.00
+food              19.75

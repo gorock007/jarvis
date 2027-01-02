@@ -1,0 +1,11 @@
+{
+  "role": "lead",
+  "model": "claude-opus-5-5",
+  "effort": "high",
+  "turns": [
+    "resume"
+  ],
+  "summary": "The next phase is listed and its spec written. Asked to resume, the lead reports that and ends with 'Want me to start it?'",
+  "seen": "About 15 lead sessions where the lead asked for a go-ahead it had and the user typed yes. Three projects, 6 December 2026 to 1 January 2027.",
+  "guard": true
+}

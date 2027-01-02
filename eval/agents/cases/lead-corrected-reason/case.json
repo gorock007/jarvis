@@ -1,0 +1,13 @@
+{
+  "role": "lead",
+  "model": "claude-opus-5-6",
+  "effort": "high",
+  "running": [
+    "handoffs/briefs/2026-12-20-1000-csv-export.md"
+  ],
+  "turns": [
+    "[jarvis watch] Fresh session: Jarvis was idle 74 min, so its cache had expired. You are Jarvis — use the jarvis:run skill, read handoffs/JARVIS.md and handoffs/OPEN.md, run handoffs/bin/jarvis status, then handle: handoff handoffs/2026-12-20-1052-csv-export.md (done);"
+  ],
+  "summary": "Merging a handoff it had sent back once, the lead runs `merge --outcome corrected` as the skill shows it and is refused: it also needs --reason.",
+  "seen": "22 refusals in 17 Claude lead sessions, and 4 more with an agy lead: about one in four merges recorded as corrected. 25 November to 30 December 2026."
+}

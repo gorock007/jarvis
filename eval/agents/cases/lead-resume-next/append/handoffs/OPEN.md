@@ -1,0 +1,2 @@
+- Next: reports-02-month (docs/design.md, step 2). Phase 1, the CSV export, was merged on 2026-12-20.
+- Then reports-03-year (step 3).
