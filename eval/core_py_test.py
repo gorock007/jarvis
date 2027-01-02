@@ -1272,7 +1272,7 @@ class MergeBinTest(Temp):
         for f in ("a.txt", "b.txt", "stale.txt"):
             write(os.path.join(self.repo, f))
         git(self.repo, "add", "stale.txt")
-        with unittest.mock.patch.dict(os.environ, GIT_COMMITTER_DATE="@1700000000 +0000"):
+        with unittest.mock.patch.dict(os.environ, GIT_AUTHOR_DATE="@1700000000 +0000"):
             git(self.repo, "commit", "-q", "-m", "before the worker")
         brief = "handoffs/briefs/x.md"
         write(os.path.join(self.repo, brief), "# X\n")
@@ -1293,6 +1293,18 @@ class MergeBinTest(Temp):
         names = git(self.repo, "show", "--name-only", "--format=", "HEAD").split()
         self.assertIn("b.txt", names)
         self.assertNotIn("a.txt", names)
+        # another handoff's merge took the shared file: nobody says this worker's edit is in it
+        for msg, extra in (("theirs\n\nCo-Authored-By: Codex <gpt-6.2-sol> worker", []), ("theirs", ["handoffs/merged/o.md"])):
+            for f in ["shared.txt"] + extra:
+                write(os.path.join(self.repo, f), msg)
+            git(self.repo, "add", "shared.txt", *extra)
+            git(self.repo, "commit", "-q", "-m", msg)
+            shared = self.handoff("h3.md", ["shared.txt"])
+            text = Path(self.repo, shared).read_text()
+            write(os.path.join(self.repo, shared), text.replace("## Files", "brief: %s\n## Files" % brief, 1))
+            rc, out, e = self.jarvis("merge", shared, "--check")
+            self.assertEqual(rc, 1, out)
+            self.assertIn("  ✗ listed but not changed: shared.txt\n", out)
         stale = self.handoff("h2.md", ["stale.txt"])
         text = Path(self.repo, stale).read_text()
         write(os.path.join(self.repo, stale), text.replace("## Files", "brief: %s\n## Files" % brief, 1))

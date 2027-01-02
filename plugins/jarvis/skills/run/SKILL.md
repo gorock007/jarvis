@@ -304,7 +304,7 @@ list is the contract.
    and the handoff holds more than one change: commit the first pieces
    yourself with `git commit`, each with its own files and tests, and let
    `merge` take the rest. It accepts files you committed since the worker
-   started. Don't pass `--force` for that: it drops the file-list check.
+   started (run `--check --verify` before that). Don't pass `--force` for that: it drops the file-list check.
 5. If the job has another phase, spawn its brief with `--after` the handoff
    you just merged. Add any other follow-up to **To-do**.
 6. Go through the verification list in `JARVIS.md` yourself: run every

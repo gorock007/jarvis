@@ -127,11 +127,16 @@ def in_head(cwd, path):
     return rc == 0 and bool(out)
 
 
-def last_commit(cwd, path):
-    """(short id, commit time) of the last commit on HEAD that touched the path, ("", 0) when none did."""
-    rc, out = _git(cwd, "log", "-1", "--format=%h %ct", "--", *_lit([path]))
-    w = _first_line(out).split() if rc == 0 else []
-    return (w[0], int(w[1])) if len(w) == 2 else ("", 0)
+def commits_of(cwd, path, n=20):
+    """(short id, author time, message, paths) of the last n commits on HEAD that touched the path, newest first."""
+    out = []
+    for sha in _git(cwd, "log", "-%d" % n, "--format=%h", "--", *_lit([path]))[1].split():
+        rc, text = _git(cwd, "show", "-z", "--no-renames", "--name-only", "--format=%at%n%B", sha)
+        head, _, names = text.partition("\0")
+        when, _, msg = head.partition("\n")
+        if rc == 0 and when.isdigit():
+            out.append((sha, int(when), msg, [p for p in names.lstrip("\n").split("\0") if p]))
+    return out
 
 
 def add(cwd, paths):

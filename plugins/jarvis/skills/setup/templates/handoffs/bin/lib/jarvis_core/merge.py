@@ -27,9 +27,11 @@ Commits exactly the handoff's listed files, with the handoff, its brief and OPEN
   --keep-open                   leave the worker's terminal open
 Several commits for one handoff: commit the first pieces yourself (git commit), then merge. It takes the files still
 changed, and accepts those you committed since the worker started. That needs no --force, which drops the file-list check.
+Run --check --verify before the first of those commits: it tests the handoff's changes as one.
 """ % USAGE
 OUTCOMES = ("clean", "corrected", "escalated", "respawned")
 REASONS = ("checks", "scope", "logic", "other")
+_WORKER = re.compile(r"(?m)^Co-Authored-By: .*> worker$")  # the trailer merge ends its commits with
 TRAILERS = (("claude", "Claude Code"), ("codex", "Codex"), ("opencode", "OpenCode"), ("agy", "Antigravity"))
 
 
@@ -114,15 +116,19 @@ def _say(s):
 
 
 def _committed_since(ctx, brief, files):
-    """{file: short commit} for the listed files a commit has taken since the brief's worker started: the lead's
-    own, when it splits one handoff into several. Empty without a run on record, as nothing says since when."""
+    """{file: short commit} for the listed files that Jarvis has committed itself since the brief's worker was
+    last spawned, when it splits one handoff into several commits. A commit `jarvis merge` made is another
+    handoff's and doesn't count: that this worker's edit to a shared file is in it is nobody's claim. Empty
+    without a run on record, as nothing says since when."""
     st = records.RecordStore(ctx.state)
     began = [int(s) for s in (st.get(r, "spawned") for r in (runreg.runs_of(ctx, brief) if brief else [])) if s.isdigit()]
     out = {}
     for f in files if began else []:
-        sha, when = gitio.last_commit(ctx.root, f)
-        if sha and when >= min(began):
-            out[f] = sha
+        for sha, when, msg, paths in gitio.commits_of(ctx.root, f):
+            # the author's time: a rebase onto the remote's new commits keeps it
+            if when >= max(began) and not _WORKER.search(msg) and not any(p.startswith(H + "/merged/") for p in paths):
+                out[f] = sha
+                break
     return out
 
 

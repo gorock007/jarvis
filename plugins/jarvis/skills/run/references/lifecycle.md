@@ -98,7 +98,9 @@ changed there but is in a commit made since the brief's worker was spawned
 counts as committed already (`· already committed in <sha>: <file>`), so a
 handoff can go in as several commits: Jarvis commits the first pieces, `merge`
 the rest. Any other unchanged file is refused; `--force` passes it, and with
-it the whole check.
+it the whole check. A commit that `jarvis merge` made for another handoff
+doesn't count. `--check --verify` tests a handoff's uncommitted changes, so
+run it before the first of those commits.
 
 `merge --outcome clean|corrected|escalated|respawned` also writes
 `merge_outcome` (and, for `corrected`, the required `--reason
