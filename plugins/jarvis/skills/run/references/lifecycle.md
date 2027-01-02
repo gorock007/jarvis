@@ -535,6 +535,10 @@ only if no client is attached and every pane is a plain shell, with `tmux -L
 handoffs/bin/jarvis lock <class> [--wait <sec>] [--reuse] -- <command…>
 ```
 
+`jarvis lock --help` lists the classes this repo has. `light`, the class of a
+`bash verify` block that needs no lease, isn't one: `jarvis lock light` says to
+run the command as it is.
+
 A class is `JARVIS_LOCK_<class>="<scope> <capacity>"` in `jarvis.conf`:
 
 - scope `host`: one lease for the whole machine, across every repo
@@ -566,7 +570,7 @@ Exit codes:
   isn't run:
 
   ```
-  jarvis lock: no lock class 'e2e'. Add one to handoffs/jarvis.conf, e.g. JARVIS_LOCK_e2e="host 1" (host = machine-wide, checkout = this checkout only; then how many at once)
+  jarvis lock: no lock class 'e2e'. Classes here: docker, suite; a full test suite goes under suite. The command was not run: run it again under one of those, not without a lock. (A new class is Jarvis's to add to handoffs/jarvis.conf: JARVIS_LOCK_e2e="host 1", host = machine-wide or checkout = this checkout only, then how many at once)
   ```
 
 The lease is a kernel `flock` on a file in `JARVIS_LOCK_DIR`

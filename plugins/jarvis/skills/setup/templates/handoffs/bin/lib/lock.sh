@@ -26,6 +26,23 @@ lock_spec() { # $1 = class: its "<scope> <capacity>" from jarvis.conf, else the 
   printf '%s' "$v"
 }
 
+lock_classes() { # the classes this repo has, sorted: the built-in ones and jarvis.conf's JARVIS_LOCK_<class>
+  # the settings beside them (JARVIS_LOCK_DIR, _WAIT, _POLL) are upper case, a class never is
+  { printf '%s\n' docker suite; compgen -v JARVIS_LOCK_ | sed -n 's/^JARVIS_LOCK_\([a-z0-9_]*\)$/\1/p'; } | LC_ALL=C sort -u \
+    | awk '{printf "%s%s", (NR > 1 ? ", " : ""), $0} END {print ""}'
+}
+
+lock_help() { # $1 = the usage line, $2 = the default wait
+  cat <<EOF
+$1
+Runs a heavy command while it holds the class's lease, and waits its turn for it.
+Classes here: $(lock_classes). A full test suite goes under suite, a Docker suite under docker.
+A light check (a few tests, lint, a type check) needs no lock: run it as it is.
+  --reuse       report a pass on this identical tree instead of running it again
+  --wait <sec>  give up after that long (exit 75); otherwise $2 s
+EOF
+}
+
 lock_pl() { # the lease helper beside this script, wherever it was called from and through any symlink
   local d=${JARVIS_LIB%/lib}
   [ -f "$d/jarvis-lock.pl" ] || lock_die "no $d/jarvis-lock.pl — re-run jarvis:setup (the command was not run)"
@@ -35,7 +52,10 @@ lock_pl() { # the lease helper beside this script, wherever it was called from a
 cmd_lock() {
   local class="${1:-}" wait="${JARVIS_LOCK_WAIT:-3600}" reuse=0 spec scope cap pl
   local usage="usage: jarvis lock <class> [--wait <sec>] [--reuse] -- <command…>"
-  case "$class" in ""|-*) lock_die "$usage" ;; esac
+  case "$class" in
+    -h|--help|help) lock_help "$usage" "$wait"; exit 0 ;;
+    ""|-*) lock_die "$usage. Classes here: $(lock_classes)" ;;
+  esac
   shift
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -71,7 +91,8 @@ lock_class() { # $1 = class: sets the caller's spec, scope and cap from jarvis.c
   [ "$1" = spawn ] && lock_die "'spawn' is jarvis spawn's own lease (one spawn at a time per checkout, and machine-wide for the caps); give your class another name"
   class=$1
   spec=$(lock_spec "$class")
-  [ -n "$spec" ] || lock_die "no lock class '$class'. Add one to $H/jarvis.conf, e.g. JARVIS_LOCK_$class=\"host 1\" (host = machine-wide, checkout = this checkout only; then how many at once)"
+  [ -n "$spec" ] || [ "$class" != light ] || lock_die "'light' is for checks that need no lock: run a light one as it is. A heavy suite needs a class: $(lock_classes) (the command was not run)"
+  [ -n "$spec" ] || lock_die "no lock class '$class'. Classes here: $(lock_classes); a full test suite goes under suite. The command was not run: run it again under one of those, not without a lock. (A new class is Jarvis's to add to $H/jarvis.conf: JARVIS_LOCK_$class=\"host 1\", host = machine-wide or checkout = this checkout only, then how many at once)"
   read -r scope cap extra <<< "$spec"
   case "$scope $cap $extra" in
     "host "[1-9]*" "|"checkout "[1-9]*" ") case "$cap" in *[!0-9]*) scope="" ;; esac ;;

@@ -553,3 +553,7 @@ security-guidance's commit and push reviews stay on, on Sonnet. They see
 only git commands Claude Code runs itself: when `jarvis merge` ends with
 `now run this yourself`, run that `git push` next, on its own. With Jarvis
 on another agent there is no such review.
+lock suite --reuse -- <command>` (`docker` in place of `suite` for a
+Docker suite; `jarvis lock --help` lists this repo's classes). Never bare.
+`handoffs/bin/jarvis lock suite --reuse -- <command>` (docker for a Docker one), and only if this phase needs it.
+Each command `jarvis merge --check --verify` should run goes in a block of its own; class=light there means no lock:>

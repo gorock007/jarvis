@@ -30,8 +30,8 @@ is spawned with `jarvis spawn <brief> --after <this handoff>`>
 ## Checks
 <targeted checks for what this phase touches, output filtered: `pytest -q tests/x 2>&1 | tail -30`.
 A heavy suite (Docker, e2e, full) only through its wrapped script or
-`handoffs/bin/jarvis lock <class> --reuse -- <command>`, and only if this phase needs it.
-Each command `jarvis merge --check --verify` should run goes in a block of its own:>
+`handoffs/bin/jarvis lock suite --reuse -- <command>` (docker for a Docker one), and only if this phase needs it.
+Each command `jarvis merge --check --verify` should run goes in a block of its own; class=light there means no lock:>
 
 ```bash verify class=light timeout=300
 <command that proves done>

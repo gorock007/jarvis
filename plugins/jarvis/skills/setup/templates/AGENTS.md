@@ -67,7 +67,8 @@ Several workers edit the same checkout at once, on separate terminals. So:
   suites (Docker, e2e, the full suite) stall the machine when several
   workers run them at once, and Jarvis runs them once before merging.
   - Run one only through the repo's wrapped script, or `handoffs/bin/jarvis
-    lock <class> --reuse -- <command>`. Never bare.
+    lock suite --reuse -- <command>` (`docker` in place of `suite` for a
+    Docker suite; `jarvis lock --help` lists this repo's classes). Never bare.
   - `--reuse` reports a pass on the identical tree instead of running it
     again. Write logs outside the checkout or into an ignored folder: a new
     file changes the tree, so nothing is ever reused.
