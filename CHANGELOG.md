@@ -13,6 +13,7 @@
   - **A note after a path in a brief's `May touch` row may hold backticks:** the row used to count as unreadable, and the overlap check was skipped.
   - **A command blocked by an agent's own sandbox says so:** `jarvis lock`, `spawn` and `merge` name the folder they can't write and say to run the command outside the sandbox, and `merge` checks before it moves anything.
   - **Jarvis writes to you in plain words:** what works now, what is being built and what it needs from you, without commit hashes, file paths or terminal ids. A question comes with what it is for and the steps to take. It starts an agreed next phase instead of asking whether to, and runs the checks it can run before leaving any to you.
+  - **Workers use the change before they call it done:** `AGENTS.md` asks for the command, script or page that the user or cron runs, not only the tests of the function behind it. It also warns of zsh's `no matches found`, the most common avoidable error in the sessions, which stops a command and looks like an empty result.
 
 ## 2.0.1 — 2026-12-28
 
