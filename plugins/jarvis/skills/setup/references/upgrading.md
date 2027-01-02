@@ -290,11 +290,10 @@ Jarvis runs denied.
 2. A `JARVIS_AGENT_claude` line of the user's own in `handoffs/jarvis.conf`
    still runs as written on tmux and Rex. If it holds
    `--dangerously-skip-permissions`, ask whether they still want that.
-3. `install.sh --upgrade` leaves five new texts alone, as they sit outside
-   Jarvis's own blocks. Copy each from the template
+3. `install.sh --upgrade` brings the new worker rules (zsh file patterns, "Use
+   it before you call it done") but leaves three texts alone, as they sit
+   outside Jarvis's own blocks. Copy each from the template
    (`skills/setup/templates/`), keeping any wording the user added:
-   - `AGENTS.md`, before the **Verification** rule: the rules "File patterns
-     in zsh" and "Use it before you call it done".
    - `AGENTS.md`, **When you finish a task**: the sentences from "Write it
      after every check has finished" on. The watcher holds back a handoff with
      a result still to fill in either way.

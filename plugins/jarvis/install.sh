@@ -597,7 +597,9 @@ EOF
         && a=$(line_of "$s" '^- \*\*Verification:\*\*'); then u_lines "$s" "$a" $((a - 1)) "$U/b.agents-budget-lock" AGENTS.md
       elif a=$(line_of "$s" '^- \*\*When a `\[jarvis\] Budget reached` message arrives') \
         && b=$(line_of "$s" '^- \*\*Run heavy suites only through their lock\.\*\*') && [ "$b" = $(($(bullet_end "$s" "$a") + 1)) ]; then
-        u_lines "$s" "$a" "$(bullet_end "$s" "$b")" "$U/b.agents-budget-lock" AGENTS.md
+        b=$(bullet_end "$s" "$b")   # and the block's later bullets, where the file has them already
+        while sed -n "$((b + 1))p" "$s" | grep -qE '^- \*\*(File patterns in zsh:|Use it before you call it done\.)\*\*'; do b=$(bullet_end "$s" $((b + 1))); done
+        u_lines "$s" "$a" "$b" "$U/b.agents-budget-lock" AGENTS.md
       else u_hand "AGENTS.md: the \"Budget reached\" and \"Run heavy suites only through their lock\" rules (jarvis:setup sections 7 and 8) aren't two bullets one after the other, nor both missing with one \"- **Verification:**\" bullet to go before: put the template's agents-budget-lock block from $T/AGENTS.md in place, markers included"; fi
     fi
   fi

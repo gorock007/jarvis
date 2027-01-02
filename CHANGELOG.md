@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`install.sh --upgrade` brings 2.1's two worker rules:** "Use it before you call it done" and the one on zsh file patterns sat just below the part of `AGENTS.md` that an upgrade keeps current, so only new installs got them. They are inside it now, and a repo that already has them gets no second copy.
+
 ## 2.1.0 — 2027-01-02
 
 Claude workers now run with limits, the mistakes agents kept making are fixed, and so are about 70 bugs. Nothing has to change by hand: `install.sh --upgrade` brings all of it but five short texts, which `references/upgrading.md`, section 16, names. If a worker is refused something its brief needs, `JARVIS_WORKER_PERMISSIONS=full` in `jarvis.conf` brings back 2.0's behaviour.
