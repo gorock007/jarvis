@@ -97,8 +97,8 @@ Several workers edit the same checkout at once, on separate terminals. So:
 ## When you finish a task
 
 Write it after every check has finished, never with a result still to fill
-in: the file appearing is what wakes Jarvis to review it. While a long suite
-runs, end your turn and wait; you go on when it ends.
+in: the file appearing is what wakes Jarvis to review it. Wait for a
+long suite to end first (Claude Code: end your turn, you go on when it ends).
 
 Write one handoff file, `handoffs/YYYY-MM-DD-HHMM-<short-slug>.md`:
 

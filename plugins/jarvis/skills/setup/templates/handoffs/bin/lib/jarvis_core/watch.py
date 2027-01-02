@@ -43,10 +43,12 @@ _INT = re.compile(r"[ \t\n\v\f\r]*[-+]?[0-9]+[ \t\n\v\f\r]*")  # what test's -ge
 _CHECKS = re.compile("^## Checks run%s*$" % _SP)
 # not "no checks pending", nor a test that is called check_pending ("pytest -k check_pending: 3 passed")
 _PLACEHOLDER = re.compile(r"(?<!no )(?:results|checks) pending|(?:full_brew2|check_pending)\W*$")
-# the stand-ins workers write to fill in later (RESULTS_PLACEHOLDER, a line that ends in STOCK_RESULT), and a run
-# said to be still going; not a constant a check is about ("MAX_RESULTS is covered: 4 passed")
-_STAND_IN = re.compile(r"\b(?:[A-Z0-9]+_)*PLACEHOLDER\b|\b(?:[A-Z0-9]+_)+RESULTS?\W*$")
-_STILL_ON = re.compile(r"(?<!nothing )(?<!nothing is )(?<!none )(?<!not )\bstill running\b|\bresults? (?:to follow|will follow)\b")
+# the stand-ins workers write to fill in later: RESULTS_PLACEHOLDER or STOCK_RESULT as a whole entry or as its
+# value ("stock bash: STOCK_RESULT"), never in running text ("grep -c PLACEHOLDER out.html: 0")
+_STAND_IN = re.compile(r"(?:^|[:=] *)`?(?:(?:[A-Z0-9]+_)*PLACEHOLDER|(?:[A-Z0-9]+_)+RESULTS?)`?[ .]*$")
+# a check said to be still going; not a server that is, nor "no tests are still running"
+_STILL_ON = re.compile(r"^(?!.*\b(?:no|none|not|nothing)\b.*still running).*\b(?:suite|tests?|checks?|selftest|build|run)\b[^.;:]{0,40}\b(?:is|are) still running\b"
+                       r"|\bresults? (?:to follow|will follow)\b")
 _LONE = re.compile(r"^(pending|tbd|todo|running\.\.\.|in progress(\.\.\.)?)$")
 _BULLET = re.compile("^%s*([-*+]%s*)?" % (_SP, _SP))
 _TRAIL = re.compile("%s*$" % _SP)
@@ -91,7 +93,7 @@ def handoff_checks_pending(path):
         if not on:
             continue
         low = line.lower()
-        if _PLACEHOLDER.search(low) or _STAND_IN.search(line) or _STILL_ON.search(low):
+        if _PLACEHOLDER.search(low) or _STAND_IN.search(_BULLET.sub("", line, count=1)) or _STILL_ON.search(low):
             p = True
         t = _TRAIL.sub("", _BULLET.sub("", low, count=1), count=1)
         if _LONE.match(t):

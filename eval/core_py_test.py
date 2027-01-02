@@ -3542,6 +3542,11 @@ class WatchHandoffTest(WatchBase):
         ("## Checks run\n- MAX_RESULTS is covered by test_limit: 4 passed\n", False),
         ("## Checks run\n- `pytest -k test_placeholder`: 3 passed\n", False),
         ("## Checks run\n- 88 passed; nothing is still running\n", False),
+        ("## Checks run\n- dev server still running after the restart test: passed\n", False),
+        ("## Checks run\n- no processes still running\n", False),
+        ("## Checks run\n- none of the tests are still running: ok\n", False),
+        ("## Checks run\n- `grep -c PLACEHOLDER out.html`: 0\n", False),
+        ("## Checks run\n- 4 passed, among them the new code E_NO_RESULT\n", False),
     ]
 
     def test_checks_pending(self):

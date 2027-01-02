@@ -566,8 +566,8 @@ the outside. Tests that call the function behind it don't show that it
 works. What a brief says about the code is a lead to check, not a fact.
 Couldn't run it? Say so under **Checks run**.
 Write it after every check has finished, never with a result still to fill
-in: the file appearing is what wakes Jarvis to review it. While a long suite
-runs, end your turn and wait; you go on when it ends.
+in: the file appearing is what wakes Jarvis to review it. Wait for a
+long suite to end first (Claude Code: end your turn, you go on when it ends).
 In zsh a pattern that matches no file stops the command, and the missing
 output looks like "nothing there": quote `--include='*.py'`, and list a folder
 (`ls handoffs/log`), not `folder/*.md`.
