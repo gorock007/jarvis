@@ -509,14 +509,17 @@ def main():
             print("%-34s %s" % (k, "  →  ".join("%d/%d" % (sum(t[k]), len(t[k])) if k in t else " – " for t in two)))
         return
     if args.recheck:
-        rs = []
-        for x in json.load(open(os.path.join(args.recheck, "results.json"))):
+        def again(x):
             d = os.path.join(args.recheck, "%s.%d" % (x["case"], x["n"]))
             try:
-                x.update(score(load_case(x["case"]), d))
+                case = load_case(x["case"])
+                if case["role"] != "tool":   # its check is the run, and has changed the repo already
+                    x.update(score(case, d))
             except Exception as e:
                 x["error"] = str(e)[-600:]
-            rs.append(x)
+            return x
+        with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+            rs = list(pool.map(again, json.load(open(os.path.join(args.recheck, "results.json")))))
         print(report(rs, args.recheck, "rechecked"))
         return
     names = [n for n in sorted(os.listdir(CASES)) if os.path.exists(os.path.join(CASES, n, "case.json"))

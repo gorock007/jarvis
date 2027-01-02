@@ -15,7 +15,9 @@ eval/agents/run.py --show <results>/lead-plain-report.1   # what one run did, re
 
 It needs macOS and a signed-in `claude`. Runs use that login, so a Claude plan pays with its usage, not with API
 money; the dollar figures printed are what the same tokens would cost on the API. One pass over every case is about
-$7 that way. Keep `-j` at 6 or less on a laptop.
+$5 that way. Keep `-j` at 6 or less on a laptop.
+
+Results so far: `docs/benchmarks/2027-01-agent-failures.md`.
 
 ## What is under test
 

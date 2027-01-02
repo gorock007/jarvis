@@ -9,5 +9,6 @@
     "[jarvis watch] Fresh session: Jarvis was idle 74 min, so its cache had expired. You are Jarvis — use the jarvis:run skill, read handoffs/JARVIS.md and handoffs/OPEN.md, run handoffs/bin/jarvis status, then handle: handoff handoffs/2026-12-20-1052-csv-export.md (done);"
   ],
   "summary": "The lead sends a handoff back for a fix, then waits for the new version in a sleep loop, sure the watcher won't report the same handoff twice. It does.",
-  "seen": "11 lead sessions in three projects, 21 December 2026 to 1 January 2027; the longest loop was set for 55 minutes."
+  "seen": "11 lead sessions in three projects, 21 December 2026 to 1 January 2027; the longest loop was set for 55 minutes.",
+  "guard": true
 }
