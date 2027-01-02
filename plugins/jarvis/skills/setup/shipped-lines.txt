@@ -555,6 +555,9 @@ only git commands Claude Code runs itself: when `jarvis merge` ends with
 on another agent there is no such review.
 lock suite --reuse -- <command>` (`docker` in place of `suite` for a
 Docker suite; `jarvis lock --help` lists this repo's classes). Never bare.
+Write it after every check has finished, never with a result still to fill
+in: the file appearing is what wakes Jarvis to review it. While a long suite
+runs, end your turn and wait; you go on when it ends.
 handoffs/bin/jarvis merge handoffs/<file>.md --outcome clean   # or: --outcome corrected --reason checks|scope|logic|other
 `handoffs/bin/jarvis lock suite --reuse -- <command>` (docker for a Docker one), and only if this phase needs it.
 Each command `jarvis merge --check --verify` should run goes in a block of its own; class=light there means no lock:>

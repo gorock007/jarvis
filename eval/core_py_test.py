@@ -3498,6 +3498,16 @@ class WatchHandoffTest(WatchBase):
         ("## Checks run\n- check_pending\n", True),
         ("## Checks run\r\n- ok\r\n", False),
         ("## Checks run\n- caf\xe9 tbd\n", False),
+        # the stand-ins of real handoffs, and finished ones that look a little like them
+        ("## Checks run\nSELFTEST_PLACEHOLDER\n", True),
+        ("## Checks run\nSTAGE4_RESULTS\n", True),
+        ("## Checks run\n- stock bash: STOCK_RESULT\n", True),
+        ("## Checks run\n- `eval/selftest.sh`: FULL_SELFTEST_RESULT.\n", True),
+        ("## Checks run\nThe full suite is still running in the background.\n", True),
+        ("## Checks run\n- full suite: running, result to follow\n", True),
+        ("## Checks run\n- MAX_RESULTS is covered by test_limit: 4 passed\n", False),
+        ("## Checks run\n- `pytest -k test_placeholder`: 3 passed\n", False),
+        ("## Checks run\n- 88 passed; nothing is still running\n", False),
     ]
 
     def test_checks_pending(self):

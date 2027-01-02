@@ -9,6 +9,7 @@
   - **`jarvis merge --help` answers**, and Jarvis's own instructions show the `--reason` that `--outcome corrected` needs.
   - **No wake-up for a busy machine when nothing of Jarvis's is running:** the load alert wakes Jarvis only when this checkout has a worker or a selftest running. Otherwise it woke a fresh session that found nothing to stop. `jarvis status` still shows the load.
   - **No "write your handoff now" to a worker that is waiting for its own test run:** the watcher sees the command a Claude worker left running in the background and lets it finish, up to `JARVIS_BUSY_STALL_MIN`.
+  - **Handoffs with a result still to fill in wait:** the watcher knows more of the stand-ins workers write (`RESULTS_PLACEHOLDER`, `STAGE4_RESULTS`, "still running"), and `AGENTS.md` says to write the handoff after the last check has ended.
 
 ## 2.0.1 — 2026-12-28
 
