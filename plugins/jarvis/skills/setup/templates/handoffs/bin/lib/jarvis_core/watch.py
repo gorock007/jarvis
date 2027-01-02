@@ -1560,7 +1560,7 @@ def watch_tick(ctx, br=None, pat=None, settings=None, pr=None, ho=None):
     active = set()
     for line in openmd.running_lines(ctx.open):
         watch_worker(t, line, active)
-    for key, kind, text in machine.watch_events(ctx, t.has):  # machine load and leftover selftest tmux servers
+    for key, kind, text in machine.watch_events(ctx, t.has, ours=bool(active)):  # machine load and leftover selftest tmux servers
         watch_once(t, key, kind, text, "machine")
     # a frozen-screen record whose worker is no longer running is stale (stop_run removes its own)
     try:

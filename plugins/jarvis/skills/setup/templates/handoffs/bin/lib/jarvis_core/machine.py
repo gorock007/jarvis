@@ -410,9 +410,11 @@ def _digest(items):
     return hashlib.sha1(",".join(items).encode()).hexdigest()[:12]
 
 
-def watch_events(ctx, seen, load=None, cpus=None, now=None):
+def watch_events(ctx, seen, load=None, cpus=None, now=None, ours=True):
     """(key, kind, text) for the watcher's watch_once: the load once per episode (ps only when
-    its key is new), the leftover servers once per set (looked for every TMUX_SCAN_SEC)."""
+    its key is new), the leftover servers once per set (looked for every TMUX_SCAN_SEC). ours:
+    a worker of this checkout is running. With none, and no selftest here either, the load is
+    some other program's: Jarvis can't lower it, so it isn't woken (status still says it)."""
     out = []
     try:
         over = load_over(ctx, load, cpus)
@@ -427,7 +429,7 @@ def watch_events(ctx, seen, load=None, cpus=None, now=None):
     scan = now - _last_tmux_scan[0] >= TMUX_SCAN_SEC
     if (key and not seen(key)) or scan:
         table = ps_table()
-    if key and not seen(key):
+    if key and not seen(key) and (ours or selftest_roots(ctx, table)):
         out.append((key, "load", load_text(ctx, over, table).replace(";", ",")))
     if scan:
         _last_tmux_scan[0] = now

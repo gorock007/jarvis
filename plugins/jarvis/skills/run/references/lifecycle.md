@@ -530,7 +530,9 @@ passes the core count times `JARVIS_LOAD_WARN` (default `1.0`, `0` = off). It
 names each selftest of this checkout that is running (`eval/selftest*.sh`,
 `eval/*test.sh`, `eval/*_test.py`), its PID and age, and the worker it belongs
 to. The watcher wakes Jarvis once per episode, and again only after load has
-dropped back under. Status also lists `tmux -L jarvis-selftest-*` servers up
+dropped back under. It does so only when this checkout has a running worker or
+one of those selftests: otherwise the load is another program's, and there is
+nothing for Jarvis to stop. Status also lists `tmux -L jarvis-selftest-*` servers up
 over 60 minutes (killed selftests leave them behind), and the watcher wakes
 once per set of them. `jarvis leftovers --selftest-tmux [--stop]` stops one
 only if no client is attached and every pane is a plain shell, with `tmux -L
