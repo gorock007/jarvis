@@ -2,16 +2,16 @@
 
 ## Start Jarvis
 
-**On Superset**, from a Superset terminal (find your project ID with
-`superset projects list`):
+**On Paradev**, from a Paradev terminal (find your project ID with
+`paradev projects list`):
 
 ```bash
-superset ws create --project <projectId> --name main --checkout local --local \
+paradev ws create --project <projectId> --name main --checkout local --local \
   --agent claude --model claude-opus-5-5 --effort high \
   --prompt "You are Jarvis. Use the jarvis:run skill: read handoffs/JARVIS.md and handoffs/OPEN.md, run handoffs/bin/jarvis start, then tell me what's open."
 ```
 
-Or, in the Superset desktop app, open the project's shared-checkout
+Or, in the Paradev desktop app, open the project's shared-checkout
 workspace, launch Claude Code with model **claude-opus-5-5** and effort **high**, and
 send the same first message.
 
@@ -42,18 +42,18 @@ Workers open as windows in Jarvis's tmux session. `prefix + w` lists them, and
 `tmux attach -t jarvis` gets you back in after you detach or log out (when you
 started the session with the command above).
 
-**On Araniko (formerly Ultron)**, from the repo root:
+**On Araniko**, from the repo root:
 
 ```bash
-ultron project add .
-ultron agent spawn --role jarvis --agent claude --model claude-opus-5-5 --effort high \
+araniko project add .
+araniko agent spawn --role nayo --agent claude --model claude-opus-5-5 --effort high \
   --permission-mode bypassPermissions --title jarvis \
   --prompt "You are Jarvis. Use the jarvis:run skill: read handoffs/JARVIS.md and handoffs/OPEN.md, run handoffs/bin/jarvis start, then tell me what's open."
 ```
 
 Then talk to it in the Araniko app. Workers show up there as sessions.
 
-**Headless (any plain terminal or ADE, without Superset, Araniko or tmux)**, from the repo root:
+**Headless (any plain terminal or ADE, without Paradev, Araniko, Rex or tmux)**, from the repo root:
 
 ```bash
 claude --model claude-opus-5-5 --effort high 'You are Jarvis. Use the jarvis:run skill: read handoffs/JARVIS.md and handoffs/OPEN.md, run handoffs/bin/jarvis start, then tell me what is open.'
@@ -61,7 +61,7 @@ claude --model claude-opus-5-5 --effort high 'You are Jarvis. Use the jarvis:run
 
 Or open an ADE in the repo root and send the same first message. On headless, `jarvis start` writes `Jarvis session: external · <agent>/<model>` in `OPEN.md`, workers run as supervised background processes (needing `python3`, `perl` and `jq`), and `handoffs/bin/jarvis watch --start` runs the watcher as a background job (stop it with `handoffs/bin/jarvis watch --stop`). Because nothing can type into an arbitrary terminal or ADE, Jarvis is **not** woken or idle-cleared automatically: watcher alerts queue in an inbox shown by `handoffs/bin/jarvis status` with a token, and `handoffs/bin/jarvis watch --ack <token>` clears that batch once handled (if new alerts arrived meanwhile, the batch is kept).
 
-On Superset, Araniko and tmux, Jarvis starts the watcher (`handoffs/bin/jarvis watch --start`) in a terminal of its own. It's a plain loop with no model, so it costs no tokens, and it wakes Jarvis automatically when a handoff lands, or when a worker hits a usage limit, sits at a prompt, or freezes. Headless runs that same loop.
+On Paradev, Araniko, Rex and tmux, Jarvis starts the watcher (`handoffs/bin/jarvis watch --start`) in a terminal of its own. It's a plain loop with no model, so it costs no tokens, and it wakes Jarvis automatically when a handoff lands, or when a worker hits a usage limit, sits at a prompt, or freezes. Headless runs that same loop.
 
 ## Jarvis on another agent
 
@@ -76,7 +76,7 @@ JARVIS_LEAD_EFFORT=              # codex only; empty = high
 JARVIS_LEAD_PERMISSIONS=full     # full: Jarvis runs commands without asking; ask: its CLI asks
 ```
 
-Then, from the repo root, in the tmux pane, Superset terminal, or (on headless)
+Then, from the repo root, in the tmux pane, Paradev terminal, or (on headless)
 plain terminal Jarvis is to run in:
 
 ```bash
@@ -150,14 +150,17 @@ Jarvis keeps two things apart: the **host**, which runs workers,
 and the **agent**, which is the CLI inside each one.
 
 When `JARVIS_HOST` is unset in `handoffs/jarvis.conf`, `handoffs/bin/jarvis`
-detects the host in order: **Superset → Araniko → Rex → tmux → headless** (as the last
+detects the host in order: **Paradev → Araniko → Rex → tmux → headless** (as the last
 default). A host set explicitly in `JARVIS_HOST` never falls back to another if
 it fails. Commands targeting an `hl-…` run ID always route to `headless`.
 
+Two hosts go by their apps' earlier names in settings: `JARVIS_HOST` and
+`install.sh --host` take `superset` for Paradev and `ultron` for Araniko.
+
 | Host | Picked when | Workers run as |
 | --- | --- | --- |
-| Superset | `$SUPERSET_WORKSPACE_ID` is set (a Superset terminal) | Superset terminals: `superset terminals create` for agy, `superset agents create` for other agents |
-| Araniko (host: ultron) | `$ULTRON_SESSION_ID` is set (an Araniko session) | Araniko sessions, via `ultron agent spawn`; a chat Jarvis is read and woken through `ultron chat` |
+| Paradev (`superset`) | `$SUPERSET_WORKSPACE_ID` is set (a Paradev terminal) | Paradev terminals: `superset terminals create` for agy, `superset agents create` for other agents |
+| Araniko (`ultron`) | `$ULTRON_SESSION_ID` is set (an Araniko session) | Araniko sessions, via `ultron agent spawn`; a chat Jarvis is read and woken through `ultron chat` |
 | Rex | `$REX_BLOCK` is set (a Rex tab) | background tabs in Jarvis's Rex session (`rex window new --focus=false --keep-open`), using `JARVIS_AGENT_<name>` |
 | tmux | `$TMUX` is set (inside tmux) | windows in Jarvis's tmux session, tagged so Jarvis only closes its own |
 | headless | last default when none of the above is set, or `JARVIS_HOST=headless` (needs `python3`, `perl` and `jq`) | supervised background processes (`hl-…` runs) managed by `handoffs/bin/jarvis-headless.py`; each run stays open and readable after exit until merge or close |
@@ -177,10 +180,10 @@ CLIs (`claude`, `codex`, `opencode`, `agy`): `JARVIS_AGENT_*` lines in
 refused. See [`hosts.md`, "headless"](../plugins/jarvis/skills/run/references/hosts.md#headless)
 for the exact invocations and limits.
 
-Agents: Superset launches agy from `JARVIS_AGENT_agy` in a plain terminal,
+Agents: Paradev launches agy from `JARVIS_AGENT_agy` in a plain terminal,
 using the same launch script, hooks and session folder trust as tmux. This
-needs no Superset agent config and accepts any model from `agy models`,
-including `gemini-4-neon-high`. Superset launches other agents from its
+needs no Paradev agent config and accepts any model from `agy models`,
+including `gemini-4-neon-high`. Paradev launches other agents from its
 presets; Araniko launches its own agents. On tmux, `handoffs/jarvis.conf`
 holds one launch line per agent. `claude`, `codex`, `opencode` and `agy`
 are built in. Another tmux agent is one more line:

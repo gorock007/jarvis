@@ -24,7 +24,7 @@ It shows the brief's title and checkout and asks you to type its slug. Then
 set `model: fable` in the brief and ask Jarvis to spawn it. The authorization
 is single-use, tied to that brief's text, and expires after
 `JARVIS_FABLE_TTL_MIN` minutes (120). It also can't pass the red band. On
-Superset you first need an agent config that allows Fable, named in
+Paradev you first need an agent config that allows Fable, named in
 `JARVIS_FABLE_SUPERSET_AGENT` (the steps are in `jarvis.conf`). `jarvis fable
 list` shows what's pending and what was used, and `jarvis fable revoke
 <brief>` cancels one. Every use is logged in `~/.jarvis/fable/audit.log`.
