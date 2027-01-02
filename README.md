@@ -3,16 +3,17 @@
 **You talk to one agent. A team of agents does the building.**
 
 Jarvis is an open-source workflow for running one coordinating agent plus a
-fleet of workers, in [Superset](https://superset.sh),
-[Araniko](https://araniko.dev) (formerly Ultron), Rex,
-[tmux](https://github.com/tmux/tmux), or **headless** (supervised background
-processes from any plain terminal or ADE, with no terminal host required). It ships as a Claude
-Code plugin, with an installer for machines without Claude Code. The coordinating agent, called Jarvis, plans the work and writes
-a short brief for each task. It starts worker agents (Claude Code, Codex,
-OpenCode, agy, or any other agent CLI) in separate terminals (or background
-processes on headless), reviews what they
-hand back, and commits it. You never manage the
-workers. You talk to Jarvis, and Jarvis manages them.
+fleet of workers. It runs in [Paradev](https://paradev.com),
+[Araniko](https://araniko.dev), Rex or [tmux](https://github.com/tmux/tmux),
+or **headless**: background processes started from any plain terminal or ADE.
+It ships as a Claude Code plugin, with an installer for machines without
+Claude Code.
+
+The coordinating agent, called Jarvis, plans the work and writes a short brief
+for each task. It starts worker agents (Claude Code, Codex, OpenCode, agy, or
+any other agent CLI) in terminals of their own, reviews what they hand back,
+and commits it. You never manage the workers. You talk to Jarvis, and Jarvis
+manages them.
 
 ```
 you ──▶ Jarvis (Claude Code · opus 5.5 · high)
@@ -31,9 +32,9 @@ hands back. The **band** is how much of your 5-hour usage is spent: green, amber
 
 Jarvis is a good fit if you:
 
-- **Use Claude Code**, and maybe Codex, OpenCode or agy too, in Superset, in Araniko, in Rex, in a
-  terminal with tmux (locally, over SSH, or on a server), or headless from any
-  plain terminal or ADE.
+- **Use Claude Code**, and maybe Codex, OpenCode or agy too, in Paradev,
+  Araniko, Rex, a terminal with tmux (locally, over SSH, or on a server), or
+  any plain terminal or ADE.
 - **Build a product day to day** and want several agents working in parallel
   without keeping track of each terminal yourself.
 - **Keep running out of usage**, and want the expensive models saved for hard
@@ -44,15 +45,13 @@ Jarvis is a good fit if you:
 
 It's probably not for you if:
 
-- **You want live terminal wakes without Superset, Araniko or tmux.** The
-  built-in `headless` host runs workers as supervised background processes from
-  any plain terminal or ADE (needing only `python3`, `perl` and `jq`), with one
-  tradeoff: nothing can type into Jarvis's session, so watcher alerts wait in
-  `jarvis status` (`jarvis watch --ack <token>`) instead of waking or clearing
-  Jarvis automatically. For live terminal wakes, use Superset, Araniko or tmux.
+- **You want Jarvis to wake by itself in a plain terminal.** On Paradev,
+  Araniko, Rex and tmux, a watcher wakes Jarvis when a worker finishes or gets
+  stuck. On headless nothing can type into Jarvis's session, so those alerts
+  wait in `jarvis status` until you next talk to it.
 - **You only need one large parallel job**, like splitting a migration into
-  ten slices. Superset's built-in `superset:orchestrate` skill is made for
-  that. See the [comparison](docs/faq.md#jarvis-vs-supersetorchestrate).
+  ten slices. Paradev's built-in `paradev:orchestrate` skill is made for
+  that. See the [comparison](docs/faq.md#jarvis-vs-paradevorchestrate).
 - **You'd rather work in a single agent session** and review every edit as it
   happens.
 
@@ -60,7 +59,7 @@ It's probably not for you if:
 
 | Requirement | Why |
 | --- | --- |
-| A host for the workers: the [Superset](https://docs.superset.sh/install) desktop app and CLI (Superset host only: Claude Code configured as an agent, built against CLI v1.28), **or** [Araniko](https://araniko.dev) (formerly Ultron), **or** Rex, **or** [tmux](https://github.com/tmux/tmux/wiki/Installing) 3.0+, **or** built-in **headless** (no terminal host required; needs `python3`, `perl` and `jq`) | Superset, Araniko, Rex and tmux give workers live terminals and automatic watcher wakes; headless runs workers as supervised background processes from any plain terminal or ADE with alerts queued in `jarvis status`. See [Hosts and agents](docs/hosts.md#hosts-and-agents). |
+| A host for the workers, one of: the [Paradev](https://docs.paradev.com/install) desktop app and CLI, with Claude Code set up as an agent; [Araniko](https://araniko.dev) (a Mac app); Rex; [tmux](https://github.com/tmux/tmux/wiki/Installing) 3.0+; or nothing extra, for **headless** | The first four give workers live terminals and wake Jarvis automatically; headless runs them in the background. See [Hosts and agents](docs/hosts.md#hosts-and-agents). |
 | [Claude Code](https://claude.com/claude-code) CLI on your PATH | Jarvis itself and most workers run on it. Jarvis can run on agy, Codex or OpenCode instead: see [Jarvis on another agent](#jarvis-on-another-agent) |
 | A git repository | Jarvis commits each handoff |
 | `python3` 3.9 or newer | `handoffs/bin/jarvis` runs part of itself in Python (`handoffs/bin/lib/jarvis_core/`, standard library only). macOS's Command Line Tools ship 3.9; setup and `--upgrade` refuse without it |
@@ -90,8 +89,8 @@ asks **three** questions in one message, with answers already guessed from
 your repo, so you can often just say "yes": the checks workers run before
 handing off; how many Claude sessions may run in this checkout at once,
 Jarvis included (default `unlimited`); and whether to add the statusline tap that lets
-Jarvis read your 5-hour usage. The other ten settings are shown once as
-defaults you can change. Say "advanced" to be asked all 13. It then writes
+Jarvis read your 5-hour usage. The other 11 settings are shown once as
+defaults you can change. Say "advanced" to be asked all 14. It then writes
 `CLAUDE.md`, `AGENTS.md`, `handoffs/` and `.claude/`, merging into any that
 exist and showing you the diff first. After that it asks one more yes/no, on a
 user-level model restriction (the Fable backstop, which edits
@@ -112,7 +111,7 @@ command above, `tmux attach -t jarvis` gets you back in after you detach or
 log out. Workers run unattended. Claude workers launch in
 Claude Code's auto mode, which reviews what they do, and can't run the git
 commands only Jarvis runs (`JARVIS_WORKER_PERMISSIONS` in
-`handoffs/jarvis.conf`). Superset and Ultron launch Claude with their own
+`handoffs/jarvis.conf`). Paradev and Araniko launch Claude with their own
 settings. Codex and agy workers skip their permission checks, so their brief
 is the fence. Setup lets Jarvis run its
 read-only commands (band, sessions, read …) without asking; anything that starts,
@@ -129,7 +128,7 @@ into numeric limits in `handoffs/jarvis.conf`); if you set a cap and
 report provider advisories and unified multi-CLI activity across Claude,
 Codex, OpenCode and agy.
 
-On Superset, Araniko, Rex or headless, the start command differs: see
+On Paradev, Araniko, Rex or headless, the start command differs: see
 [docs/hosts.md](docs/hosts.md).
 
 ## Jarvis on another agent
@@ -178,13 +177,15 @@ marketplace), so don't run it twice. The others:
   to upgrade an existing 0.3+ repo. See
   [docs/install.md](docs/install.md#option-4-without-claude-code-installsh).
 
-[docs/install.md](docs/install.md) also covers checking that it installed and
-moving from `superset-jarvis`.
+[docs/install.md](docs/install.md) also covers checking that it installed.
+
+**Upgrading:** update the plugin, then say "upgrade Jarvis in this repo" in each
+repo that uses it. The [changelog](CHANGELOG.md) says what changed.
 
 ## Learn more
 
-- [Install](docs/install.md): all options, checking it, moving from superset-jarvis
-- [Hosts](docs/hosts.md): starting Jarvis on Superset, Araniko, Rex, tmux or headless; Jarvis on another agent; lead handover; agents and custom hosts
+- [Install](docs/install.md): all options, and checking that it worked
+- [Hosts](docs/hosts.md): starting Jarvis on Paradev, Araniko, Rex, tmux or headless; Jarvis on another agent; lead handover; agents and custom hosts
 - [How it works](docs/how-it-works.md): what it does, talking to Jarvis, what gets added to your repo, customizing
 - [Teams](docs/teams.md): several people, one Jarvis each, contributor branches
 - [Model routing](docs/routing.md): which agent and model gets which task
@@ -192,7 +193,8 @@ moving from `superset-jarvis`.
 - [Worker lifecycle and heavy checks](docs/lifecycle.md): budgets, `jarvis doctor`, `jarvis lock`
 - [The Fable rule](docs/fable.md): why it is off, and how to authorize one brief
 - [Optional: Jev](docs/jev.md): brief lint and worker polling
-- [FAQ and troubleshooting](docs/faq.md), including Jarvis vs. `superset:orchestrate`
+- [FAQ and troubleshooting](docs/faq.md), including Jarvis vs. `paradev:orchestrate`
+- [Changelog](CHANGELOG.md): what changed in each version
 - [Contributing](CONTRIBUTING.md): repository layout, contributing, publishing a version
 
 ## Results
@@ -208,8 +210,12 @@ API-equivalent estimates at list prices, not subscription usage.
 The target is ≤ 0.3. The baseline is in
 [docs/benchmarks/2026-11-baseline.md](docs/benchmarks/2026-11-baseline.md).
 Watcher wake latency and false-stall measurements are in
-[docs/benchmarks/2026-11-phase3.md](docs/benchmarks/2026-11-phase3.md);
-post-v1.0 multi-lead cost benchmarks are still being collected.
+[docs/benchmarks/2026-11-phase3.md](docs/benchmarks/2026-11-phase3.md).
+
+Mistakes agents kept making in real use are replayed as tests, with real Claude
+Code sessions in small throwaway repos. Jarvis passed 19% of them before the
+fixes in 2.1.0, and 97% after. What that does and doesn't show is in
+[docs/benchmarks/2027-01-agent-failures.md](docs/benchmarks/2027-01-agent-failures.md).
 
 ## License
 

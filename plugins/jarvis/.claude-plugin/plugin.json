@@ -1,7 +1,7 @@
 {
 	"name": "jarvis",
 	"version": "2.1.0",
-	"description": "Run one main agent (Jarvis) that delegates building to worker agents (Claude Code, Codex, OpenCode or any agent CLI) on separate terminals in Superset, Ultron or tmux, with usage-aware model routing and a handoff system.",
+	"description": "Run one main agent (Jarvis) that delegates building to worker agents (Claude Code, Codex, OpenCode or any agent CLI) on separate terminals in Paradev, Araniko, Rex or tmux, with usage-aware model routing and a handoff system.",
 	"author": {
 		"name": "Gorock",
 		"url": "https://github.com/gorock007"
@@ -9,5 +9,5 @@
 	"homepage": "https://github.com/gorock007/jarvis",
 	"repository": "https://github.com/gorock007/jarvis",
 	"license": "MIT",
-	"keywords": ["superset", "tmux", "orchestration", "multi-agent", "workflow"]
+	"keywords": ["paradev", "araniko", "tmux", "orchestration", "multi-agent", "workflow"]
 }

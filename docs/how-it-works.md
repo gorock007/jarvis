@@ -5,7 +5,7 @@
 | | |
 | --- | --- |
 | 🧠 **One lead agent** | You talk only to Jarvis. It plans, decides, and briefs, and it does no editing in its own terminal. |
-| 🛠️ **Parallel workers** | Each task runs in its own terminal (a Superset terminal, an Araniko session or a tmux window) on the same checkout. Jarvis starts independent tasks at the same time. |
+| 🛠️ **Parallel workers** | Each task runs in its own terminal (a Paradev terminal, an Araniko session, a Rex tab or a tmux window) on the same checkout. Jarvis starts independent tasks at the same time. |
 | 🎯 **Model routing** | Each task goes to the cheapest agent and model that can do it well: Claude Code (`claude-opus-5-5` / `sonnet` / `haiku`), Codex, or OpenCode's free models. `fable` is off unless you authorize one brief yourself. |
 | 📉 **Usage bands** | Jarvis reads Claude Code's own 5-hour usage numbers and the burn rate. Past 50%, on pace to run out, or with no fresh reading, the band turns amber (lowering any opt-in caps you set). Past 75%, it turns red and new top/workhorse Claude work goes to Codex. `jarvis status` (`claude caps:` + tap diagnosis + provider route lines) and `jarvis band` show both Claude enforcement and advisory non-Claude routes. |
 | 🚦 **Caps on Claude sessions** | `unlimited` by default so Opus and other Claude models run uncapped; set whole numbers in `handoffs/jarvis.conf` (`JARVIS_MAX_CLAUDE_GLOBAL`, `JARVIS_MAX_CLAUDE`, `JARVIS_MAX_OPUS`, plus amber/red overrides) to opt into machine-wide, per-project or Opus worker limits. Codex, OpenCode and agy don't count, and the Fable gate and red-band routing to Codex hold either way. |

@@ -53,7 +53,7 @@ review off agy workers (an agy Jarvis lead may still be sole reviewer). Suffixes
 (`-low`, `-medium`, `-high`, `-xhigh`, `-max`) carry the effort in the model ID,
 so spawn omits `--effort`; `agy -p /quota` checks remaining Gemini quota, and a
 429 `RESOURCE_EXHAUSTED` reply is a capacity error, not a crash. It works on
-both Superset (launched in a plain terminal, with no Superset agent config
+both Paradev (launched in a plain terminal, with no Paradev agent config
 needed) and tmux.
 
 **Claude session caps are `unlimited` by default**, so Opus and the other
