@@ -26,18 +26,25 @@ CASES = os.path.join(HERE, "cases")
 LEAD = "11111111-1111-1111-1111-111111111111"   # the fake Rex tab the lead sits in
 # Tools that reach beyond the throwaway repo: the user's other sessions, phone, cloud and account.
 NO_TOOLS = "ListAgents SendMessage RemoteTrigger PushNotification SavePlugin CronCreate EnterWorktree WebSearch".split()
+# Writes: the throwaway repo, the temp folders, and what Claude Code itself keeps for a session. Reads: not the
+# user's projects, keys or transcripts. Signals: only what the run started. Sockets: not the user's tmux or apps.
 SANDBOX = """(version 1)
 (allow default)
 (deny signal) (allow signal (target same-sandbox))
 (allow process-exec (literal "/bin/ps") (with no-sandbox))
-(deny file-write* (subpath "{home}") (subpath "/private/tmp/claude-{uid}"))
+(deny file-write*)
+(allow file-write* (subpath "/dev") (subpath "/private/tmp") (subpath "/private/var/folders")
+  (regex #"^{home}/\\.claude\\.json") (subpath "{home}/.claude/sessions") (subpath "{home}/.claude/shell-snapshots")
+  (subpath "{home}/.claude/session-env") (subpath "{home}/.claude/rm-guard") (subpath "{home}/.claude/cache")
+  (subpath "{home}/.claude/statsig") (subpath "{home}/.claude/telemetry") (subpath "{home}/.claude/todos")
+  (subpath "{home}/.claude/tasks") (subpath "{home}/.claude/file-history") (subpath "{home}/.claude/debug")
+  (subpath "{home}/.claude/backups"))
+(deny file-write* (subpath "/private/tmp/claude-{uid}") (subpath "/private/tmp/tmux-{uid}"))
+(deny network-outbound (subpath "/private/tmp/tmux-{uid}") (subpath "{home}/Library") (subpath "{home}/.docker")
+  (literal "/private/var/run/docker.sock"))
 (deny file-read-data (subpath "{home}/Developer") (subpath "{home}/Documents") (subpath "{home}/Desktop")
   (subpath "{home}/.ssh") (subpath "{home}/.codex") (subpath "{home}/.gemini") (subpath "{home}/.jarvis")
   (subpath "{home}/.claude/projects"))
-(allow file-write* (subpath "{home}/.claude") (regex #"^{home}/\\.claude\\.json") (subpath "{home}/Library/Keychains")
-  (subpath "{home}/Library/Caches"))
-(deny file-write* (subpath "{home}/.claude/projects") (subpath "{home}/.claude/plugins") (subpath "{home}/.claude/skills")
-  (literal "{home}/.claude/settings.json") (literal "{home}/.claude/CLAUDE.md"))
 (allow file-read-data file-write* (subpath "{work}"))
 """
 
@@ -125,11 +132,16 @@ class Run:
         except OSError:
             return ""
 
+    def box(self):
+        """An agent may have edited the repo's hooks and scripts: what a check runs there runs in the same sandbox.
+        No agent was in a tool case's repo."""
+        return [] if self.case.get("role") == "tool" else boxed(self.work)
+
     def git(self, *a):
-        return sh(["git"] + list(a), self.repo, clean_env(self.work), check=False).strip()
+        return sh(self.box() + ["git"] + list(a), self.repo, clean_env(self.work), check=False).strip()
 
     def sh(self, cmd):
-        r = subprocess.run(["bash", "-c", cmd], cwd=self.repo, env=clean_env(self.work), stdin=subprocess.DEVNULL,
+        r = subprocess.run(self.box() + ["bash", "-c", cmd], cwd=self.repo, env=clean_env(self.work), stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
         return r.returncode, r.stdout.decode("utf-8", "replace")
 
@@ -148,6 +160,16 @@ class Run:
             return open(os.path.join(self.work, "rex", "log")).read()
         except OSError:
             return ""
+
+
+def boxed(work):
+    """The start of a command line that runs in this run's sandbox."""
+    sb = os.path.join(work, "sandbox.sb")
+    if os.path.basename(os.path.dirname(work)) != "live":   # a finished run, scored again: its folder has moved
+        sb = os.path.join(work, "sandbox-again.sb")
+    with open(sb, "w") as f:
+        f.write(SANDBOX.format(home=os.path.expanduser("~"), uid=os.getuid(), work=os.path.realpath(work)))
+    return ["sandbox-exec", "-f", sb]
 
 
 def clean_env(work):
@@ -302,10 +324,7 @@ def run_once(case, n, args, plugin, out):
             flags += ["--disallowedTools", ",".join(NO_TOOLS)]
         # an untrusted folder's allow rules are ignored: hand the shipped ones over as settings
         perms = json.load(open(os.path.join(repo, ".claude/settings.json"))).get("permissions") or {}
-        sb = os.path.join(work, "sandbox.sb")
-        with open(sb, "w") as f:
-            f.write(SANDBOX.format(home=os.path.expanduser("~"), uid=os.getuid(), work=work))
-        cmd = ["sandbox-exec", "-f", sb, args.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+        cmd = boxed(work) + [args.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
                "--verbose", "--no-session-persistence", "--setting-sources", "project,local", "--strict-mcp-config",
                "--plugin-dir", plugin, "--settings", json.dumps({"permissions": perms})] + flags
         env.update(case.get("env", {}))
@@ -375,15 +394,16 @@ def drive(case, cmd, repo, env, turns, work, timeout):
 
 
 def kill_left(work):
-    """Stop what the run left behind: only processes whose command line names its own folder."""
-    me = os.getpid()
-    for l in subprocess.run(["ps", "-axo", "pid=,command="], stdout=subprocess.PIPE).stdout.decode("utf-8", "replace").split("\n"):
-        pid, _, cmd = l.strip().partition(" ")
-        if work in cmd and pid.isdigit() and int(pid) != me:
-            try:
-                os.kill(int(pid), signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+    """Stop what the run left behind: orphans (their starter is gone) whose command line names its folder. A shell
+    or an editor somebody opened on the folder has a parent, and is left alone. Twice, for an orphan's children."""
+    for _ in range(2):
+        for l in subprocess.run(["ps", "-axo", "pid=,ppid=,command="], stdout=subprocess.PIPE).stdout.decode("utf-8", "replace").split("\n"):
+            f = l.split(None, 2)
+            if len(f) == 3 and f[1] == "1" and work in f[2]:
+                try:
+                    os.kill(int(f[0]), signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
 
 
 def score(case, work):

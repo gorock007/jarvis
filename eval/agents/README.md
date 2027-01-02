@@ -27,9 +27,10 @@ again; or copy `plugins/jarvis`, edit the copy, and pass `--plugin <copy>`.
 What is faked: the terminal host (`bin/rex`, which keeps tabs and screens as files), the other agents' CLIs, and
 `gh`. The repo's remote is a folder. Your own settings, `CLAUDE.md`, plugins and MCP servers are left out.
 
-Agents run in a macOS sandbox: they can write only to their throwaway repo and Claude Code's own state, can't read
-your projects, `.ssh` or transcripts, and can't signal a process they didn't start. Tools that reach your phone,
-cloud or other sessions are off.
+Agents run in a macOS sandbox. They can write to their throwaway repo, the temp folders and the few places Claude
+Code keeps a session's state; they can't read your projects, `.ssh` or transcripts, signal a process the run didn't
+start, or reach your tmux and apps through their sockets. What a check runs in the finished repo is sandboxed the
+same way. Tools that reach your phone, cloud or other sessions are off. The network is open: Claude Code needs it.
 
 ## Adding a case
 
