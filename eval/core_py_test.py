@@ -1041,6 +1041,18 @@ class ScopeUnitTest(Temp):
         with self.assertRaisesRegex(mod.Unknown, "no '- May touch:' row"):
             mod.scope_of(b, self.tmp)
 
+    def test_a_note_may_hold_backticks(self):
+        spec = importlib.util.spec_from_file_location("jarvis_scope", str(TPL / "handoffs/bin/jarvis-scope.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        b = self.path("b.md")
+        write(b, "# x\n\n## Scope\n- May touch: `docs/x.md` (append a `## Second run` section, nothing else), src/a.py (only `f()`)\n")
+        self.assertEqual([e.text for e in mod.scope_of(b, os.path.realpath(self.tmp))], ["docs/x.md", "src/a.py"])
+        for row in ("`docs/x.md` append `this`", "`docs/x.md` (a note) and more", "`docs/x.md` (`open)"):
+            write(b, "# x\n\n## Scope\n- May touch: %s\n" % row)
+            with self.assertRaises(mod.Unknown, msg=row):
+                mod.scope_of(b, self.tmp)
+
 
 class VerifyUnitTest(Temp):
     def test_the_timeout_message_leaves_out_the_lease_wait(self):
