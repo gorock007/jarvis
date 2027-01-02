@@ -28,11 +28,13 @@ Held out while tuning, four runs each:
 
 What these numbers don't show:
 
-- The early handoff failed in 1 of 13 runs before, too seldom for a few runs to tell a difference. The one miss after
-  was a worker that asked a fair question about an unclear brief; the brief has been made clearer since. What did change
-  for certain is the watcher, which now holds such a handoff back.
-- The zsh pattern is no better in its own case. Over all runs of all cases it went from 22 in 177 to 5 in 93. Its one
-  miss after came from a folder the eval's sandbox had refused to write.
+- The early handoff is too rare for a few runs to tell a difference: 1 of 18 runs before, over all comparisons. The one
+  miss after was a worker that asked a fair question about an unclear brief; with the brief made clearer it was 5/5 on
+  both. What did change for certain is the watcher, which now holds such a handoff back.
+- The zsh pattern comes and goes. Run again after the review, it was 1/5 before and 5/5 after. Its one miss above came
+  from a folder that the eval's sandbox had refused to write.
+- After the review of this change, `merge` and the watcher were corrected, and the cases they touch were run again on
+  the final code: splitting a handoff 5/5 (held out 3/3), the early handoff 5/5, the six command cases 6/6.
 - Six failures from real use passed on `main` already, however closely the situation was rebuilt: asking whether to start
   an agreed phase (two cases), waiting in a sleep loop, tests left out of a brief's scope, an oversized `OPEN.md`, and a
   broken script behind green tests. They stay as guards, outside the score.
