@@ -16,8 +16,22 @@ from jarvis_core import Die, bridge, gitio, handoff, logs, openmd, records, runs
 H = "handoffs"
 USAGE = ("usage: jarvis merge <handoffs/file.md> [--check] [-m msg] [--outcome clean|corrected|escalated|respawned "
          "[--reason checks|scope|logic|other]] [--no-push] [--keep-open]")
+HELP = """%s
+Commits exactly the handoff's listed files, with the handoff, its brief and OPEN.md, then pushes and closes the worker.
+  --check [--verify [--reuse]]  commit nothing: compare the file list with git status (and run the brief's verify blocks)
+  -m msg                        the commit message (otherwise the handoff's title)
+  --outcome clean               how the review went; also escalated, respawned
+  --outcome corrected --reason checks|scope|logic|other
+                                the worker had to fix something: corrected always takes a reason
+  --no-push                     commit only
+  --keep-open                   leave the worker's terminal open
+Several commits for one handoff: commit the first pieces yourself (git commit), then merge. It takes the files still
+changed, and accepts those you committed since the worker started. That needs no --force, which drops the file-list check.
+Run --check --verify before the first of those commits: it tests the handoff's changes as one.
+""" % USAGE
 OUTCOMES = ("clean", "corrected", "escalated", "respawned")
 REASONS = ("checks", "scope", "logic", "other")
+_WORKER = re.compile(r"(?m)^Co-Authored-By: .*> worker$")  # the trailer merge ends its commits with
 TRAILERS = (("claude", "Claude Code"), ("codex", "Codex"), ("opencode", "OpenCode"), ("agy", "Antigravity"))
 
 
@@ -101,7 +115,27 @@ def _say(s):
     sys.stdout.write(s + "\n")
 
 
+def _committed_since(ctx, brief, files):
+    """{file: short commit} for the listed files that Jarvis has committed itself since the brief's worker was
+    last spawned, when it splits one handoff into several commits. A commit `jarvis merge` made is another
+    handoff's and doesn't count: that this worker's edit to a shared file is in it is nobody's claim. Empty
+    without a run on record, as nothing says since when."""
+    st = records.RecordStore(ctx.state)
+    began = [int(s) for s in (st.get(r, "spawned") for r in (runreg.runs_of(ctx, brief) if brief else [])) if s.isdigit()]
+    out = {}
+    for f in files if began else []:
+        for sha, when, msg, paths in gitio.commits_of(ctx.root, f):
+            # the author's time: a rebase onto the remote's new commits keeps it
+            if when >= max(began) and not _WORKER.search(msg) and not any(p.startswith(H + "/merged/") for p in paths):
+                out[f] = sha
+                break
+    return out
+
+
 def cmd_merge(ctx, args):
+    if args and args[0] in ("-h", "--help", "help"):
+        sys.stdout.write(HELP)
+        return 0
     o = _args(args)
     ho, check, verify, reuse = o["ho"], o["check"], o["verify"], o["reuse"]
     outcome, reason = o["outcome"], o["reason"]
@@ -124,7 +158,7 @@ def cmd_merge(ctx, args):
     if reason not in ("",) + REASONS:
         raise Die("--reason %s: give checks, scope, logic or other" % reason)
     if outcome == "corrected" and not reason:
-        raise Die("--outcome corrected needs --reason checks|scope|logic|other")
+        raise Die("--outcome corrected needs --reason checks|scope|logic|other (nothing merged)")
     if reason and outcome != "corrected":
         raise Die("--reason goes only with --outcome corrected")
     status = _first_word(handoff.field("status", at(ho)))
@@ -144,6 +178,7 @@ def cmd_merge(ctx, args):
     gone = {orig for xy, _, orig in entries if orig and "R" in xy}
     seen = set(changed) | gone
     bad = 0
+    early = _committed_since(ctx, brief, [f for f in files if f not in seen])
     for f in files:
         if verify:
             break  # the verifier's strict reading of ## Files gives the verdict
@@ -151,6 +186,8 @@ def cmd_merge(ctx, args):
             pass
         elif os.path.exists(at(f)) and gitio.check_ignore(root, f):
             _say("  · git-ignored, won't be committed: %s" % f)  # merge skips it, as git add would refuse it
+        elif f in early:
+            _say("  · already committed in %s: %s" % (early[f], f))
         else:
             _say("  ✗ listed but not changed: %s" % f)
             bad = 1
@@ -407,6 +444,10 @@ def _commit(ctx, o, ho, status, brief, agent, files, bad, push):
         if msg:
             _say(msg)
 
+    gd = gitio.git_dir(root)
+    if gd and not os.access(gd, os.W_OK):   # before anything moves
+        raise Die("can't write %s, so there is no committing from here (nothing merged). If your agent runs commands in a "
+                  "sandbox, run this one outside it" % gd)
     os.makedirs(at(H + "/merged"), exist_ok=True)
     dest = "%s/merged/%s" % (H, os.path.basename(ho))
     old_tracked = gitio.is_tracked(root, ho)

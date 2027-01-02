@@ -281,6 +281,16 @@ class WatchTest(Temp):
         self.assertEqual(machine.watch_events(self.ctx(JARVIS_LOAD_WARN="0"), has, 99.0, 11, now=1240), [])
         self.assertEqual(machine.watch_events(self.ctx(JARVIS_LOAD_WARN="bad"), has, 99.0, 11, now=1300), [])
 
+    def test_load_that_is_not_ours(self):
+        s, has = self.seen()
+        self.fake.ps(ps_line(P + 1, 1, "10:00", "/bin/zsh"))
+        self.assertEqual(machine.watch_events(self.ctx(), has, 20.0, 11, now=1000, ours=False), [], "no worker, no selftest here")
+        self.assertEqual([k for _, k, _ in machine.watch_events(self.ctx(), has, 20.0, 11, now=1060)], ["load"],
+                         "a worker started in the same episode")
+        self.fake.ps(ps_line(P + 1, 1, "10:00", "bash %s/eval/selftest.sh" % self.root))
+        self.assertEqual([k for _, k, _ in machine.watch_events(self.ctx(), has, 20.0, 11, now=1120, ours=False)], ["load"],
+                         "a selftest of this checkout")
+
     def test_tmux_once_per_set(self):
         s, has = self.seen()
         old = [ps_line(P + 1, 1, "1-00:00:00", "tmux -L jarvis-selftest-111 new-session -d"),
@@ -420,6 +430,11 @@ class BinTest(Temp):
     def test_watch_once(self):
         if os.getloadavg()[1] <= (os.cpu_count() or 1) * 0.0001:
             self.skipTest("this machine's load is too low to cross even a tiny threshold")
+        p = self.jarvis("watch", "--once", JARVIS_LOAD_WARN="0.0001")
+        self.assertNotIn("machine load", p.stdout.decode(), "no worker here: the load isn't Jarvis's to lower")
+        with open(os.path.join(self.root, "handoffs/OPEN.md"), "a") as fh:
+            fh.write("\n## Running workers\n- 10:00 · claude/x high · term w1 · handoffs/briefs/w.md\n")
+        os.unlink(os.path.join(self.root, "handoffs/.jarvis/watch.seen"))
         p = self.jarvis("watch", "--once", JARVIS_LOAD_WARN="0.0001")
         self.assertEqual(p.returncode, 0, p.stderr)
         with open(os.path.join(self.root, "handoffs/.jarvis/watch.seen")) as fh:

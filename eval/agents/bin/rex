@@ -1,0 +1,34 @@
+#!/bin/sh
+# A Rex host that exists only in $REX_DIR: tabs are lines in `blocks`, screens are files.
+# A new tab runs the case's worker.sh, when it has one, in place of an agent.
+printf '%s\n' "$*" >> "$REX_DIR/log"
+tab() { printf '\t'; }
+block() { while [ $# -gt 0 ]; do case "$1" in -b|--block) printf '%s' "$2"; return ;; esac; shift; done; }
+case "$1 $2" in
+  "window new")
+    shift 2; label=""
+    while [ $# -gt 0 ]; do
+      case "$1" in -s|-c|--shell|--env) shift 2 ;; --) shift; break ;; -*) shift ;; *) [ -n "$label" ] || label=$1; shift ;; esac
+    done
+    n=$(( $(cat "$REX_DIR/n" 2>/dev/null || echo 1) + 1 )); echo "$n" > "$REX_DIR/n"
+    id="block:$n$n$n$n$n$n$n$n-$n$n$n$n-$n$n$n$n-$n$n$n$n-$n$n$n$n$n$n$n$n$n$n$n$n"
+    printf '%s\t%s\n' "$id" "$label" >> "$REX_DIR/blocks"
+    printf '⏺ Reading the brief…\n\n✻ Working… (esc to interrupt)\n' > "$REX_DIR/screens/$id"
+    if [ -f "$REX_DIR/worker.sh" ] && [ -z "$REX_NO_WORKER" ]; then
+      ( TAB=$id LABEL=$label SCREEN="$REX_DIR/screens/$id" nohup sh "$REX_DIR/worker.sh" >/dev/null 2>&1 & )
+    fi
+    printf '{"window_id":"window:w%s","block_ids":["%s"],"revision":%s}\n' "$n" "$id" "$n" ;;
+  "block rename")
+    awk -F'\t' -v b="$3" -v l="$4" 'BEGIN{OFS="\t"} $1==b{$2=l} {print}' "$REX_DIR/blocks" > "$REX_DIR/blocks.$$" && mv "$REX_DIR/blocks.$$" "$REX_DIR/blocks" ;;
+  "block ls")
+    awk -F'\t' 'BEGIN{printf "{\"blocks\":["} {printf "%s{\"block_id\":\"%s\",\"label\":\"%s\",\"creator_name\":\"com.superlogical.terminal\"}", (NR>1?",":""), $1, $2} END{print "]}"}' "$REX_DIR/blocks" ;;
+  "block close")
+    grep -q "^$3$(tab)" "$REX_DIR/blocks" || { echo "rex: no such block $3" >&2; exit 1; }
+    grep -v "^$3$(tab)" "$REX_DIR/blocks" > "$REX_DIR/blocks.$$"; mv "$REX_DIR/blocks.$$" "$REX_DIR/blocks" ;;
+  "capture "*) cat "$REX_DIR/screens/$(block "$@")" 2>/dev/null || echo ;;
+  "send "*|"send-key "*)
+    b=$(block "$@"); k=$1; shift 3; [ "$1" = -- ] && shift
+    if [ "$k" = send ]; then printf '%s' "$*" >> "$REX_DIR/screens/$b"; else printf '<%s>\n' "$*" >> "$REX_DIR/screens/$b"; fi ;;
+  "whoami "*) echo "{\"block_id\":\"$REX_BLOCK\"}" ;;
+  *) echo "rex: unknown command: $*" >&2; exit 2 ;;
+esac

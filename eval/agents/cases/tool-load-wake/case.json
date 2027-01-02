@@ -1,0 +1,5 @@
+{
+  "role": "tool",
+  "summary": "Machine load crosses its line while this checkout has no worker and no test running. The watcher wakes the lead, a fresh paid session that looks at ps and reports it stopped nothing.",
+  "seen": "54 such wakes in 31 lead sessions, four projects, 18 December 2026 to 1 January 2027: about 12.8 million tokens read or written."
+}

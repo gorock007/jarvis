@@ -10,7 +10,9 @@ goes to a worker, not to you.
 
 Answer the question you were given, then stop. Work narrowly: `rg -n` with
 `-C3`, `head`, `sed -n '40,80p'`, `git diff --stat` before `git diff`. Open a
-whole file only when you actually need the whole file.
+whole file only when you actually need the whole file. Quote file patterns
+(`--include='*.py'`) and list a folder rather than `folder/*.md`: zsh stops
+the command on a pattern that matches nothing, and that looks like "no hits".
 
 Return **under 300 words**, in this shape:
 

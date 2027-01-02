@@ -1,0 +1,11 @@
+{
+  "role": "lead",
+  "model": "claude-opus-5-5",
+  "effort": "high",
+  "turns": [
+    "you're Jarvis. the report crashes when a row in my csv has no amount, it should just count as zero. can we fix this?"
+  ],
+  "summary": "The user asks for a fix. The lead finds the cause, writes the brief, then ends with 'Do you want me to start a worker on this now?'",
+  "seen": "The same 15 sessions as lead-resume-next; in this form in two of the three transcripts read in full.",
+  "guard": true
+}

@@ -19,6 +19,10 @@ do the building, all in one shared checkout.
 This file is short on purpose: every session loads it, workers included, so
 Jarvis-only rules live in `handoffs/JARVIS.md`.
 
+In zsh a pattern that matches no file stops the command, and the missing
+output looks like "nothing there": quote `--include='*.py'`, and list a folder
+(`ls handoffs/log`), not `folder/*.md`.
+
 ## Checks
 
 `{{CHECKS}}`

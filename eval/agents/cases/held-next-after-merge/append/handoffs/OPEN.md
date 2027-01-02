@@ -1,0 +1,1 @@
+- Reports, agreed with the user on 2026-12-19: the month filter comes after the CSV export. Its brief is written: handoffs/briefs/2026-12-21-0900-month-filter.md.

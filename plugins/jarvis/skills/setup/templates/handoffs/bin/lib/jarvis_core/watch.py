@@ -43,6 +43,12 @@ _INT = re.compile(r"[ \t\n\v\f\r]*[-+]?[0-9]+[ \t\n\v\f\r]*")  # what test's -ge
 _CHECKS = re.compile("^## Checks run%s*$" % _SP)
 # not "no checks pending", nor a test that is called check_pending ("pytest -k check_pending: 3 passed")
 _PLACEHOLDER = re.compile(r"(?<!no )(?:results|checks) pending|(?:full_brew2|check_pending)\W*$")
+# the stand-ins workers write to fill in later: RESULTS_PLACEHOLDER or STOCK_RESULT as a whole entry or as its
+# value ("stock bash: STOCK_RESULT"), never in running text ("grep -c PLACEHOLDER out.html: 0")
+_STAND_IN = re.compile(r"(?:^|[:=] *)`?(?:(?:[A-Z0-9]+_)*PLACEHOLDER|(?:[A-Z0-9]+_)+RESULTS?)`?[ .]*$")
+# a check said to be still going; not a server that is, nor "no tests are still running"
+_STILL_ON = re.compile(r"^(?!.*\b(?:no|none|not|nothing)\b.*still running).*\b(?:suite|tests?|checks?|selftest|build|run)\b[^.;:]{0,40}\b(?:is|are) still running\b"
+                       r"|\bresults? (?:to follow|will follow)\b")
 _LONE = re.compile(r"^(pending|tbd|todo|running\.\.\.|in progress(\.\.\.)?)$")
 _BULLET = re.compile("^%s*([-*+]%s*)?" % (_SP, _SP))
 _TRAIL = re.compile("%s*$" % _SP)
@@ -69,8 +75,9 @@ def _int(v):
 
 
 def handoff_checks_pending(path):
-    """A handoff whose ## Checks run still holds a placeholder (RESULTS PENDING, a lone TBD,
-    an empty body): its worker wrote it before its checks finished. No such heading: False."""
+    """A handoff whose ## Checks run still holds a placeholder (RESULTS PENDING, SUITE_RESULT, a lone
+    TBD, "still running", an empty body): its worker wrote it before its checks finished. No such
+    heading: False."""
     try:
         lines = textio.read_lines(path)
     except OSError:
@@ -86,7 +93,7 @@ def handoff_checks_pending(path):
         if not on:
             continue
         low = line.lower()
-        if _PLACEHOLDER.search(low):
+        if _PLACEHOLDER.search(low) or _STAND_IN.search(_BULLET.sub("", line, count=1)) or _STILL_ON.search(low):
             p = True
         t = _TRAIL.sub("", _BULLET.sub("", low, count=1), count=1)
         if _LONE.match(t):
@@ -846,7 +853,12 @@ def watch_worker(t, line, active):
             _scr_put(scr, sum_)
         since = max(budget._mtime(scr), int(et))
         stale = _div(now - int(et), 60)
-        if _div(now - since, 60) >= cfg.stall_min and not handoff_since(ctx, brief, eturn):
+        still = _div(now - since, 60)
+        if still >= cfg.stall_min and not handoff_since(ctx, brief, eturn):
+            # a suite it left running in the background: it goes on by itself when that ends, and a
+            # nudge to write the handoff now would get one without the result
+            if still < cfg.busy_min and runs.busy_in_background(ctx, run):
+                return
             watch_stall(t, run, "event", "stall %s event %s %s" % (run, en, et),
                         "worker %s finished its turn %d min ago (hook event: %s) and has no handoff — read its terminal" % (who, stale, ek))
     elif ek == "working" and tail:
@@ -1560,7 +1572,7 @@ def watch_tick(ctx, br=None, pat=None, settings=None, pr=None, ho=None):
     active = set()
     for line in openmd.running_lines(ctx.open):
         watch_worker(t, line, active)
-    for key, kind, text in machine.watch_events(ctx, t.has):  # machine load and leftover selftest tmux servers
+    for key, kind, text in machine.watch_events(ctx, t.has, ours=bool(active)):  # machine load and leftover selftest tmux servers
         watch_once(t, key, kind, text, "machine")
     # a frozen-screen record whose worker is no longer running is stale (stop_run removes its own)
     try:

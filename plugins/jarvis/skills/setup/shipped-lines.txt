@@ -553,3 +553,24 @@ security-guidance's commit and push reviews stay on, on Sonnet. They see
 only git commands Claude Code runs itself: when `jarvis merge` ends with
 `now run this yourself`, run that `git push` next, on its own. With Jarvis
 on another agent there is no such review.
+lock suite --reuse -- <command>` (`docker` in place of `suite` for a
+Docker suite; `jarvis lock --help` lists this repo's classes). Never bare.
+- **File patterns in zsh:** one that matches no file stops the command, and
+the missing output looks like "nothing there". Quote a pattern meant for the
+program (`grep -rn --include='*.py' x .`). Where a folder may be empty, list
+it with `ls` or `find`, and empty it by removing and making it again, never
+with `folder/*`.
+- **Use it before you call it done.** Run what the user, cron or the caller
+runs (the command, the script, the page) with the brief's own example, from
+the outside. Tests that call the function behind it don't show that it
+works. What a brief says about the code is a lead to check, not a fact.
+Couldn't run it? Say so under **Checks run**.
+Write it after every check has finished, never with a result still to fill
+in: the file appearing is what wakes Jarvis to review it. Wait for a
+long suite to end first (Claude Code: end your turn, you go on when it ends).
+In zsh a pattern that matches no file stops the command, and the missing
+output looks like "nothing there": quote `--include='*.py'`, and list a folder
+(`ls handoffs/log`), not `folder/*.md`.
+handoffs/bin/jarvis merge handoffs/<file>.md --outcome clean   # or: --outcome corrected --reason checks|scope|logic|other
+`handoffs/bin/jarvis lock suite --reuse -- <command>` (docker for a Docker one), and only if this phase needs it.
+Each command `jarvis merge --check --verify` should run goes in a block of its own; class=light there means no lock:>

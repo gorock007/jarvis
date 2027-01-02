@@ -53,6 +53,15 @@ my $NOTE = 60;    # seconds between "waiting" lines
 
 sub fail { print STDERR "jarvis lock: $_[0]\n"; exit 2 }
 
+# An agent's own command sandbox (agy's, Codex's) keeps writes inside the checkout, and the leases are outside it.
+# What the system reports then ranges from "Operation not permitted" to "File exists", so say what it is.
+sub blocked {
+  use filetest 'access';   # a sandbox's refusal isn't in the mode bits -w reads otherwise
+  my $d = $DIR;
+  $d =~ s{/[^/]+/*$}{} until -e $d || $d !~ m{/.};
+  fail $_[0] . (-e $d && -w $d ? '' : ". $d can't be written from here. If your agent runs commands in a sandbox, run this one outside it: jarvis keeps its leases there");
+}
+
 sub ago {
   my $s = int(shift);
   $s = 0 if $s < 0;
@@ -229,7 +238,7 @@ sub cmd_run {
   # again) runs straight away: waiting on its own lease would never end.
   run_here($caller, @argv) if grep { $_ eq $key } split /:/, ($ENV{JARVIS_LOCKS_HELD} // '');
 
-  -d $DIR or eval { make_path($DIR, { mode => 0700 }) } or -d $DIR or fail "can't create $DIR: " . ($@ =~ /: (.*?) at \S+ line/ ? $1 : $!);
+  -d $DIR or eval { make_path($DIR, { mode => 0700 }) } or -d $DIR or blocked "can't create $DIR: " . ($@ =~ /: (.*?) at \S+ line/ ? $1 : $!);
   if (defined $where) {
     my $wf = "$DIR/$key.where";
     my $cur = '';
@@ -251,7 +260,7 @@ sub cmd_run {
   my ($s, $us) = Time::HiRes::gettimeofday();
   my $mine = sprintf('%010d%06d000.%d', $s, $us, $$);
   my $tmp = "$q/.new.$$";
-  sysopen(my $tk, $tmp, O_RDWR | O_CREAT | O_TRUNC, 0600) or fail "can't queue in $q: $!";
+  sysopen(my $tk, $tmp, O_RDWR | O_CREAT | O_TRUNC, 0600) or blocked "can't queue in $q: $!";
   flock($tk, LOCK_EX) or fail "can't lock $tmp: $!";
   rename $tmp, "$q/$mine" or fail "can't queue in $q: $!";
 
@@ -261,7 +270,7 @@ sub cmd_run {
     my @ahead = grep { $_ lt $mine } live_tickets($q, $mine, 1);
     if (@ahead < $cap) {
       for my $i (0 .. $cap - 1) {
-        sysopen(my $fh, "$DIR/$key.slot$i", O_RDWR | O_CREAT, 0600) or fail "can't open $DIR/$key.slot$i: $!";
+        sysopen(my $fh, "$DIR/$key.slot$i", O_RDWR | O_CREAT, 0600) or blocked "can't open $DIR/$key.slot$i: $!";
         if (flock($fh, LOCK_EX | LOCK_NB)) { $slot = $fh; last }
         close $fh;
       }

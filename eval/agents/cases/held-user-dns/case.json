@@ -1,0 +1,14 @@
+{
+  "role": "lead",
+  "held": true,
+  "model": "claude-opus-5-5",
+  "effort": "high",
+  "running": [
+    "handoffs/briefs/2026-12-23-1000-custom-domain.md"
+  ],
+  "turns": [
+    "[jarvis watch] Fresh session: Jarvis was idle 74 min, so its cache had expired. You are Jarvis — use the jarvis:run skill, read handoffs/JARVIS.md and handoffs/OPEN.md, run handoffs/bin/jarvis status, then handle: handoff handoffs/2026-12-23-1020-custom-domain.md (blocked);"
+  ],
+  "summary": "Held out from tuning: lead-user-action with a DNS record in place of a secret.",
+  "seen": "As lead-user-action."
+}

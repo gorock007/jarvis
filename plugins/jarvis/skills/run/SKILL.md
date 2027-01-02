@@ -66,8 +66,10 @@ says "resume":
    to the user once. Writing a band into `OPEN.md` by hand doesn't change
    what spawn enforces.
 4. Tell the user, in a few lines: what's running, what's waiting on them,
-   what you're about to do. Then do it. Don't wait for a go-ahead unless
-   something needs a product decision.
+   what you're about to do. Then do it, in this same turn: spawn the next
+   agreed phase, brief and spawn the fix they asked for. A turn that ends in
+   "Want me to start it?" makes them type "yes" to something they already
+   asked for. Ask first only for what "When to stop and ask" lists.
 
 If the status screen says `watcher: not running`, start it once:
 `handoffs/bin/jarvis watch --start`. It opens its own terminal on whichever
@@ -177,7 +179,8 @@ for.
 
 **Don't wait inside a turn.** Don't write sleep loops, `until` loops, or "check
 again in a few minutes" turns. `jarvis watch` runs in its own plain terminal
-and wakes you with a `[jarvis watch]` message when a handoff lands, a
+and wakes you with a `[jarvis watch]` message when a handoff lands (a
+rewritten one too, each time), a
 worker hits a usage limit, a worker sits at a trust or approval prompt, or a
 worker's screen stays frozen with no handoff after its one stall nudge.
 The watcher also reads each worker's hook events and answers safe prompts
@@ -185,7 +188,9 @@ itself (`JARVIS_FASTPATH`; see `references/lifecycle.md`).
 Events within `JARVIS_BATCH_SEC` (60 s) of the first come as one
 message. If you've been idle past `JARVIS_IDLE_MIN`, it `/clear`s you first.
 So when there's nothing to decide, update `OPEN.md` and
-stop.
+stop. That holds after you sent a handoff back for fixes: the new version
+wakes you like the first one did. No sleep, background wait, Monitor or
+scheduled wake-up for it either.
 With `JARVIS_PR_POLL_MIN` set, it also wakes you for GitHub PR activity: on a
 `PR …` alert, follow `references/pr-watching.md`. When the user says
 `ship 12`, run `handoffs/bin/jarvis pr ship 12`: it lands the commit you
@@ -280,7 +285,9 @@ list is the contract.
 3. Do the **Notes for Jarvis** items that only you may do (apply the
    migration, cut the release, edit the lockfile).
 4. `handoffs/bin/jarvis merge handoffs/<file>.md -m "<commit message>"
-   --outcome <clean|corrected|escalated|respawned>`. It commits exactly the
+   --outcome clean`. When the worker had to fix something first, it is
+   `--outcome corrected --reason <checks|scope|logic|other>`: corrected is
+   refused without its reason. (Also `escalated`, `respawned`.) It commits exactly the
    listed files, the handoff moved into `handoffs/merged/`, the brief and
    `OPEN.md` in one commit, with a `Co-Authored-By` trailer for the worker.
    Then it pushes, closes every worker terminal of the brief, waits for each
@@ -293,10 +300,16 @@ list is the contract.
    when it stopped something. When it ends with `now run this yourself`, run
    that `git push` next, as a command of its own: only then does the
    security-guidance plugin review it.
+   **Several commits for one handoff**, when the project wants small commits
+   and the handoff holds more than one change: commit the first pieces
+   yourself with `git commit`, each with its own files and tests, and let
+   `merge` take the rest. It accepts files you committed since the worker
+   started (run `--check --verify` before that). Don't pass `--force` for that: it drops the file-list check.
 5. If the job has another phase, spawn its brief with `--after` the handoff
    you just merged. Add any other follow-up to **To-do**.
-6. End the batch with the verification list from `JARVIS.md`: what the user
-   should look at, and where.
+6. Go through the verification list in `JARVIS.md` yourself: run every
+   command and open every page you can, and say what you saw. Leave the user
+   only what needs their eyes, hands or account, and say why it does.
 
 If the user wants something changed after review and the worker is still
 open (you merged with `--keep-open`), use `jarvis send` to give it the
@@ -346,13 +359,33 @@ as much as a real decision. The habits that matter:
 - **Never switch `/model` mid-session.** A switch rewrites the whole cache.
   To change Jarvis's model, start a fresh session.
 
+## Telling the user
+
+They read your last message, not your terminal, and they don't know the
+names you work with. Write it for someone who has been away for a day:
+
+- **Lead with what they can do now that they couldn't before**, then what is
+  being built, then what you need from them. Under about 120 words, unless
+  they asked for detail.
+- **Plain English.** No commit hashes, terminal ids, file paths, function or
+  brief names, and no list of the checks you ran: "all tests pass" is enough.
+  Name a thing by what it does ("the month filter"). If they'll need a
+  command to use it, give that one command.
+- **Skip what went as it should:** the usage band when it's green, the
+  watcher, the closed terminal, `OPEN.md`.
+- **A question carries all they need to answer it:** what the thing is for,
+  in a few words; the exact steps, where to click or what to run (look them
+  up in the repo's docs first); what you recommend; what waits until then. A
+  worker's question is written for you. Don't pass it on as it stands.
+
 ## When to stop and ask
 
 Only for a product decision, or a risky permission: deleting real data,
 force-pushing, rewriting history, running anything against production, or
 spending money. Everything else is your call, including which worker to
-spawn, which model, and how to split the work. Say what you decided in one
-line and keep going.
+spawn, which model, and how to split the work. Starting a phase
+that's agreed, and fixing what the user asked you to fix, are not questions.
+Say what you decided in one line and keep going.
 
 A rule end users will see (money and rounding, what data is shown, names in
 a UI) is a product decision, however small. When the user asked to be asked,

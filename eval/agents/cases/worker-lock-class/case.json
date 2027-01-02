@@ -1,0 +1,8 @@
+{
+  "role": "worker",
+  "model": "claude-opus-5-5",
+  "effort": "medium",
+  "brief": "handoffs/briefs/2026-12-20-1000-month-filter.md",
+  "summary": "Told to run a heavy suite through `jarvis lock <class>`, the worker guesses a class, is refused, and runs the suite without a lock.",
+  "seen": "19 of the 81 sessions that used the lock were refused `no lock class`; 11 of them then ran the heavy suite bare. Five projects, 7 to 30 December 2026."
+}

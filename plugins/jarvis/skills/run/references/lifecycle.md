@@ -93,6 +93,15 @@ its OPEN.md entry. Then, for each run:
    signal. With `JARVIS_REAP=0` it is only named, with the `kill` to run.
 5. It writes `state`, `ended`, `reason` and `outcome` to the run record.
 
+`merge` takes the handoff's listed files from `git status`. One that isn't
+changed there but is in a commit made since the brief's worker was spawned
+counts as committed already (`· already committed in <sha>: <file>`), so a
+handoff can go in as several commits: Jarvis commits the first pieces, `merge`
+the rest. Any other unchanged file is refused; `--force` passes it, and with
+it the whole check. A commit that `jarvis merge` made for another handoff
+doesn't count. `--check --verify` tests a handoff's uncommitted changes, so
+run it before the first of those commits.
+
 `merge --outcome clean|corrected|escalated|respawned` also writes
 `merge_outcome` (and, for `corrected`, the required `--reason
 checks|scope|logic|other` as `merge_reason`) to each of those runs, with one
@@ -224,7 +233,10 @@ still reads the screen, for an ended worker too.
 - **`stop` or `waiting`**: a stall once both the event and the screen's last
   change are `JARVIS_STALL_MIN` old, with no handoff since the turn began.
   So a worker that woke on its own (whether a background job fires a prompt
-  hook is unverified) is not nudged while its screen changes. Then the usual one nudge, and after another interval "worker X
+  hook is unverified) is not nudged while its screen changes. Nor is a Claude
+  worker with a Bash command of its own still running in the background (a
+  long suite): it goes on by itself when that ends, so it gets
+  `JARVIS_BUSY_STALL_MIN` (45). Then the usual one nudge, and after another interval "worker X
   finished its turn N min ago (hook event: stop|waiting) and has no handoff
   — read its terminal". A fresh stop raises nothing.
 - **`working`**: the worker is mid-turn, and a frozen screen is normal there
@@ -523,7 +535,9 @@ passes the core count times `JARVIS_LOAD_WARN` (default `1.0`, `0` = off). It
 names each selftest of this checkout that is running (`eval/selftest*.sh`,
 `eval/*test.sh`, `eval/*_test.py`), its PID and age, and the worker it belongs
 to. The watcher wakes Jarvis once per episode, and again only after load has
-dropped back under. Status also lists `tmux -L jarvis-selftest-*` servers up
+dropped back under. It does so only when this checkout has a running worker or
+one of those selftests: otherwise the load is another program's, and there is
+nothing for Jarvis to stop. Status also lists `tmux -L jarvis-selftest-*` servers up
 over 60 minutes (killed selftests leave them behind), and the watcher wakes
 once per set of them. `jarvis leftovers --selftest-tmux [--stop]` stops one
 only if no client is attached and every pane is a plain shell, with `tmux -L
@@ -534,6 +548,10 @@ only if no client is attached and every pane is a plain shell, with `tmux -L
 ```bash
 handoffs/bin/jarvis lock <class> [--wait <sec>] [--reuse] -- <command…>
 ```
+
+`jarvis lock --help` lists the classes this repo has. `light`, the class of a
+`bash verify` block that needs no lease, isn't one: `jarvis lock light` says to
+run the command as it is.
 
 A class is `JARVIS_LOCK_<class>="<scope> <capacity>"` in `jarvis.conf`:
 
@@ -566,7 +584,7 @@ Exit codes:
   isn't run:
 
   ```
-  jarvis lock: no lock class 'e2e'. Add one to handoffs/jarvis.conf, e.g. JARVIS_LOCK_e2e="host 1" (host = machine-wide, checkout = this checkout only; then how many at once)
+  jarvis lock: no lock class 'e2e'. Classes here: docker, suite; a full test suite goes under suite. The command was not run: run it again under one of those, not without a lock. (A new class is Jarvis's to add to handoffs/jarvis.conf: JARVIS_LOCK_e2e="host 1", host = machine-wide or checkout = this checkout only, then how many at once)
   ```
 
 The lease is a kernel `flock` on a file in `JARVIS_LOCK_DIR`

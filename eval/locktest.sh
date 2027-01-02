@@ -100,7 +100,12 @@ s=$(ts); out=$($J lock docker --wait 1 -- true 2>&1); rc=$?
 [ $rc = 75 ] && printf '%s' "$out" | grep -q 'gave up after 1s — held by pid [0-9]* (term locktest, [0-9]*s: .*hold'; check "--wait 1 on a held lock: exit 75, naming the holder" $?
 awk -v s="$s" -v e="$(ts)" 'BEGIN {exit !(e - s >= 1 && e - s < 3)}'; check "…after about a second" $?
 printf '%s' "$out" | grep -q 'waiting — held by pid'; check "…and says it's waiting first" $?
-out=$($J lock nosuch -- true 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -q 'JARVIS_LOCK_nosuch="host 1"'; check "unknown class: exit 2, naming the conf line" $?
+out=$($J lock nosuch -- true 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -q 'JARVIS_LOCK_nosuch="host 1"' && printf '%s' "$out" | grep -q 'Classes here: docker, .*suite'; check "unknown class: exit 2, naming the classes there are and the conf line" $?
+out=$($J lock light -- touch "$tmp/ran-light" 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -q 'run a light one as it is' && [ ! -e "$tmp/ran-light" ]; check "light: exit 2, it needs no lock" $?
+out=$($J lock --help 2>&1); [ $? = 0 ] && printf '%s' "$out" | grep -q '^Classes here: docker, .*suite'; check "lock --help: exit 0, listing the classes" $?
+mkdir "$tmp/shut"; chmod 555 "$tmp/shut"
+out=$(JARVIS_LOCK_DIR="$tmp/shut/locks" $J lock docker -- true 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -q "$tmp/shut can't be written from here.*sandbox"; check "a lock folder out of reach: exit 2, and the sandbox hint" $?
+chmod 755 "$tmp/shut"
 out=$(JARVIS_LOCK_odd="nowhere x" $J lock odd -- true 2>&1); [ $? = 2 ] && printf '%s' "$out" | grep -q "isn't"; check "malformed class: exit 2" $?
 $J lock 'Bad-Name' -- true 2>/dev/null; [ $? = 2 ]; check "a class name outside [a-z0-9_]: exit 2" $?
 

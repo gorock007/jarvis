@@ -67,13 +67,24 @@ Several workers edit the same checkout at once, on separate terminals. So:
   suites (Docker, e2e, the full suite) stall the machine when several
   workers run them at once, and Jarvis runs them once before merging.
   - Run one only through the repo's wrapped script, or `handoffs/bin/jarvis
-    lock <class> --reuse -- <command>`. Never bare.
+    lock suite --reuse -- <command>` (`docker` in place of `suite` for a
+    Docker suite; `jarvis lock --help` lists this repo's classes). Never bare.
   - `--reuse` reports a pass on the identical tree instead of running it
     again. Write logs outside the checkout or into an ignored folder: a new
     file changes the tree, so nothing is ever reused.
   - A lock wait is normal. Wait; don't work around it, and never kill the
     holder.
 <!-- jarvis:end agents-budget-lock -->
+- **File patterns in zsh:** one that matches no file stops the command, and
+  the missing output looks like "nothing there". Quote a pattern meant for the
+  program (`grep -rn --include='*.py' x .`). Where a folder may be empty, list
+  it with `ls` or `find`, and empty it by removing and making it again, never
+  with `folder/*`.
+- **Use it before you call it done.** Run what the user, cron or the caller
+  runs (the command, the script, the page) with the brief's own example, from
+  the outside. Tests that call the function behind it don't show that it
+  works. What a brief says about the code is a lead to check, not a fact.
+  Couldn't run it? Say so under **Checks run**.
 - **Verification:** {{VERIFY}}
 - **Checks:** run `{{CHECKS}}` before handing off and report the results.
   Skip that only when your change can't affect anything it tests (a static
@@ -84,6 +95,10 @@ Several workers edit the same checkout at once, on separate terminals. So:
   can replay part of it in that worker's checkout.
 
 ## When you finish a task
+
+Write it after every check has finished, never with a result still to fill
+in: the file appearing is what wakes Jarvis to review it. Wait for a
+long suite to end first (Claude Code: end your turn, you go on when it ends).
 
 Write one handoff file, `handoffs/YYYY-MM-DD-HHMM-<short-slug>.md`:
 

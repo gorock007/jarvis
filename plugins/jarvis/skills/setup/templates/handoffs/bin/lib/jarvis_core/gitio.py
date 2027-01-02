@@ -67,6 +67,12 @@ def diff_stat(cwd, paths):
     return _git(cwd, "diff", "--stat", "--", *_lit(paths))[1]
 
 
+def git_dir(cwd):
+    """The checkout's git folder as an absolute path, "" when git can't say."""
+    rc, out = _git(cwd, "rev-parse", "--absolute-git-dir")
+    return _first_line(out) if rc == 0 else ""
+
+
 def default_branch(cwd):
     """origin/HEAD's target, else main, else master (a local or origin branch), else main."""
     rc, out = _git(cwd, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
@@ -119,6 +125,18 @@ def in_head(cwd, path):
     """Does the last commit hold it (a file or a folder)?"""
     rc, out = _git(cwd, "ls-tree", "--name-only", "HEAD", "--", path)
     return rc == 0 and bool(out)
+
+
+def commits_of(cwd, path, n=20):
+    """(short id, author time, message, paths) of the last n commits on HEAD that touched the path, newest first."""
+    out = []
+    for sha in _git(cwd, "log", "-%d" % n, "--format=%h", "--", *_lit([path]))[1].split():
+        rc, text = _git(cwd, "show", "-z", "--no-renames", "--name-only", "--format=%at%n%B", sha)
+        head, _, names = text.partition("\0")
+        when, _, msg = head.partition("\n")
+        if rc == 0 and when.isdigit():
+            out.append((sha, int(when), msg, [p for p in names.lstrip("\n").split("\0") if p]))
+    return out
 
 
 def add(cwd, paths):

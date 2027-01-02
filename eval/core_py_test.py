@@ -1041,6 +1041,18 @@ class ScopeUnitTest(Temp):
         with self.assertRaisesRegex(mod.Unknown, "no '- May touch:' row"):
             mod.scope_of(b, self.tmp)
 
+    def test_a_note_may_hold_backticks(self):
+        spec = importlib.util.spec_from_file_location("jarvis_scope", str(TPL / "handoffs/bin/jarvis-scope.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        b = self.path("b.md")
+        write(b, "# x\n\n## Scope\n- May touch: `docs/x.md` (append a `## Second run` section, nothing else), src/a.py (only `f()`)\n")
+        self.assertEqual([e.text for e in mod.scope_of(b, os.path.realpath(self.tmp))], ["docs/x.md", "src/a.py"])
+        for row in ("`docs/x.md` append `this`", "`docs/x.md` (a note) and more", "`docs/x.md` (`open)"):
+            write(b, "# x\n\n## Scope\n- May touch: %s\n" % row)
+            with self.assertRaises(mod.Unknown, msg=row):
+                mod.scope_of(b, self.tmp)
+
 
 class VerifyUnitTest(Temp):
     def test_the_timeout_message_leaves_out_the_lease_wait(self):
@@ -1256,6 +1268,56 @@ class MergeBinTest(Temp):
               "# Awkward names\nstatus: %s\nagent: codex gpt-5.6-sol\n## Files\n%s" % (status, "".join("- %s — x\n" % f for f in files)))
         return "handoffs/" + name
 
+    def test_several_commits_for_one_handoff(self):
+        for f in ("a.txt", "b.txt", "stale.txt"):
+            write(os.path.join(self.repo, f))
+        git(self.repo, "add", "stale.txt")
+        with unittest.mock.patch.dict(os.environ, GIT_AUTHOR_DATE="@1700000000 +0000"):
+            git(self.repo, "commit", "-q", "-m", "before the worker")
+        brief = "handoffs/briefs/x.md"
+        write(os.path.join(self.repo, brief), "# X\n")
+        ho = self.handoff("h.md", ["a.txt", "b.txt"])
+        text = Path(self.repo, ho).read_text()
+        write(os.path.join(self.repo, ho), text.replace("## Files", "brief: %s\n## Files" % brief, 1))
+        git(self.repo, "add", "a.txt")
+        git(self.repo, "commit", "-q", "-m", "first piece")
+        first = git(self.repo, "rev-parse", "--short", "HEAD").strip()
+        rc, out, e = self.jarvis("merge", ho, "--check")
+        self.assertEqual(rc, 1, "no run on record says since when: " + out)
+        write(os.path.join(self.repo, "handoffs/.jarvis/runs/w1"), "run: w1\nbrief: %s\nstate: merged\nspawned: 1700000500\n" % brief)
+        rc, out, e = self.jarvis("merge", ho, "--check")
+        self.assertEqual(rc, 0, out + e)
+        self.assertIn("  · already committed in %s: a.txt\n" % first, out)
+        rc, out, e = self.jarvis("merge", ho, "--no-push", "-m", "second piece")
+        self.assertEqual(rc, 0, out + e)
+        names = git(self.repo, "show", "--name-only", "--format=", "HEAD").split()
+        self.assertIn("b.txt", names)
+        self.assertNotIn("a.txt", names)
+        # another handoff's merge took the shared file: nobody says this worker's edit is in it
+        for msg, extra in (("theirs\n\nCo-Authored-By: Codex <gpt-6.2-sol> worker", []), ("theirs", ["handoffs/merged/o.md"])):
+            for f in ["shared.txt"] + extra:
+                write(os.path.join(self.repo, f), msg)
+            git(self.repo, "add", "shared.txt", *extra)
+            git(self.repo, "commit", "-q", "-m", msg)
+            shared = self.handoff("h3.md", ["shared.txt"])
+            text = Path(self.repo, shared).read_text()
+            write(os.path.join(self.repo, shared), text.replace("## Files", "brief: %s\n## Files" % brief, 1))
+            rc, out, e = self.jarvis("merge", shared, "--check")
+            self.assertEqual(rc, 1, out)
+            self.assertIn("  ✗ listed but not changed: shared.txt\n", out)
+        stale = self.handoff("h2.md", ["stale.txt"])
+        text = Path(self.repo, stale).read_text()
+        write(os.path.join(self.repo, stale), text.replace("## Files", "brief: %s\n## Files" % brief, 1))
+        rc, out, e = self.jarvis("merge", stale, "--check")
+        self.assertEqual(rc, 1)
+        self.assertIn("  ✗ listed but not changed: stale.txt\n", out, "committed before the worker started")
+
+    def test_help(self):
+        for a in ("--help", "-h"):
+            rc, out, e = self.jarvis("merge", a)
+            self.assertEqual((rc, e), (0, ""))
+            self.assertIn("--outcome corrected --reason checks|scope|logic|other", out)
+
     def test_refusals(self):
         head = git(self.repo, "rev-parse", "HEAD")
         write(os.path.join(self.repo, "a.txt"))
@@ -1303,6 +1365,16 @@ class MergeBinTest(Temp):
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), head, "no refusal committed anything")
         for h in (ho, blocked, bad):
             self.assertTrue(os.path.isfile(os.path.join(self.repo, h)), h)
+
+    def test_git_folder_not_writable(self):
+        write(os.path.join(self.repo, "a.txt"))
+        ho = self.handoff("h.md", ["a.txt"])
+        os.chmod(os.path.join(self.repo, ".git"), 0o555)
+        self.addCleanup(os.chmod, os.path.join(self.repo, ".git"), 0o755)
+        rc, out, e = self.jarvis("merge", ho, "--no-push")
+        self.assertEqual(rc, 1)
+        self.assertIn("run this one outside it", e)
+        self.assertTrue(os.path.isfile(os.path.join(self.repo, ho)), "the handoff stays where it was")
 
     def test_awkward_names(self):
         r = self.repo
@@ -3460,6 +3532,21 @@ class WatchHandoffTest(WatchBase):
         ("## Checks run\n- check_pending\n", True),
         ("## Checks run\r\n- ok\r\n", False),
         ("## Checks run\n- caf\xe9 tbd\n", False),
+        # the stand-ins of real handoffs, and finished ones that look a little like them
+        ("## Checks run\nSELFTEST_PLACEHOLDER\n", True),
+        ("## Checks run\nSTAGE4_RESULTS\n", True),
+        ("## Checks run\n- stock bash: STOCK_RESULT\n", True),
+        ("## Checks run\n- `eval/selftest.sh`: FULL_SELFTEST_RESULT.\n", True),
+        ("## Checks run\nThe full suite is still running in the background.\n", True),
+        ("## Checks run\n- full suite: running, result to follow\n", True),
+        ("## Checks run\n- MAX_RESULTS is covered by test_limit: 4 passed\n", False),
+        ("## Checks run\n- `pytest -k test_placeholder`: 3 passed\n", False),
+        ("## Checks run\n- 88 passed; nothing is still running\n", False),
+        ("## Checks run\n- dev server still running after the restart test: passed\n", False),
+        ("## Checks run\n- no processes still running\n", False),
+        ("## Checks run\n- none of the tests are still running: ok\n", False),
+        ("## Checks run\n- `grep -c PLACEHOLDER out.html`: 0\n", False),
+        ("## Checks run\n- 4 passed, among them the new code E_NO_RESULT\n", False),
     ]
 
     def test_checks_pending(self):
@@ -4067,6 +4154,29 @@ class WatchTickTest(TickBase):
         self.assertIn("T\tsource\tprompt:event\t1", watch_log_lines(self.state))
         self.tick()
         self.assertEqual(len(self.br.sends("jt")), 1, "a permission event is acted on once")
+
+    def test_event_stop_with_a_background_command(self):
+        self.br.screens[self.RUN] = "> "
+        self.events((self.spawned + 10, "working"), (self.now - 20 * 60, "stop"))
+        self.tick()
+        self.age(self.scr(), 20)
+        with unittest.mock.patch.object(watch.runs, "busy_in_background", return_value=True):
+            self.tick()
+            self.assertEqual(self.br.sends(self.RUN) + self.br.sends("jt"), [], "it waits for its own suite")
+            self.events((self.spawned + 10, "working"), (self.now - 50 * 60, "stop"))
+            self.age(self.scr(), 50)
+            self.tick()
+            self.assertEqual(self.br.sends(self.RUN), [(watch.NUDGE,)], "not for ever: past JARVIS_BUSY_STALL_MIN")
+
+    def test_busy_in_background(self):
+        line = "%d %s /bin/zsh -c source /h/.claude/shell-snapshots/snapshot-zsh-1.sh && eval 'npm test'"
+        for rows, want in (([line % (77, "S")], True), ([line % (78, "S")], False), ([line % (77, "Z")], False),
+                           (["77 S node mcp-server.js"], False), ([], False)):
+            with unittest.mock.patch.object(runs, "agent_procs", return_value=[("77", "x", "s", "idle")]), \
+                    unittest.mock.patch.object(runs.procs, "_ps", return_value=rows):
+                self.assertIs(runs.busy_in_background(self.ctx, self.RUN), want, rows)
+        with unittest.mock.patch.object(runs, "agent_procs", return_value=[]):
+            self.assertFalse(runs.busy_in_background(self.ctx, self.RUN))
 
     def test_event_stop_nudge_then_stall(self):
         self.br.screens[self.RUN] = "> "

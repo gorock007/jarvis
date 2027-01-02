@@ -114,7 +114,8 @@ def split_row(row):
     return parts + [cur]
 
 
-ENTRY = re.compile(r"(?:`([^`]*)`|([^\s`()]+))(?:\s+\([^`()]*\))?")
+# the note may quote things in backticks (`docs/x.md` (append a `## Second run` section)); nothing follows it
+ENTRY = re.compile(r"(?:`([^`]*)`|([^\s`()]+))(?:\s+\((?:[^`()]|`[^`]*`)*\))?")
 
 
 def parse_entry(raw, root):

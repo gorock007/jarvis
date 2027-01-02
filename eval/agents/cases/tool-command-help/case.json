@@ -1,0 +1,5 @@
+{
+  "role": "tool",
+  "summary": "Agents ask `jarvis merge --help` and `jarvis lock --help` how to call them and get one usage line: no lock classes, no word on --reason.",
+  "seen": "`lock --help` in 21 sessions, `merge --help` in 12 or more, 7 to 30 December 2026."
+}

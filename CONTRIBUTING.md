@@ -22,6 +22,7 @@ eval/                                offline test suites, labelled briefs and te
 eval/jarvis-model/                   compares Jarvis on fable/high vs claude-opus-5-5/high vs /xhigh
 eval/lessons/                        offline tests and replay harness for jarvis lessons
 eval/models/                         model comparison harness (run.sh, blind.sh, score.sh, test.sh)
+eval/agents/                         mistakes agents made in real use, replayed with real Claude Code sessions (run.py, cases/)
 ```
 
 ## Testing a change
@@ -36,6 +37,10 @@ differently there (processes, `ps`, `sed`, `date`, terminals), run it before
 merging: `gh workflow run test.yml --ref <branch>`. If macOS fails on `main`,
 fix it before anything else is merged. A suite's first number in `eval/selftest.sh`
 decides its part: update it when the time CI prints beside the suite has moved a lot.
+
+A change to what agents read (a skill, a template, a prompt) or to a message
+`jarvis` prints is tested with `eval/agents/run.py`, on `main` and on your
+branch: see `eval/agents/README.md`. It uses your Claude plan, so CI doesn't run it.
 
 ## Publishing a new version (maintainers)
 

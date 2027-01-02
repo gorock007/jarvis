@@ -1,0 +1,5 @@
+{
+  "role": "tool",
+  "summary": "An agent's own sandbox blocks jarvis's lock folder or git's index. The message says 'File exists' or 'can't take the spawn lease', and the lead has to guess that it must run the command outside the sandbox.",
+  "seen": "36 blocked commands in 19 agy lead sessions, 5 to 23 December 2026; 33 were run again outside the sandbox."
+}

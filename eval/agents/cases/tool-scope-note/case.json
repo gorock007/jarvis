@@ -1,0 +1,5 @@
+{
+  "role": "tool",
+  "summary": "A brief's May touch row puts a note with backticks after a path, where the message says notes go. spawn can't read the row and skips the overlap check.",
+  "seen": "16 spawns in 7 sessions, 25 November to 28 December 2026; the overlap with running workers went unchecked each time."
+}
