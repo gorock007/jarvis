@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2.1.1 — 2027-01-02
+
+Upgrading a repo brings more by itself, and the docs use the current names of Paradev and Araniko. Three short texts are still copied by hand: `references/upgrading.md`, section 16.
 
 - **`install.sh --upgrade` brings 2.1's two worker rules:** "Use it before you call it done" and the one on zsh file patterns sat just below the part of `AGENTS.md` that an upgrade keeps current, so only new installs got them. They are inside it now, and a repo that already has them gets no second copy.
 - **Docs use the apps' current names:** Superset is now [Paradev](https://paradev.com), and Ultron is Araniko. The README, docs, website and plugin descriptions say so, and give the `paradev` and `araniko` commands. Nothing changes in your setup: `JARVIS_HOST` and `install.sh --host` still take `superset` and `ultron`. The README also has the right number of setup questions, how to upgrade, and the results of the agent-mistakes eval.
