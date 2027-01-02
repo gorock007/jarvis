@@ -12,6 +12,7 @@
   - **Handoffs with a result still to fill in wait:** the watcher knows more of the stand-ins workers write (`RESULTS_PLACEHOLDER`, `STAGE4_RESULTS`, "still running"), and `AGENTS.md` says to write the handoff after the last check has ended.
   - **A note after a path in a brief's `May touch` row may hold backticks:** the row used to count as unreadable, and the overlap check was skipped.
   - **A command blocked by an agent's own sandbox says so:** `jarvis lock`, `spawn` and `merge` name the folder they can't write and say to run the command outside the sandbox, and `merge` checks before it moves anything.
+  - **Jarvis writes to you in plain words:** what works now, what is being built and what it needs from you, without commit hashes, file paths or terminal ids. A question comes with what it is for and the steps to take. It starts an agreed next phase instead of asking whether to, and runs the checks it can run before leaving any to you.
 
 ## 2.0.1 — 2026-12-28
 
