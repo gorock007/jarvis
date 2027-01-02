@@ -1354,6 +1354,16 @@ class MergeBinTest(Temp):
         for h in (ho, blocked, bad):
             self.assertTrue(os.path.isfile(os.path.join(self.repo, h)), h)
 
+    def test_git_folder_not_writable(self):
+        write(os.path.join(self.repo, "a.txt"))
+        ho = self.handoff("h.md", ["a.txt"])
+        os.chmod(os.path.join(self.repo, ".git"), 0o555)
+        self.addCleanup(os.chmod, os.path.join(self.repo, ".git"), 0o755)
+        rc, out, e = self.jarvis("merge", ho, "--no-push")
+        self.assertEqual(rc, 1)
+        self.assertIn("run this one outside it", e)
+        self.assertTrue(os.path.isfile(os.path.join(self.repo, ho)), "the handoff stays where it was")
+
     def test_awkward_names(self):
         r = self.repo
         names = ["a b.txt", "it's.md", "dir with space/x", "-dash.md", "café *.md"]

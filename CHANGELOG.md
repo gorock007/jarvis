@@ -11,6 +11,7 @@
   - **No "write your handoff now" to a worker that is waiting for its own test run:** the watcher sees the command a Claude worker left running in the background and lets it finish, up to `JARVIS_BUSY_STALL_MIN`.
   - **Handoffs with a result still to fill in wait:** the watcher knows more of the stand-ins workers write (`RESULTS_PLACEHOLDER`, `STAGE4_RESULTS`, "still running"), and `AGENTS.md` says to write the handoff after the last check has ended.
   - **A note after a path in a brief's `May touch` row may hold backticks:** the row used to count as unreadable, and the overlap check was skipped.
+  - **A command blocked by an agent's own sandbox says so:** `jarvis lock`, `spawn` and `merge` name the folder they can't write and say to run the command outside the sandbox, and `merge` checks before it moves anything.
 
 ## 2.0.1 — 2026-12-28
 

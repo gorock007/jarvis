@@ -67,6 +67,12 @@ def diff_stat(cwd, paths):
     return _git(cwd, "diff", "--stat", "--", *_lit(paths))[1]
 
 
+def git_dir(cwd):
+    """The checkout's git folder as an absolute path, "" when git can't say."""
+    rc, out = _git(cwd, "rev-parse", "--absolute-git-dir")
+    return _first_line(out) if rc == 0 else ""
+
+
 def default_branch(cwd):
     """origin/HEAD's target, else main, else master (a local or origin branch), else main."""
     rc, out = _git(cwd, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")

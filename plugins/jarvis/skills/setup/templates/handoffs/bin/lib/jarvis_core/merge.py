@@ -438,6 +438,10 @@ def _commit(ctx, o, ho, status, brief, agent, files, bad, push):
         if msg:
             _say(msg)
 
+    gd = gitio.git_dir(root)
+    if gd and not os.access(gd, os.W_OK):   # before anything moves
+        raise Die("can't write %s, so there is no committing from here (nothing merged). If your agent runs commands in a "
+                  "sandbox, run this one outside it" % gd)
     os.makedirs(at(H + "/merged"), exist_ok=True)
     dest = "%s/merged/%s" % (H, os.path.basename(ho))
     old_tracked = gitio.is_tracked(root, ho)
