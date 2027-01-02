@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Claude workers no longer run with every permission check off:** on tmux, Rex and headless they start in Claude Code's auto mode, which reviews each action, and the git commands only Jarvis runs (`git commit`, `push`, `stash`, `reset`, `gh pr merge` and the like) are denied. "Workers never commit" used to be only a sentence in `AGENTS.md`. A worker that is refused something says so in its handoff. `JARVIS_WORKER_PERMISSIONS=full` in `jarvis.conf` brings the old behaviour back, and `JARVIS_WORKER_DENY` holds the list, which matches a command's text: it stops a slip, not a workaround. A `JARVIS_AGENT_claude` line of your own still runs as written on tmux and Rex. Superset and Ultron start Claude with their own settings, and Codex, OpenCode and agy workers still skip their checks.
+- **Some commands refuse what they used to guess at:**
+  - `jarvis send` refuses text without quotes, of which it sent only the first word.
+  - `jarvis spawn` refuses a `JARVIS_BUDGET_*` value it can't read. `unlimited`, `off` or empty is no limit, and `600k` works. `unlimited`, empty and `600k` used to put every worker over budget at once.
+  - `jarvis spawn --after` with nothing behind it looped for ever, and `jarvis watch` took any unknown argument as "start the loop".
+  - `jarvis send --keys` on tmux refuses a key name tmux doesn't know; it was typed into the worker as text.
+  - `install.sh` refuses when `CLAUDE.md` is a link to `AGENTS.md`, as the lead's and the workers' rules would land in one file. `--upgrade` refuses while the web chat of 1.5 is still running, and names the worker worktrees it no longer manages.
 - **A Claude Code Jarvis's merges get their security review again:** the security-guidance plugin reviews a `git commit` or `git push` that Claude Code runs itself, and can't see the ones `jarvis merge` makes, so merged work reached the remote with no review. With that plugin on, `jarvis merge` in Claude Code now commits and closes the worker as before, and ends with the `git push` for Jarvis to run as a command of its own; that push is reviewed. One push after a batch of merges is enough. Without the plugin, with its review switched off, or with Jarvis on agy, Codex or OpenCode (which have no such review), merges push as before.
 - **Mistakes Jarvis's agents kept making are fixed, and replayed by a new eval:** two months of sessions were searched for failures that came back again and again, and the ones these texts and commands could prevent were rebuilt as cases (`eval/agents/`, real Claude Code sessions in throwaway repos). The old version passed 19% of them, this one 97% (`docs/benchmarks/2027-01-agent-failures.md`, with what that does not show). What changed for you:
   - **`jarvis lock` tells an agent which classes there are:** in `jarvis lock --help`, and when it is asked for one that doesn't exist. Workers guessed `heavy`, `full` or `light`, were refused, and some then ran the full suite without a lock. `AGENTS.md` and the brief template now name `suite` and `docker`.
@@ -14,6 +21,28 @@
   - **A command blocked by an agent's own sandbox says so:** `jarvis lock`, `spawn` and `merge` name the folder they can't write and say to run the command outside the sandbox, and `merge` checks before it moves anything.
   - **Jarvis writes to you in plain words:** what works now, what is being built and what it needs from you, without commit hashes, file paths or terminal ids. A question comes with what it is for and the steps to take. It starts an agreed next phase instead of asking whether to, and runs the checks it can run before leaving any to you.
   - **Workers use the change before they call it done:** `AGENTS.md` asks for the command, script or page that the user or cron runs, not only the tests of the function behind it. It also warns of zsh's `no matches found`, the most common avoidable error in the sessions, which stops a command and looks like an empty result.
+- **`OPEN.md` and `jarvis.conf` are never seen half-written:** both were emptied and then filled, so a command reading `OPEN.md` at that moment found no Jarvis session and no workers, and a lead handover could fail on it. The new text now replaces the old in one step. Two commands that change `OPEN.md` at the same moment can still overwrite each other's change.
+- **About 70 bugs from an audit of the whole code are fixed,** nearly all with a test that fails on the old code. The ones you may have met:
+  - **Merging:** removing a listed file with `git rm` ended a merge after the handoff had already moved. `merge` and `merge --check --verify` could read a handoff's file list differently, so one set was tested and another committed. `--verify --reuse` could report a pass from before Jarvis's own Python code changed. When git refuses the commit, the message says where the handoff is and how to go on.
+  - **Stopping processes:** after `/clear`, a worker in tmux pane `%1` could be taken for the closed worker of `%12`, whose leftover processes a merge stops. When `ps` fails, headless commands refuse instead of recording a live worker as closed, and a process that can't be checked is reported as unknown, not stopped.
+  - **Watcher:** alerts that arrived while another was being sent were lost, a finished handoff was held back for saying "no checks pending", and a lock that couldn't be removed kept a CPU busy.
+  - **PR polling:** one pull request that couldn't be read kept back the alerts for all the others.
+  - **Lead handover:** after a failed handover, the next one stopped the lead and couldn't start another. The watcher no longer trusts a managed lead whose supervisor has crashed. An emergency handover is always written, whatever is in `OPEN.md`.
+  - **Budgets and usage:** a passing test run that printed "exit 1" counted as failed, and a model's short and full names were two rows in `jarvis usage`.
+  - **Fable guard:** an edit that creates a settings file could list Fable in it unnoticed. `jarvis fable backstop --apply` keeps a symlinked `settings.json` a link.
+  - **Vision:** `JARVIS_VISION_RECALL` and `JARVIS_VISION_RECALL_TOKENS` had no effect (#6).
+  - **Models:** OpenCode ids with a `/` of their own (`openrouter/org/model`) are accepted.
+- **`status`, `band` and `spawn` stay fast as telemetry grows:** each call parsed the whole ledger. They now read only what was added since last time, from a small `view.json` kept beside it. With 20 days of data (19 MB), `jarvis band` went from 1.2 to 0.2 s and `jarvis status` from 5.1 to 3.2 s.
+- **About 2,400 fewer lines, and no feature removed:** dead and repeated code, tests and docs are gone. What an upgraded repo may notice:
+  - `JARVIS.md` is shorter, with the details in the run skill. `handoffs/TEMPLATE.md` is no longer shipped; a copy you have stays, unused.
+  - `jarvis lessons propose` no longer writes `changes.diff`; `jarvis lessons show` prints the same diff.
+  - A host file of your own that calls Jarvis's internal shell functions may need its own copy of them, as about 15 are gone (`need_host`, `proj_root`, `dur`, `budget_line`, `cap_slot`, `listed_files` and others). `docs/hosts.md` never offered them.
+  - Options of the helper scripts that no `jarvis` command passed are gone, such as `jarvis-usage.py report` and `jarvis-telemetry.py read --since-ms`.
+- **For contributors, tests take less waiting:**
+  - **CI** on a pull request went from 16 to about 3.5 minutes: the selftest runs in three parts, on Linux with the current bash and with 3.2, the version macOS ships. macOS itself runs after each merge to `main`, and a release is tagged only once that run has passed.
+  - **Python suites** run their tests side by side, one process per CPU (`lead_handover_test.py`: 460 to 54 s). `installtest.sh`, `captest.sh` and `headlesstest.sh` can run one group (`--group <name>`) or several at once (`GROUP_JOBS=5`).
+  - **A failed `eval/selftest.sh`** ends with the names of the failed checks and keeps each suite's whole output in a folder it names.
+  - **Checks that could not fail** now can: some suites that stopped halfway still said "all passed", and some checks read the wrong exit status. None of them had hidden a bug in the plugin. The audit's bugs in the tests and hand-run evals are fixed too, among them ways past the spending limit of the lessons replay.
 
 ## 2.0.1 — 2026-12-28
 
