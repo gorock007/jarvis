@@ -28,7 +28,7 @@ Held out while tuning, four runs each:
 
 What these numbers don't show:
 
-- The early handoff is too rare for a few runs to tell a difference: 1 of 18 runs before, over all comparisons. The one
+- The early handoff is too rare for a few runs to tell a difference: 1 of 14 runs before, over three comparisons. The one
   miss after was a worker that asked a fair question about an unclear brief; with the brief made clearer it was 5/5 on
   both. What did change for certain is the watcher, which now holds such a handoff back.
 - The zsh pattern comes and goes. Run again after the review, it was 1/5 before and 5/5 after. Its one miss above came
