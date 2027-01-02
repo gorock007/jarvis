@@ -231,7 +231,10 @@ still reads the screen, for an ended worker too.
 - **`stop` or `waiting`**: a stall once both the event and the screen's last
   change are `JARVIS_STALL_MIN` old, with no handoff since the turn began.
   So a worker that woke on its own (whether a background job fires a prompt
-  hook is unverified) is not nudged while its screen changes. Then the usual one nudge, and after another interval "worker X
+  hook is unverified) is not nudged while its screen changes. Nor is a Claude
+  worker with a Bash command of its own still running in the background (a
+  long suite): it goes on by itself when that ends, so it gets
+  `JARVIS_BUSY_STALL_MIN` (45). Then the usual one nudge, and after another interval "worker X
   finished its turn N min ago (hook event: stop|waiting) and has no handoff
   — read its terminal". A fresh stop raises nothing.
 - **`working`**: the worker is mid-turn, and a frozen screen is normal there

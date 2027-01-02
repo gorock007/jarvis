@@ -4106,6 +4106,29 @@ class WatchTickTest(TickBase):
         self.tick()
         self.assertEqual(len(self.br.sends("jt")), 1, "a permission event is acted on once")
 
+    def test_event_stop_with_a_background_command(self):
+        self.br.screens[self.RUN] = "> "
+        self.events((self.spawned + 10, "working"), (self.now - 20 * 60, "stop"))
+        self.tick()
+        self.age(self.scr(), 20)
+        with unittest.mock.patch.object(watch.runs, "busy_in_background", return_value=True):
+            self.tick()
+            self.assertEqual(self.br.sends(self.RUN) + self.br.sends("jt"), [], "it waits for its own suite")
+            self.events((self.spawned + 10, "working"), (self.now - 50 * 60, "stop"))
+            self.age(self.scr(), 50)
+            self.tick()
+            self.assertEqual(self.br.sends(self.RUN), [(watch.NUDGE,)], "not for ever: past JARVIS_BUSY_STALL_MIN")
+
+    def test_busy_in_background(self):
+        line = "%d %s /bin/zsh -c source /h/.claude/shell-snapshots/snapshot-zsh-1.sh && eval 'npm test'"
+        for rows, want in (([line % (77, "S")], True), ([line % (78, "S")], False), ([line % (77, "Z")], False),
+                           (["77 S node mcp-server.js"], False), ([], False)):
+            with unittest.mock.patch.object(runs, "agent_procs", return_value=[("77", "x", "s", "idle")]), \
+                    unittest.mock.patch.object(runs.procs, "_ps", return_value=rows):
+                self.assertIs(runs.busy_in_background(self.ctx, self.RUN), want, rows)
+        with unittest.mock.patch.object(runs, "agent_procs", return_value=[]):
+            self.assertFalse(runs.busy_in_background(self.ctx, self.RUN))
+
     def test_event_stop_nudge_then_stall(self):
         self.br.screens[self.RUN] = "> "
         self.events((self.spawned + 10, "working"), (self.now - 20 * 60, "stop"))

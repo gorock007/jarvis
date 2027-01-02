@@ -8,6 +8,7 @@
   - **One handoff can become several commits without `--force`:** `jarvis merge` accepts listed files that Jarvis has already committed since the worker started, and names the commit. It used to refuse them, and the way past that, `--force`, drops the file-list check too.
   - **`jarvis merge --help` answers**, and Jarvis's own instructions show the `--reason` that `--outcome corrected` needs.
   - **No wake-up for a busy machine when nothing of Jarvis's is running:** the load alert wakes Jarvis only when this checkout has a worker or a selftest running. Otherwise it woke a fresh session that found nothing to stop. `jarvis status` still shows the load.
+  - **No "write your handoff now" to a worker that is waiting for its own test run:** the watcher sees the command a Claude worker left running in the background and lets it finish, up to `JARVIS_BUSY_STALL_MIN`.
 
 ## 2.0.1 — 2026-12-28
 

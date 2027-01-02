@@ -427,6 +427,19 @@ def agent_procs(ctx, run):
     return out
 
 
+def busy_in_background(ctx, run):
+    """Whether a Claude worker's Bash tool still runs a command: a child of its agent process that Claude Code
+    started from a shell snapshot of its own (its MCP servers and hooks are children too, without one)."""
+    pids = {row[0] for row in agent_procs(ctx, run)}
+    if not pids or hl_is(ctx, run):
+        return False
+    for line in procs._ps(["-axww", "-o", "ppid=,stat=,command="]):
+        f = line.split(None, 2)
+        if len(f) == 3 and f[0] in pids and not f[1].startswith("Z") and "/shell-snapshots/" in f[2]:
+            return True
+    return False
+
+
 def _term_listed(br, run):
     """Is the terminal in the host's list? Unknown (the host can't be asked) = not listed."""
     rc, out, err = br.host("list")

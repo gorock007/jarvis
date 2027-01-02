@@ -846,7 +846,12 @@ def watch_worker(t, line, active):
             _scr_put(scr, sum_)
         since = max(budget._mtime(scr), int(et))
         stale = _div(now - int(et), 60)
-        if _div(now - since, 60) >= cfg.stall_min and not handoff_since(ctx, brief, eturn):
+        still = _div(now - since, 60)
+        if still >= cfg.stall_min and not handoff_since(ctx, brief, eturn):
+            # a suite it left running in the background: it goes on by itself when that ends, and a
+            # nudge to write the handoff now would get one without the result
+            if still < cfg.busy_min and runs.busy_in_background(ctx, run):
+                return
             watch_stall(t, run, "event", "stall %s event %s %s" % (run, en, et),
                         "worker %s finished its turn %d min ago (hook event: %s) and has no handoff — read its terminal" % (who, stale, ek))
     elif ek == "working" and tail:
