@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2.1.0 — 2027-01-02
+
+Claude workers now run with limits, the mistakes agents kept making are fixed, and so are about 70 bugs. Nothing to change by hand. If a worker is refused something its brief needs, `JARVIS_WORKER_PERMISSIONS=full` in `jarvis.conf` brings back 2.0's behaviour.
 
 - **Claude workers no longer run with every permission check off:** on tmux, Rex and headless they start in Claude Code's auto mode, which reviews each action, and the git commands only Jarvis runs (`git commit`, `push`, `stash`, `reset`, `gh pr merge` and the like) are denied. "Workers never commit" used to be only a sentence in `AGENTS.md`. A worker that is refused something says so in its handoff. `JARVIS_WORKER_PERMISSIONS=full` in `jarvis.conf` brings the old behaviour back, and `JARVIS_WORKER_DENY` holds the list, which matches a command's text: it stops a slip, not a workaround. A `JARVIS_AGENT_claude` line of your own still runs as written on tmux and Rex. Superset and Ultron start Claude with their own settings, and Codex, OpenCode and agy workers still skip their checks.
 - **Some commands refuse what they used to guess at:**
